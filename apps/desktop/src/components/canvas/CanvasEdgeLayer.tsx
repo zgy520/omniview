@@ -1,4 +1,4 @@
-import { memo, type MouseEvent } from 'react';
+import { memo, useId, type MouseEvent } from 'react';
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
 import { canvasColor, parseEdgeStyle } from './blockSchemas';
 import { buildEdgePath, portPoint } from './canvasGeometry';
@@ -29,6 +29,7 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
   edgePreview,
   onSelectEdge,
 }: CanvasEdgeLayerProps) {
+  const scopeId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   return (
     <svg
       width="1"
@@ -55,7 +56,7 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
           ? 'var(--ov-log-info)'
           : canvasColor(style.color ?? 'default', 'var(--ov-muted)');
         const width = (style.thick ? 3 : 1.5) + (selected ? 1 : 0);
-        const arrowId = `ov-arrow-${pageId}-${edge.id}`;
+        const arrowId = `ov-arrow-${scopeId}-${pageId}-${edge.id}`;
         return (
           <g key={edge.id} data-edge-id={edge.id}>
             {style.arrows !== 'none' && (

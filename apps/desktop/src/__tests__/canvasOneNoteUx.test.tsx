@@ -1624,4 +1624,103 @@ describe('OneNote-style infinite canvas UX', () => {
       expect(boxes[1]).toBeChecked();
     });
   });
+
+  it('recalls empty-text copied clips for captionless images/frames (Package C)', async () => {
+    const { rememberCopy, recallCopy } = await import('../components/canvas/canvasClipboard');
+    const clip = {
+      version: 1,
+      pageId: 'pg-c',
+      blocks: [
+        {
+          id: 'img-1',
+          page_id: 'pg-c',
+          block_type: 'image',
+          x: 0,
+          y: 0,
+          w: 200,
+          h: 100,
+          z_index: 1,
+          payload_json: JSON.stringify({ attachmentId: 'att-1', mime: 'image/png' }),
+          attachment_ids: ['att-1'],
+          file_id: null,
+          canonical_key: null,
+          source_uri: null,
+          anchor_json: null,
+          source_missing: false,
+          fallback_text: '',
+          schema_version: 2,
+          updated_at: 1,
+        },
+      ],
+      edges: [],
+    };
+    rememberCopy(clip, '');
+    expect(recallCopy('')?.blocks[0]?.id).toBe('img-1');
+    expect(recallCopy('other text')).toBeNull();
+  });
+
+  it('exits text editing when selecting an edge, ignores Space on buttons, and guards F3 (Package C)', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-pkgc-int', section_id: 'sec-1', title: 'Interactions', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeTextBlock('b1', 80, 80, 'Source'),
+        makeTextBlock('b2', 360, 80, 'Target'),
+      ],
+      edges: [
+        {
+          id: 'e1',
+          page_id: 'pg-pkgc-int',
+          from_block_id: 'b1',
+          from_port: 'right',
+          to_block_id: 'b2',
+          to_port: 'left',
+          label: '',
+          style_json: '{}',
+          updated_at: 100,
+        },
+      ],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-pkgc-int" />);
+    const blocks = await screen.findAllByTestId('canvas-block-text');
+    const stage = screen.getByTestId('notes-canvas-stage');
+
+    // Double-click b1 to enter inline text editing, then click edge -> exits editing.
+    fireEvent.doubleClick(blocks[0]!);
+    expect(await screen.findByTestId('canvas-block-textarea')).toBeInTheDocument();
+    const edgePath = screen.getByTestId('canvas-edge-path');
+    fireEvent.click(edgePath);
+    await waitFor(() => {
+      expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    });
+
+    // Clicking empty stage while the edge is selected deselects cleanly WITHOUT spawning a new text box.
+    fireEvent.mouseDown(stage, { button: 0, clientX: 600, clientY: 400 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 600, clientY: 400 });
+    expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(2);
+
+    // Subsequent click on empty stage spawns the ephemeral typing spot.
+    fireEvent.mouseDown(stage, { button: 0, clientX: 600, clientY: 400 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 600, clientY: 400 });
+    const ephem = await screen.findByTestId('canvas-block-textarea');
+    fireEvent.keyDown(ephem, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    });
+
+    // Space on a button must NOT stick the canvas in pan cursor mode.
+    const btn = screen.getByTestId('canvas-add-table-btn');
+    fireEvent.keyDown(btn, { code: 'Space', key: ' ' });
+    expect(stage.className).not.toContain('cursor-grab');
+
+    // Shape mode shows crosshair cursor.
+    fireEvent.click(screen.getByTestId('canvas-shape-rect-btn'));
+    expect(stage.className).toContain('cursor-crosshair');
+
+    // F3 when find bar is closed does not open find bar or error.
+    fireEvent.keyDown(window, { key: 'F3' });
+    expect(screen.queryByTestId('canvas-search-bar')).toBeNull();
+  });
 });

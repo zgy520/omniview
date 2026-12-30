@@ -49,7 +49,7 @@ export interface NotesSidebarTreeProps {
   onReorderPages?: (sectionId: string, orderedIds: string[]) => void;
   onMovePage?: (pageId: string, targetSectionId: string) => void;
   onDuplicatePage?: (page: NotePageSummary) => void;
-  onSearchNotebook?: (notebookId: string, query: string) => Promise<NotesSearchHit[]>;
+  onSearchNotebook?: (notebookId: string | null, query: string) => Promise<NotesSearchHit[]>;
   onSelectSearchHit?: (hit: NotesSearchHit) => void;
   onLoadTrash?: () => Promise<NotesTrashItem[]>;
   onRestoreTrashItem?: (item: NotesTrashItem) => Promise<void>;
@@ -126,8 +126,10 @@ export function NotesSidebarTree({
   const [editing, setEditing] = useState<EditingTarget | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchAllNotebooks, setSearchAllNotebooks] = useState(false);
   const [searchHits, setSearchHits] = useState<NotesSearchHit[] | null>([]);
   const [searching, setSearching] = useState(false);
+  const prevActivePageIdRef = useRef<string | null>(null);
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashItems, setTrashItems] = useState<NotesTrashItem[]>([]);
   const [trashStatus, setTrashStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -160,17 +162,23 @@ export function NotesSidebarTree({
   const confirmTitleId = useId();
   useModalFocusTrap(Boolean(pendingDelete), confirmDialogRef, cancelBtnRef);
 
-  // Sync active notebook/section whenever the active page changes.
+  // Sync active notebook/section only when the active page changes (or selection vanishes).
   useEffect(() => {
     if (!activePageId) return;
+    const activePageChanged = prevActivePageIdRef.current !== activePageId;
+    const selectionMissing =
+      (selectedNotebookId !== null && !tree.notebooks.some((n) => n.id === selectedNotebookId)) ||
+      (selectedSectionId !== null && !tree.sections.some((s) => s.id === selectedSectionId));
+    if (!activePageChanged && !selectionMissing) return;
     const activePage = tree.pages.find((p) => p.id === activePageId);
     if (!activePage) return;
     const sec = tree.sections.find((s) => s.id === activePage.section_id);
     if (sec) {
+      prevActivePageIdRef.current = activePageId;
       setSelectedSectionId(sec.id);
       setSelectedNotebookId(sec.notebook_id);
     }
-  }, [activePageId, tree.pages, tree.sections]);
+  }, [activePageId, selectedNotebookId, selectedSectionId, tree.notebooks, tree.pages, tree.sections]);
 
   const activeNotebook = useMemo(() => {
     if (selectedNotebookId) {
@@ -235,17 +243,20 @@ export function NotesSidebarTree({
     });
   }, [trashOpen]);
 
+  const activeNotebookId = activeNotebook?.id ?? null;
   useEffect(() => {
     const q = searchQuery.trim();
-    if (!q || !activeNotebook || !onSearchNotebook) {
+    const scopeNotebookId = searchAllNotebooks ? null : activeNotebookId;
+    if (!q || (!searchAllNotebooks && !activeNotebookId) || !onSearchNotebook) {
       setSearchHits([]);
       setSearching(false);
       return;
     }
     let cancelled = false;
-    setSearching(true);
     const timer = window.setTimeout(() => {
-      void onSearchNotebook(activeNotebook.id, q)
+      if (cancelled) return;
+      setSearching(true);
+      void onSearchNotebook(scopeNotebookId, q)
         .then((hits) => {
           if (!cancelled) setSearchHits(hits);
         })
@@ -260,7 +271,7 @@ export function NotesSidebarTree({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeNotebook, onSearchNotebook, searchQuery]);
+  }, [activeNotebookId, onSearchNotebook, searchAllNotebooks, searchQuery]);
 
   const loadTrash = () => {
     if (!onLoadTrash) return;
@@ -404,6 +415,7 @@ export function NotesSidebarTree({
           {isEditingActiveNb ? (
             <input
               autoFocus
+              onFocus={(e) => e.currentTarget.select()}
               aria-label={t('notes.rename')}
               value={editing!.value}
               onChange={(e) => setEditing({ ...editing!, value: e.target.value })}
@@ -560,6 +572,23 @@ export function NotesSidebarTree({
             )}
           </div>
         )}
+        {activeNotebook && onSearchNotebook && tree.notebooks.length > 1 && searchQuery.trim() && (
+          <div className="flex min-w-0 items-center">
+            <button
+              type="button"
+              data-testid="notes-search-scope-toggle"
+              aria-pressed={searchAllNotebooks}
+              onClick={() => setSearchAllNotebooks((prev) => !prev)}
+              className={`inline-flex min-w-0 items-center rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                searchAllNotebooks
+                  ? 'border-[var(--ov-log-info)] bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]'
+                  : 'border-[var(--ov-border-subtle)] bg-transparent text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
+              }`}
+            >
+              <span className="truncate">{t('notes.search_all_notebooks')}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {searchQuery.trim() && onSearchNotebook && (
@@ -656,6 +685,7 @@ export function NotesSidebarTree({
                   {isEditingSec ? (
                     <input
                       autoFocus
+                      onFocus={(e) => e.currentTarget.select()}
                       aria-label={t('notes.rename')}
                       value={editing.value}
                       onChange={(e) => setEditing({ ...editing, value: e.target.value })}
@@ -778,6 +808,7 @@ export function NotesSidebarTree({
                   {isEditingPage ? (
                     <input
                       autoFocus
+                      onFocus={(e) => e.currentTarget.select()}
                       aria-label={t('notes.rename')}
                       value={editing.value}
                       onChange={(e) => setEditing({ ...editing, value: e.target.value })}

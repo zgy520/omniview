@@ -2403,6 +2403,7 @@
     "link_remove": "移除链接",
     "link_apply": "应用",
     "search_notebook_placeholder": "搜索当前笔记本…",
+    "search_all_notebooks": "全部笔记本",
     "move_up": "上移",
     "move_down": "下移",
     "move_to_notebook": "移至笔记本",

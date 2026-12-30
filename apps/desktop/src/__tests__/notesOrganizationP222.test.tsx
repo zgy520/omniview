@@ -322,3 +322,50 @@ describe('P2-22 RichTextBlock Ctrl+K inline link popover', () => {
     expect(lastPayload.text).toContain('[Example](https://example.com)');
   });
 });
+
+describe('Package C sidebar search scope and focus', () => {
+  it('supports toggling all-notebooks search scope passing null notebookId', async () => {
+    const onSearchNotebook = vi.fn().mockResolvedValue([]);
+    await renderWithI18n(
+      <NotesSidebarTree
+        tree={{
+          notebooks: [
+            { id: 'nb-1', title: 'Work', sort_order: 0, updated_at: 10 },
+            { id: 'nb-2', title: 'Personal', sort_order: 1, updated_at: 20 },
+          ],
+          sections: [
+            { id: 'sec-1', notebook_id: 'nb-1', title: 'Projects', sort_order: 0, updated_at: 10 },
+          ],
+          pages: [
+            { id: 'pg-1', section_id: 'sec-1', title: 'Alpha', sort_order: 0, updated_at: 10 },
+          ],
+        }}
+        activePageId="pg-1"
+        onSelectPage={vi.fn()}
+        onCreateNotebook={vi.fn()}
+        onRenameNotebook={vi.fn()}
+        onDeleteNotebook={vi.fn()}
+        onCreateSection={vi.fn()}
+        onRenameSection={vi.fn()}
+        onDeleteSection={vi.fn()}
+        onCreatePage={vi.fn()}
+        onRenamePage={vi.fn()}
+        onDeletePage={vi.fn()}
+        onSearchNotebook={onSearchNotebook}
+      />,
+    );
+
+    const searchInput = screen.getByTestId('notes-notebook-search-input');
+    fireEvent.change(searchInput, { target: { value: 'hello' } });
+    await waitFor(() => {
+      expect(onSearchNotebook).toHaveBeenLastCalledWith('nb-1', 'hello');
+    });
+
+    const toggle = await screen.findByTestId('notes-search-scope-toggle');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => {
+      expect(onSearchNotebook).toHaveBeenLastCalledWith(null, 'hello');
+    });
+  });
+});

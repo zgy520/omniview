@@ -309,4 +309,14 @@ describe('cards whose file is gone', () => {
     fireEvent.click(await screen.findByTestId('relink-confirm'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Association impossible');
   });
+
+  it('anchors NotesReferences popover above its button to avoid ExcerptNotice overlap (Package C)', async () => {
+    client.listReferences.mockResolvedValue([reference('b1')]);
+    await show(<NotesReferences tab={tab()} onOpen={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId('notes-references-btn', {}, { timeout: 2000 }));
+    const list = screen.getByTestId('notes-references-list');
+    expect(list.className).toContain('absolute');
+    expect(list.className).toContain('bottom-full');
+    expect(list.className).not.toContain('fixed');
+  });
 });

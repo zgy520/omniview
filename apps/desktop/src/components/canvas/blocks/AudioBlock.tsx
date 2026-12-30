@@ -18,6 +18,7 @@ export interface AudioBlockProps {
   onChangePayload: (nextJson: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
   onRelink?: () => void;
+  onPlayingChange?: (playing: boolean) => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
@@ -37,18 +38,23 @@ export function AudioBlock({
   onChangePayload,
   onOpenWithDefaultApp,
   onRelink,
+  onPlayingChange,
 }: AudioBlockProps) {
   const { t } = useTranslation('common');
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const pendingSeekMsRef = useRef<number | null>(null);
   const [speed, setSpeed] = useState<number>(1);
   const [noteDraft, setNoteDraft] = useState('');
   const [decodeError, setDecodeError] = useState(false);
   const payload = parseAudioPayload(payloadJson);
+  const onPlayingChangeRef = useRef(onPlayingChange);
+  onPlayingChangeRef.current = onPlayingChange;
 
   // The file came back, or the card points at another one: try again.
   useEffect(() => setDecodeError(false), [sourceUri, sourceMissing]);
 
   useEffect(() => {
+    const el = audioRef.current;
     const onVisibility = () => {
       if (document.hidden) {
         audioRef.current?.pause();
@@ -57,7 +63,7 @@ export function AudioBlock({
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
-      const el = audioRef.current;
+      onPlayingChangeRef.current?.(false);
       if (el) {
         el.pause();
         el.removeAttribute('src');
@@ -96,7 +102,13 @@ export function AudioBlock({
 
   const handleSeek = (timeMs: number) => {
     const el = audioRef.current;
-    if (!el) return;
+    if (!el) {
+      pendingSeekMsRef.current = timeMs;
+      return;
+    }
+    if (el.readyState === 0) {
+      pendingSeekMsRef.current = timeMs;
+    }
     el.currentTime = timeMs / 1000;
     const p = el.play?.();
     if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -154,15 +166,29 @@ export function AudioBlock({
             </button>
           )}
         </div>
-      ) : (
+      ) : missing ? null : (
         <audio
           ref={audioRef}
           data-testid="canvas-audio-element"
           controls
           preload="metadata"
           src={src}
+          onLoadedMetadata={(ev) => {
+            const el = ev.currentTarget;
+            el.playbackRate = speed;
+            if (pendingSeekMsRef.current !== null) {
+              el.currentTime = pendingSeekMsRef.current / 1000;
+              pendingSeekMsRef.current = null;
+            }
+          }}
+          onPlay={() => onPlayingChangeRef.current?.(true)}
+          onPause={() => onPlayingChangeRef.current?.(false)}
+          onEnded={() => onPlayingChangeRef.current?.(false)}
           onMouseDown={(ev) => ev.stopPropagation()}
-          onError={() => setDecodeError(true)}
+          onError={() => {
+            onPlayingChangeRef.current?.(false);
+            setDecodeError(true);
+          }}
           className="h-8 w-full shrink-0"
         />
       )}

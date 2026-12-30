@@ -39,7 +39,9 @@ export function resizeRect(
   if (north) h = orig.y + orig.h - round(orig.y + dy);
 
   if (aspect && aspect > 0) {
-    const fromHeight = !east && !west;
+    const fromHeight =
+      (!east && !west) ||
+      ((north || south) && Math.abs(dy / Math.max(1, orig.h)) > Math.abs(dx / Math.max(1, orig.w)));
     let exactW = fromHeight ? (orig.h + (north ? -dy : dy)) * aspect : orig.w + (west ? -dx : dx);
     exactW = Math.max(exactW, minW, minH * aspect);
     w = Math.round(exactW);

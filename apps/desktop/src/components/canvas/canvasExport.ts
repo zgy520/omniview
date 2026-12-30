@@ -68,19 +68,21 @@ function readAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-async function inlineImage(url: string, shownWidth: number): Promise<string> {
+async function inlineImage(url: string, shownWidth: number, isSvgImage = false): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) throw new Error('image unavailable');
   const blob = await response.blob();
   if (blob.size <= REDRAW_ABOVE_BYTES || blob.type === 'image/svg+xml') return readAsDataUrl(blob);
   const bitmap = await createImageBitmap(blob);
   try {
-    const scale = Math.min(1, (Math.max(shownWidth, 1) * 2) / bitmap.width);
+    const targetWidth = isSvgImage ? Math.min(bitmap.width, 2400) : Math.max(shownWidth, 1) * 2;
+    const scale = Math.min(1, targetWidth / bitmap.width);
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/png');
+    const outMime = blob.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+    return canvas.toDataURL(outMime);
   } finally {
     bitmap.close();
   }
@@ -102,7 +104,9 @@ async function inlineImages(live: HTMLElement, copy: HTMLElement): Promise<numbe
       const block = originals[i]?.closest<HTMLElement>('[data-block-id]');
       try {
         if (!url) throw new Error('image_missing');
-        const data = url.startsWith('data:') ? url : await inlineImage(url, block?.offsetWidth ?? 1024);
+        const data = url.startsWith('data:')
+          ? url
+          : await inlineImage(url, block?.offsetWidth ?? 1024, !isImg);
         el.removeAttributeNS(XLINK_NS, 'href');
         el.setAttribute(isImg ? 'src' : 'href', data);
         const image = isImg ? el : new Image();
@@ -201,6 +205,11 @@ export async function sceneToPng(scene: Scene, themeSource: HTMLElement): Promis
     const value = theme.getPropertyValue(name);
     if (value) page.style.setProperty(name, value);
   }
+  page.dir = themeSource.dir || document.documentElement.dir || 'ltr';
+  const dataTheme =
+    themeSource.getAttribute('data-theme') ?? document.documentElement.getAttribute('data-theme');
+  if (dataTheme) page.setAttribute('data-theme', dataTheme);
+  if (theme.colorScheme) page.style.colorScheme = theme.colorScheme;
   page.style.fontFamily = theme.fontFamily;
   page.style.fontSize = theme.fontSize;
   page.style.lineHeight = theme.lineHeight;
@@ -210,8 +219,8 @@ export async function sceneToPng(scene: Scene, themeSource: HTMLElement): Promis
   style.textContent = css;
   svg.prepend(style);
   svg.style.fontSize = getComputedStyle(document.documentElement).fontSize;
-  svg.setAttribute('width', String(Math.round(width * scale)));
-  svg.setAttribute('height', String(Math.round(height * scale)));
+  svg.setAttribute('width', String(Math.max(1, Math.round(width * scale))));
+  svg.setAttribute('height', String(Math.max(1, Math.round(height * scale))));
 
   const image = new Image();
   // A blob address would mark the canvas as tainted, and its pixels could not be read back.
@@ -222,8 +231,8 @@ export async function sceneToPng(scene: Scene, themeSource: HTMLElement): Promis
   try {
     await image.decode();
     const decoded = measureExport('decode', start);
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(height * scale);
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     // Export always reads the full surface back. Large GPU-backed surfaces can
     // encode as transparent PNGs even when toBlob succeeds.
     const context = canvas.getContext('2d', { willReadFrequently: true });

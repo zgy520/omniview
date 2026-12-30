@@ -244,6 +244,18 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const focusedDirectoryTab =
     directoryTabs.find((tab) => tab.viewId === focusedDirectoryViewId) ?? null;
   const primaryDocId = activeDirectoryTab ? null : activeDocId;
+  const referenceTab =
+    focusedTab && resolveViewDescriptor(focusedTab)?.kind === 'canvas_page'
+      ? (() => {
+          const companionId =
+            focusedTab.doc_id === secondaryDocId ? primaryDocId : secondaryDocId;
+          const companion =
+            companionId !== null ? (tabs.find((tab) => tab.doc_id === companionId) ?? null) : null;
+          return companion && resolveViewDescriptor(companion)?.kind !== 'canvas_page'
+            ? companion
+            : focusedTab;
+        })()
+      : focusedTab;
   const activeLocation = focusedTab
     ? formatResourceUriLocation(focusedTab.uri, focusedTab.metadata.title)
     : null;
@@ -606,19 +618,22 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     (initialPageId?: string, opts?: { forceNewTab?: boolean; beside?: boolean }) => {
       if (!opts?.forceNewTab) {
         const state = useAppStore.getState();
-        const matching = state.tabs.filter(
-          (tb) =>
-            resolveViewDescriptor(tb)?.kind === 'canvas_page' &&
-            (!initialPageId ||
-              tb.uri === `note://${initialPageId}` ||
-              tb.uri === 'note://workspace'),
+        const canvasTabs = state.tabs.filter(
+          (tb) => resolveViewDescriptor(tb)?.kind === 'canvas_page',
         );
+        const exact = canvasTabs.filter(
+          (tb) =>
+            !initialPageId ||
+            tb.uri === `note://${initialPageId}` ||
+            tb.uri === 'note://workspace',
+        );
+        const pool = exact.length > 0 ? exact : canvasTabs;
         // Two canvases can be open. The one already on screen is the one meant.
         const existing =
           (opts?.beside &&
-            matching.find((tb) => tb.doc_id === state.secondaryDocId ||
+            pool.find((tb) => tb.doc_id === state.secondaryDocId ||
               (tb.doc_id === state.activeDocId && !state.activeDirectoryViewId))) ||
-          matching[0];
+          pool[0];
         if (existing) {
           if (initialPageId && existing.uri !== `note://${initialPageId}`) {
             useAppStore.setState((st) => ({
@@ -687,7 +702,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       const view = focusedView(state);
       if (view?.kind !== 'document') return;
       const tab = state.tabs.find((item) => item.doc_id === view.docId);
-      if (tab?.uri !== uri) return;
+      const sameUri =
+        tab?.uri === uri ||
+        Boolean(
+          tab?.uri.startsWith('file:') &&
+            uri.startsWith('file:') &&
+            tab.uri.toLowerCase() === uri.toLowerCase(),
+        );
+      if (!sameUri) return;
       const changed = contentDiffers(view.docId, source?.canonicalKey);
       const located = new Promise<boolean>((resolve) => {
         if (!textPosition(anchor)) resolve(false);
@@ -1144,6 +1166,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         <ShellStatusBar
           zenMode={zenMode}
           activeTab={focusedTab}
+          referenceTab={referenceTab}
           hasActiveDirectory={focusedDirectoryTab !== null}
           isEditingActive={Boolean(focusedTab && editingSessions[focusedTab.doc_id])}
           recentCount={recentFiles.length}

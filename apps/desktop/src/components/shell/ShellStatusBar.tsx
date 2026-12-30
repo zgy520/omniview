@@ -25,6 +25,7 @@ function formatHumanFileSize(bytes: number | null, locale: string): string {
 export interface ShellStatusBarProps {
   zenMode: boolean;
   activeTab: DocOpenResponse | null;
+  referenceTab?: DocOpenResponse | null;
   hasActiveDirectory?: boolean;
   isEditingActive?: boolean;
   recentCount: number;
@@ -42,6 +43,7 @@ export interface ShellStatusBarProps {
 export function ShellStatusBar({
   zenMode,
   activeTab,
+  referenceTab,
   hasActiveDirectory = false,
   isEditingActive = false,
   recentCount,
@@ -112,7 +114,9 @@ export function ShellStatusBar({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {onOpenReference && <NotesReferences tab={activeTab} onOpen={onOpenReference} />}
+          {onOpenReference && (
+            <NotesReferences tab={referenceTab !== undefined ? referenceTab : activeTab} onOpen={onOpenReference} />
+          )}
           <span className="hidden md:inline">
             {themePreference === 'system'
               ? `${t('themes.system')} (${t(`themes.${theme}`)})`

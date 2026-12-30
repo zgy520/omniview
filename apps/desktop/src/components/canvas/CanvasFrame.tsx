@@ -19,7 +19,12 @@ export interface CanvasFrameProps {
   children?: ReactNode;
 }
 
-const BORDER_STRIPS = ['inset-x-0 -top-1 h-2', 'inset-x-0 -bottom-1 h-2', 'inset-y-0 -left-1 w-2', 'inset-y-0 -right-1 w-2'];
+const BORDER_STRIPS = [
+  'inset-x-3 top-0.5 h-2',
+  'inset-x-3 bottom-0.5 h-2',
+  'inset-y-3 left-0.5 w-2',
+  'inset-y-3 right-0.5 w-2',
+];
 
 /**
  * A titled area that carries what lies inside it. Only the title and the border take the

@@ -45,8 +45,10 @@ import {
   withBlockLocked,
   type EdgeCurveKind,
   type EdgeStylePayload,
+  type ImageCrop,
   type ShapeKind,
 } from './blockSchemas';
+import { CroppedImage } from './blocks/ImageCropper';
 import { fitImageInitialBox, probeImageDimensions } from './imageSizing';
 import { fileBlockContent } from './fileBlocks';
 import { getLargeMediaThresholdBytes, usePhase2Prefs } from '../../services/phase2Prefs';
@@ -268,6 +270,7 @@ interface DragState {
   startWorldY?: number;
   snapshotTaken?: boolean;
   additive?: boolean;
+  hadSelection?: boolean;
   moved?: boolean;
   clickToEditBlockId?: string;
   resizeHandle?: ResizeHandle;
@@ -371,7 +374,21 @@ export function CanvasViewportStage({
     url: string;
     caption: string;
     rotation?: number;
+    crop?: ImageCrop;
+    naturalWidth?: number;
+    naturalHeight?: number;
   } | null>(null);
+  const [playingMediaIds, setPlayingMediaIds] = useState<Set<string>>(() => new Set());
+  const handleMediaPlayingChange = useCallback((blockId: string, playing: boolean) => {
+    setPlayingMediaIds((prev) => {
+      const has = prev.has(blockId);
+      if (playing === has) return prev;
+      const next = new Set(prev);
+      if (playing) next.add(blockId);
+      else next.delete(blockId);
+      return next;
+    });
+  }, []);
   const lightboxRef = useRef<HTMLDivElement | null>(null);
   const lightboxCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   useModalFocusTrap(Boolean(lightbox), lightboxRef, lightboxCloseBtnRef);
@@ -1569,11 +1586,23 @@ export function CanvasViewportStage({
     const padY = stageSize.h / viewport.zoom;
     const worldX = -viewport.x / viewport.zoom;
     const worldY = -viewport.y / viewport.zoom;
-    // Selection is model state. Only an active editor needs its DOM (caret/IME) offscreen.
-    return spatialRef.current.visibleBlocks({
+    // Selection is model state. Keep active editor DOM (caret/IME) and playing media alive offscreen.
+    const visible = spatialRef.current.visibleBlocks({
       x: worldX - padX, y: worldY - padY, w: padX * 3, h: padY * 3,
     }, editingBlockId);
-  }, [capturing, indexedBlocks, editingBlockId, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+    if (playingMediaIds.size === 0) return visible;
+    const seen = new Set(visible.map((b) => b.id));
+    let added = false;
+    for (const id of playingMediaIds) {
+      if (seen.has(id)) continue;
+      const b = indexedBlocks.find((item) => item.id === id);
+      if (b) {
+        visible.push(b);
+        added = true;
+      }
+    }
+    return added ? visible.sort((a, b) => spatialRef.current.compare(a, b)) : visible;
+  }, [capturing, indexedBlocks, editingBlockId, playingMediaIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
@@ -1592,6 +1621,8 @@ export function CanvasViewportStage({
   const activeSearchMatch =
     searchMatches.length > 0 ? searchMatches[searchIndex % searchMatches.length] ?? null : null;
   const selectEdge = useCallback((edgeId: string) => {
+    discardEphemeralBlockIfEmptyRef.current();
+    setEditingBlockId(null);
     setSelectedEdgeId(edgeId);
     setSelectedBlockIds(new Set());
   }, []);
@@ -2223,6 +2254,8 @@ export function CanvasViewportStage({
       return;
     }
     if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
+    const hadSelection =
+      selectedBlockIds.size > 0 || selectedEdgeId !== null || editingBlockId !== null;
     discardEphemeralBlockIfEmpty();
     setEditingBlockId(null);
     setSelectedEdgeId(null);
@@ -2233,6 +2266,7 @@ export function CanvasViewportStage({
       startClientY: e.clientY,
       startViewport: viewportRef.current,
       additive: e.shiftKey,
+      hadSelection,
       moved: false,
     };
   };
@@ -2473,7 +2507,7 @@ export function CanvasViewportStage({
         } else {
           setSelectedBlockIds(new Set(hits));
         }
-      } else if (!drag.additive && !connectMode) {
+      } else if (!drag.additive && !connectMode && !drag.hadSelection) {
         const { wx, wy } = screenToWorld(e.clientX, e.clientY);
         spawnEphemeralTextBlockAt(wx, wy);
       }
@@ -2498,7 +2532,20 @@ export function CanvasViewportStage({
 
     if (drag.kind === 'edge' && drag.fromBlockId) {
       const cur = screenToWorld(e.clientX, e.clientY);
-      const targetId = spatialRef.current.hitTestPoint(cur.wx, cur.wy);
+      const candidates = spatialRef.current
+        .queryRect({ x: cur.wx, y: cur.wy, w: 1, h: 1 })
+        .map((id) => blockMap.get(id))
+        .filter((b): b is CanvasBlockDto => {
+          if (!b) return false;
+          if (cur.wx < b.x || cur.wx > b.x + b.w || cur.wy < b.y || cur.wy > b.y + b.h) return false;
+          if (isFrame(b)) return false;
+          if (b.block_type === 'shape' && isLineShape(parseShapePayload(b.payload_json).kind)) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => spatialRef.current.compare(b, a));
+      const targetId = candidates[0]?.id ?? null;
       const farEnough =
         Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) >= 24;
       if (drag.reconnect) {
@@ -2951,13 +2998,13 @@ export function CanvasViewportStage({
               }
               if (typeof navigator.clipboard?.readText === 'function') {
                 const text = await readClipboard(() => navigator.clipboard.readText());
-                if (!text.trim()) {
-                  setNoticeError(t('notes.paste_failed'));
-                  return;
-                }
                 const clip = recallCopy(text);
                 if (clip) {
                   await insertClip(clip, { wx, wy });
+                  return;
+                }
+                if (!text.trim()) {
+                  setNoticeError(t('notes.paste_failed'));
                   return;
                 }
                 pasteText(text, html, { wx, wy });
@@ -3051,6 +3098,15 @@ export function CanvasViewportStage({
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (ownsMediaKeys(target)) return;
+    if (
+      target === searchInputRef.current ||
+      target === titleInputRef.current ||
+      target?.tagName === 'INPUT' ||
+      target?.tagName === 'TEXTAREA' ||
+      Boolean(target?.closest?.('[data-canvas-ui-overlay="true"]'))
+    ) {
+      return;
+    }
     const inEditable = isEditableTargetElement(target);
     const images = pastedImages(e.clipboardData);
     if (images.length > 0) {
@@ -3087,7 +3143,7 @@ export function CanvasViewportStage({
         e.preventDefault();
         const spot = typingInEmptySpot ? discardEphemeralBlockIfEmpty() : null;
         if (spot) setEditingBlockId(null);
-        void insertClip(clip, spot ?? resolveInsertPosition(size.w, size.h, { preferCursor: true }));
+        trackImport(insertClip(clip, spot ?? resolveInsertPosition(size.w, size.h, { preferCursor: true })));
         return;
       }
       const text = e.clipboardData?.getData('text/plain');
@@ -3340,10 +3396,10 @@ export function CanvasViewportStage({
       return;
     }
     if (e.code === 'Space' && !inEditable) {
-      const isButton = target?.tagName === 'BUTTON';
-      if (!isButton) {
-        e.preventDefault();
+      if (target?.tagName === 'BUTTON') {
+        return;
       }
+      e.preventDefault();
       setSpacePressed(true);
       return;
     }
@@ -3723,7 +3779,7 @@ export function CanvasViewportStage({
     });
     const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
       if (e.defaultPrevented || e.isComposing) return false;
-      if (e.key === 'F3' && !e.ctrlKey && !e.metaKey && !e.altKey && searchMatches.length > 0) {
+      if (e.key === 'F3' && searchOpen && !e.ctrlKey && !e.metaKey && !e.altKey && searchMatches.length > 0) {
         e.preventDefault();
         focusSearchMatch(searchIndex + (e.shiftKey ? -1 : 1));
         return true;
@@ -3885,12 +3941,16 @@ export function CanvasViewportStage({
     duplicateSelection,
     fitView,
     flushSave,
+    focusSearchMatch,
     handleExportMarkdownDir,
     handleExportOvnote,
     handleExportPng,
     handlePrint,
     handleRedo,
     handleUndo,
+    searchIndex,
+    searchMatches,
+    searchOpen,
     selectedBlockIds,
     selectedEdgeId,
     t,
@@ -4081,8 +4141,9 @@ export function CanvasViewportStage({
               setEditingBlockId(null);
             },
             onExportTextToFile: (text) => void handleExportTextBlockToFile(text),
-            onOpenLightbox: (url, caption, rotation) =>
-              setLightbox({ url, caption, rotation }),
+            onOpenLightbox: (url, caption, rotation, crop, naturalWidth, naturalHeight) =>
+              setLightbox({ url, caption, rotation, crop, naturalWidth, naturalHeight }),
+            onMediaPlayingChange: (playing) => handleMediaPlayingChange(block.id, playing),
             onTablePasteRejected: () => setNoticeError(t('notes.table_paste_rejected')),
             onTextTooLarge: () => setNoticeError(t('notes.text_too_large')),
             onAutoHeight: (neededH) => handleAutoHeight(block.id, neededH),
@@ -4151,7 +4212,7 @@ export function CanvasViewportStage({
           </div>
         )}
 
-        {(!isTextBlock || !editing) && !isTableBlock && !locked && (
+        {(!isTextBlock || (Boolean(textPayload?.verticalAlign && textPayload.verticalAlign !== 'top') && !editing)) && !isTableBlock && !locked && (
           <div
             role="presentation"
             aria-label={t('notes.resize_block')}
@@ -4180,7 +4241,7 @@ export function CanvasViewportStage({
   }, [
     activeSearchMatch, appendInlineImage, beginBlockDrag, beginConnect, beginResize, connectMode,
     discardEphemeralBlockIfEmpty, editingBlockId, handleAutoHeight, handleExportTextBlockToFile,
-    handleImportPickedFiles, handleNaturalImageSize, ingestInlineImage, insertBlock, linkCardToFile, normalizedSearchQuery,
+    handleImportPickedFiles, handleMediaPlayingChange, handleNaturalImageSize, ingestInlineImage, insertBlock, linkCardToFile, normalizedSearchQuery,
     onEditUri, onJumpToRef, onLocateInExplorer, onOpenUri, onOpenWithDefaultApp, onRelinkSource,
     pageId, reloadedMedia, runCanvasRedo, runCanvasUndo, searchMatchIdSet, searchOpen,
     selectedBlockIds, t, trackImport, updateBlockPayload,
@@ -4407,7 +4468,7 @@ export function CanvasViewportStage({
             ? 'cursor-grab'
             : toolMode === 'insert_space'
               ? 'cursor-ns-resize'
-              : connectMode
+              : connectMode || toolMode === 'shape'
                 ? 'cursor-crosshair'
                 : 'cursor-text'
         }`}
@@ -4800,15 +4861,35 @@ export function CanvasViewportStage({
           >
             <IconClose size={16} />
           </button>
-          <img
-            src={lightbox.url}
-            alt={lightbox.caption || t('notes.image_open_full')}
-            onClick={(ev) => ev.stopPropagation()}
-            style={
-              lightbox.rotation ? { transform: `rotate(${lightbox.rotation}deg)` } : undefined
-            }
-            className="max-h-[80vh] max-w-[90vw] rounded object-contain shadow-xl"
-          />
+          {lightbox.crop && lightbox.naturalWidth && lightbox.naturalHeight ? (
+            <div
+              onClick={(ev) => ev.stopPropagation()}
+              className="flex h-[80vh] w-[90vw] items-center justify-center"
+            >
+              <CroppedImage
+                src={lightbox.url}
+                alt={lightbox.caption || t('notes.image_open_full')}
+                crop={lightbox.crop}
+                naturalWidth={lightbox.naturalWidth}
+                naturalHeight={lightbox.naturalHeight}
+                rotation={((lightbox.rotation ?? 0) % 360) as 0 | 90 | 180 | 270}
+              />
+            </div>
+          ) : (
+            <img
+              src={lightbox.url}
+              alt={lightbox.caption || t('notes.image_open_full')}
+              onClick={(ev) => ev.stopPropagation()}
+              style={
+                lightbox.rotation ? { transform: `rotate(${lightbox.rotation}deg)` } : undefined
+              }
+              className={`${
+                lightbox.rotation === 90 || lightbox.rotation === 270
+                  ? 'max-h-[80vw] max-w-[80vh]'
+                  : 'max-h-[80vh] max-w-[90vw]'
+              } rounded object-contain shadow-xl`}
+            />
+          )}
           {lightbox.caption && (
             <div className="max-w-lg truncate rounded bg-black/60 px-3 py-1 text-xs text-white">
               {lightbox.caption}

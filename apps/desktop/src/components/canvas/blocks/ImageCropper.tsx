@@ -109,9 +109,22 @@ export function ImageCropper({
   return (
     <div
       data-testid="canvas-image-cropper"
+      tabIndex={-1}
       onMouseDown={(ev) => ev.stopPropagation()}
       onDoubleClick={(ev) => ev.stopPropagation()}
-      className="absolute inset-0 z-20 flex items-center justify-center"
+      onKeyDown={(ev) => {
+        if (ev.nativeEvent.isComposing) return;
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          apply();
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onCancel();
+        }
+      }}
+      className="absolute inset-0 z-20 flex items-center justify-center outline-none"
     >
       <div
         ref={areaRef}
@@ -144,7 +157,7 @@ export function ImageCropper({
           ))}
         </div>
       </div>
-      <div className="absolute start-1/2 top-2 flex max-w-full -translate-x-1/2 gap-1 rounded-lg border border-[var(--ov-border)]/70 bg-[var(--ov-popover-bg)] px-1 py-0.5 text-[11px] shadow-md">
+      <div className="absolute left-1/2 top-2 flex max-w-full -translate-x-1/2 gap-1 rounded-lg border border-[var(--ov-border)]/70 bg-[var(--ov-popover-bg)] px-1 py-0.5 text-[11px] shadow-md">
         <button type="button" data-testid="canvas-crop-apply" onClick={apply} className="ov-btn-ghost h-6 min-w-0 px-1.5">
           {t('notes.image_crop_apply')}
         </button>

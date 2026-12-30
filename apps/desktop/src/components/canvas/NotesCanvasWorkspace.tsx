@@ -58,6 +58,8 @@ export function NotesCanvasWorkspace({
   onPageTitleChange,
 }: NotesCanvasWorkspaceProps) {
   const { t } = useTranslation('common');
+  const tRef = useRef(t);
+  tRef.current = t;
   const focused = useAppStore((state) => {
     const view = focusedView(state);
     return docId === undefined || (view?.kind === 'document' && view.docId === docId);
@@ -116,7 +118,7 @@ export function NotesCanvasWorkspace({
   const ensureAndLoad = useCallback(
     async (preferredPageId?: string | null) => {
       if (await flushCanvasRef.current?.() === false) return;
-      pageRequestRef.current += 1;
+      const request = ++pageRequestRef.current;
       setLoading(true);
       setError(null);
       try {
@@ -126,6 +128,7 @@ export function NotesCanvasWorkspace({
           preferredPageId = pending.pageId;
         }
         let nextTree = await notesClient.listTree();
+        if (request !== pageRequestRef.current) return;
         let snap: NotePageSnapshot | null = null;
         if (preferredPageId && nextTree.pages.some((p) => p.id === preferredPageId)) {
           snap = await notesClient.loadPage(preferredPageId);
@@ -133,24 +136,26 @@ export function NotesCanvasWorkspace({
           snap = await notesClient.loadPage(nextTree.pages[0]!.id);
         } else {
           snap = await notesClient.ensureDefaultPage({
-            defaultNotebookTitle: t('notes.default_notebook'),
-            defaultSectionTitle: t('notes.default_section'),
-            defaultPageTitle: t('notes.default_page'),
+            defaultNotebookTitle: tRef.current('notes.default_notebook'),
+            defaultSectionTitle: tRef.current('notes.default_section'),
+            defaultPageTitle: tRef.current('notes.default_page'),
           });
           nextTree = await notesClient.listTree();
         }
+        if (request !== pageRequestRef.current) return;
         loadedPageIdRef.current = snap.page.id;
         setTree(nextTree);
         setFocusBlockRequest(null);
         setActiveSnapshot(snap);
         titleCbRef.current?.(snap.page.id, snap.page.title);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t('notes.save_failed'));
+        if (request !== pageRequestRef.current) return;
+        setError(err instanceof Error ? err.message : tRef.current('notes.save_failed'));
       } finally {
-        setLoading(false);
+        if (request === pageRequestRef.current) setLoading(false);
       }
     },
-    [t, viewId],
+    [viewId],
   );
 
   useEffect(() => {
@@ -276,8 +281,25 @@ export function NotesCanvasWorkspace({
           const nextTree = await notesClient.listTree();
           setTree(nextTree);
           const curPageId = loadedPageIdRef.current;
-          if (curPageId && !nextTree.pages.some((p) => p.id === curPageId)) {
+          if (!curPageId) return;
+          const livePage = nextTree.pages.find((p) => p.id === curPageId);
+          if (!livePage) {
             await ensureAndLoad(null);
+          } else {
+            setActiveSnapshot((prev) => {
+              if (!prev || prev.page.id !== livePage.id) return prev;
+              if (
+                prev.page.title === livePage.title &&
+                prev.page.section_id === livePage.section_id
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                page: { ...prev.page, title: livePage.title, section_id: livePage.section_id },
+              };
+            });
+            titleCbRef.current?.(livePage.id, livePage.title);
           }
         } catch {
           // ignore transient tree refresh failure
@@ -353,11 +375,19 @@ export function NotesCanvasWorkspace({
     async (nb: NotebookSummary) => {
       await runSafe(async () => {
         if (await flushCanvasRef.current?.() === false) return;
+        const activeId = getActiveNotesPageId();
+        const sectionIds = new Set(
+          tree.sections.filter((s) => s.notebook_id === nb.id).map((s) => s.id),
+        );
+        const heldActive =
+          activeId !== null &&
+          tree.pages.some((p) => p.id === activeId && sectionIds.has(p.section_id));
         await notesClient.deleteNotebook(nb.id);
+        if (heldActive) setActiveNotesPageId(null);
         await ensureAndLoad(activeSnapshot?.page.id);
       });
     },
-    [activeSnapshot?.page.id, ensureAndLoad, runSafe],
+    [activeSnapshot?.page.id, ensureAndLoad, runSafe, tree.pages, tree.sections],
   );
 
   const handleExportNotebookOvnote = useCallback(
@@ -454,11 +484,16 @@ export function NotesCanvasWorkspace({
     async (sec: NoteSectionSummary) => {
       await runSafe(async () => {
         if (await flushCanvasRef.current?.() === false) return;
+        const activeId = getActiveNotesPageId();
+        const heldActive =
+          activeId !== null &&
+          tree.pages.some((p) => p.id === activeId && p.section_id === sec.id);
         await notesClient.deleteSection(sec.id);
+        if (heldActive) setActiveNotesPageId(null);
         await ensureAndLoad(activeSnapshot?.page.id);
       });
     },
-    [activeSnapshot?.page.id, ensureAndLoad, runSafe],
+    [activeSnapshot?.page.id, ensureAndLoad, runSafe, tree.pages],
   );
 
   const handleCreatePage = useCallback(
@@ -561,9 +596,9 @@ export function NotesCanvasWorkspace({
   );
 
   const handleSearchNotebook = useCallback(
-    async (notebookId: string, query: string): Promise<NotesSearchHit[]> => {
-      // The sidebar searches the stored notebook. A fresh edit may still be debounced.
-      if (await flushCanvasRef.current?.() === false) throw new Error('notes.save_failed');
+    async (notebookId: string | null, query: string): Promise<NotesSearchHit[]> => {
+      // Best-effort flush so fresh edits can be indexed without blocking search on save conflicts.
+      await flushCanvasRef.current?.().catch(() => false);
       return notesClient.searchNotebook(notebookId, query, 50);
     },
     [],
@@ -678,16 +713,20 @@ export function NotesCanvasWorkspace({
             docId={docId}
             pageSnapshot={activeSnapshot}
             pageTitle={activeSnapshot.page.title}
-            notebookTitle={
-              tree.notebooks.find(
-                (n) =>
-                  n.id ===
-                  tree.sections.find((s) => s.id === activeSnapshot.page.section_id)?.notebook_id,
-              )?.title
-            }
-            sectionTitle={
-              tree.sections.find((s) => s.id === activeSnapshot.page.section_id)?.title
-            }
+            notebookTitle={(() => {
+              const liveSecId =
+                tree.pages.find((p) => p.id === activeSnapshot.page.id)?.section_id ??
+                activeSnapshot.page.section_id;
+              return tree.notebooks.find(
+                (n) => n.id === tree.sections.find((s) => s.id === liveSecId)?.notebook_id,
+              )?.title;
+            })()}
+            sectionTitle={(() => {
+              const liveSecId =
+                tree.pages.find((p) => p.id === activeSnapshot.page.id)?.section_id ??
+                activeSnapshot.page.section_id;
+              return tree.sections.find((s) => s.id === liveSecId)?.title;
+            })()}
             onRenamePage={(title) => void handleRenamePage(activeSnapshot.page, title)}
             focusBlockRequest={focusBlockRequest}
             flushRef={flushCanvasRef}

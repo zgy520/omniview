@@ -2403,6 +2403,7 @@
     "link_remove": "リンクを削除",
     "link_apply": "適用",
     "search_notebook_placeholder": "このノートブックを検索…",
+    "search_all_notebooks": "すべてのノートブック",
     "move_up": "上へ移動",
     "move_down": "下へ移動",
     "move_to_notebook": "ノートブックへ移動",

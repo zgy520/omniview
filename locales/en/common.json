@@ -2403,6 +2403,7 @@
     "link_remove": "Remove link",
     "link_apply": "Apply",
     "search_notebook_placeholder": "Search this notebook…",
+    "search_all_notebooks": "All notebooks",
     "move_up": "Move up",
     "move_down": "Move down",
     "move_to_notebook": "Move to notebook",

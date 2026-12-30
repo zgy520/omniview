@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { canvasColor, canvasTint, isLineShape, parseShapePayload, patchJson } from '../blockSchemas';
 
@@ -22,6 +22,7 @@ export function ShapeBlock({
   onExitEdit,
 }: ShapeBlockProps) {
   const { t } = useTranslation('common');
+  const scopeId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const shape = parseShapePayload(payloadJson);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
@@ -37,7 +38,7 @@ export function ShapeBlock({
     strokeWidth: 1.75,
   };
   const line = isLineShape(shape.kind);
-  const arrowId = `ov-shape-arrow-${blockId}`;
+  const arrowId = `ov-shape-arrow-${scopeId}-${blockId}`;
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1" data-shape-kind={shape.kind}>

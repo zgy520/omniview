@@ -22,7 +22,13 @@ import type { DocOpenResponse } from '../types/engine';
 import { makeId } from '../components/canvas/canvasGeometry';
 
 vi.mock('../services/notesClient', () => ({
-  notesClient: { listTree: vi.fn(), loadPage: vi.fn(), savePagePatch: vi.fn(), appendDocRef: vi.fn() },
+  notesClient: {
+    listTree: vi.fn(),
+    loadPage: vi.fn(),
+    savePagePatch: vi.fn(),
+    appendDocRef: vi.fn(),
+    appendImageBlock: vi.fn(),
+  },
 }));
 
 const store = () => useAppStore.getState();
@@ -296,5 +302,26 @@ describe('excerpt notice', () => {
     expect(takePendingNotesBlock('p2')).toBe('b');
     expect(takePendingNotesBlock('p2')).toBeNull();
     stop();
+  });
+
+  it('reads shared active notes page id across windows and emits excerpt receipt for snapshots (Package C)', async () => {
+    const { appendSnapshotToCanvas, subscribeNotesToast } = await import('../services/notesBridge');
+    window.localStorage.setItem('omniview:active-notes-page-id', 'pg-other-win');
+    expect(getActiveNotesPageId()).toBe('pg-other-win');
+
+    vi.mocked(notesClient.appendImageBlock).mockResolvedValue({
+      page_id: 'pg-other-win',
+      block: { id: 'img-snap-1', updated_at: 100 } as never,
+    } as never);
+    const toasts: Array<{ messageKey: string; hasExcerpt: boolean }> = [];
+    const stop = subscribeNotesToast((p) => {
+      toasts.push({ messageKey: p.messageKey, hasExcerpt: Boolean(p.excerpt) });
+    });
+    try {
+      await appendSnapshotToCanvas({ pngBytes: new Uint8Array([1, 2, 3]), defaults });
+      expect(toasts).toEqual([{ messageKey: 'notes.snapshot_sent', hasExcerpt: true }]);
+    } finally {
+      stop();
+    }
   });
 });

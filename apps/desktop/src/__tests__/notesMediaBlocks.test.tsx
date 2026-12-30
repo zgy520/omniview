@@ -353,4 +353,111 @@ describe('P2-07 Notes all-media canvas blocks', () => {
     expect(await screen.findByTestId('canvas-block-link-inner')).toBeInTheDocument();
     expect(screen.queryByTestId('canvas-link-url-input')).not.toBeInTheDocument();
   });
+
+  it('rotates uncropped image box aspect, preserves unknown payload keys, and applies audio cleanup/pending seek (Package C)', async () => {
+    const { ImageBlock } = await import('../components/canvas/blocks/ImageBlock');
+    const { AudioBlock } = await import('../components/canvas/blocks/AudioBlock');
+    const onChangePayload = vi.fn();
+    const onSetHeight = vi.fn();
+    const onOpenLightbox = vi.fn();
+    const initialPayload = JSON.stringify({
+      attachmentId: 'att-rot',
+      mime: 'image/png',
+      naturalWidth: 800,
+      naturalHeight: 400,
+      rotation: 0,
+      customField: 'keep-me',
+    });
+    const { unmount: unmountImg } = await renderWithI18n(
+      <ImageBlock
+        pageId="pg-c"
+        payloadJson={initialPayload}
+        width={400}
+        height={200}
+        selected
+        onChangePayload={onChangePayload}
+        onSetHeight={onSetHeight}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('canvas-image-rotate-btn'));
+    expect(onChangePayload).toHaveBeenCalledTimes(1);
+    const updated = JSON.parse(String(onChangePayload.mock.calls[0]?.[0])) as Record<string, unknown>;
+    expect(updated.rotation).toBe(90);
+    expect(updated.customField).toBe('keep-me');
+    // Swapped aspect 400/800 = 0.5 -> height = 400 / 0.5 = 800 (clamped <= 1200).
+    expect(onSetHeight).toHaveBeenCalledWith(800);
+    unmountImg();
+
+    const audioPayload = JSON.stringify({
+      attachmentId: 'att-aud-c',
+      mime: 'audio/mp3',
+      title: 'Clip',
+      storageMode: 'managed',
+      timestamps: [{ id: 'ts1', timeMs: 12000, text: 'Mark' }],
+    });
+    const pauseSpy = vi.fn();
+    const removeAttrSpy = vi.fn();
+    const loadSpy = vi.fn();
+    const { unmount: unmountAud } = await renderWithI18n(
+      <AudioBlock
+        pageId="pg-c"
+        payloadJson={audioPayload}
+        onChangePayload={vi.fn()}
+      />,
+    );
+    const audioEl = screen.getByTestId('canvas-audio-element') as HTMLAudioElement;
+    Object.defineProperty(audioEl, 'readyState', { value: 0, configurable: true });
+    Object.defineProperty(audioEl, 'currentTime', { value: 0, writable: true, configurable: true });
+    audioEl.pause = pauseSpy;
+    audioEl.removeAttribute = removeAttrSpy;
+    audioEl.load = loadSpy;
+    audioEl.play = vi.fn().mockResolvedValue(undefined);
+    fireEvent.click(screen.getByTestId('canvas-media-timestamp-seek'));
+    fireEvent.loadedMetadata(audioEl);
+    expect(audioEl.currentTime).toBe(12);
+    unmountAud();
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(removeAttrSpy).toHaveBeenCalledWith('src');
+    expect(loadSpy).toHaveBeenCalled();
+  });
+
+  it('propagates dir and clamps canvas dimensions in sceneToPng (Package C)', async () => {
+    const { sceneToPng } = await import('../components/canvas/canvasExport');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const fo = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
+    const page = document.createElement('div');
+    fo.appendChild(page);
+    svg.appendChild(fo);
+    const themeSource = document.createElement('div');
+    themeSource.dir = 'rtl';
+    themeSource.setAttribute('data-theme', 'dark');
+    const origDecode = HTMLImageElement.prototype.decode;
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockResolvedValue(undefined),
+    });
+    const fakeCtx = { drawImage: vi.fn(), isContextLost: () => false };
+    const origGetCtx = HTMLCanvasElement.prototype.getContext;
+    const origToBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => fakeCtx) as unknown as typeof origGetCtx;
+    HTMLCanvasElement.prototype.toBlob = vi.fn((cb: BlobCallback) =>
+      cb({ arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer } as unknown as Blob),
+    ) as unknown as typeof origToBlob;
+    try {
+      const bytes = await sceneToPng({ svg, width: 100, height: 80, missingImages: 0 }, themeSource);
+      expect(page.dir).toBe('rtl');
+      expect(page.getAttribute('data-theme')).toBe('dark');
+      expect(bytes).toEqual(new Uint8Array([1, 2, 3]));
+    } finally {
+      Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+        configurable: true,
+        writable: true,
+        value: origDecode,
+      });
+      HTMLCanvasElement.prototype.getContext = origGetCtx;
+      HTMLCanvasElement.prototype.toBlob = origToBlob;
+    }
+  });
 });

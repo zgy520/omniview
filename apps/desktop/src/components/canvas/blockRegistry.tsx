@@ -1,5 +1,6 @@
 import type { MutableRefObject, ReactNode } from 'react';
 import type { CanvasBlockDto } from '../../generated/core';
+import type { ImageCrop } from './blockSchemas';
 import { AudioBlock } from './blocks/AudioBlock';
 import { DocRefBlock } from './blocks/DocRefBlock';
 import { FileCardBlock } from './blocks/FileCardBlock';
@@ -32,7 +33,15 @@ export interface CanvasBlockRenderContext {
   onChangePayload: (nextJson: string, coalesceKey?: string) => void;
   onExitEdit: () => void;
   onExportTextToFile: (text: string) => void;
-  onOpenLightbox: (url: string, caption: string, rotation?: number) => void;
+  onOpenLightbox: (
+    url: string,
+    caption: string,
+    rotation?: number,
+    crop?: ImageCrop,
+    naturalWidth?: number,
+    naturalHeight?: number,
+  ) => void;
+  onMediaPlayingChange?: (playing: boolean) => void;
   onTablePasteRejected?: () => void;
   onTextTooLarge?: () => void;
   onAutoHeight?: (neededHeight: number) => void;
@@ -288,6 +297,7 @@ registerCanvasBlock({
       onRelink={ctx.onRelinkSource}
       onChangePayload={(next) => ctx.onChangePayload(next)}
       onOpenWithDefaultApp={ctx.onOpenWithDefaultApp}
+      onPlayingChange={ctx.onMediaPlayingChange}
     />
   ),
 });
@@ -304,6 +314,7 @@ registerCanvasBlock({
       onRelink={ctx.onRelinkSource}
       onChangePayload={(next) => ctx.onChangePayload(next)}
       onOpenWithDefaultApp={ctx.onOpenWithDefaultApp}
+      onPlayingChange={ctx.onMediaPlayingChange}
     />
   ),
 });

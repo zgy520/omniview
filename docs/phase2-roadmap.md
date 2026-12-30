@@ -8,10 +8,30 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
-- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)已提交至本地 `master`（`b40dcdae`，未推送/未发布）；[包 B 核心编辑手感重构](#phase2-notes-package-b)已完成实施与自动化自测，待 Windows 人工 QA（未提交/未发布）。
+- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)已完成实施与自动化自测，待 Windows 人工 QA（未提交/未发布）。
+
+<a id="phase2-notes-package-c"></a>
+### P2-55 · 记事本交互打磨与双栏联动增强 · 包 C（2026-12-30，自测通过，待 Windows 人工 QA）
+
+用户批准提交包 B 后实施包 C（C1–C3），零新增依赖、零迁移、零 IPC 契约变更。[人工复验](manual-qa.md#phase2-notes-package-c)。
+
+| 子项 | 修复内容 | 涉及文件 |
+| --- | --- | --- |
+| C1 · 画布交互、命中、小地图、SVG 标记与媒体裁剪防护 | 选中块/边/编辑态时单击空白画布先取消选中而不误弹空文本框；`selectEdge` 自动退出行内编辑；`F3` 仅在查找栏打开时触发并补齐依赖；`handlePaste` 避开查找框/标题框/UI 浮层并将剪贴板片段纳入 `trackImport`；按钮上的 `Space` 不卡死抓手模式；图形模式显示十字光标；右键“粘贴到此处”先匹配 `recallCopy` 以支持无标题图片/空框/空图形/空表格；`resizeRect` 锁定比例角点拖拽按主位移轴计算；顶部对齐文本块隐藏失效的 `se` 手柄仅保留左右调宽；`CanvasFrame` 内缘拖拽条与 `CanvasResizeHandles` 外缘手柄错位避免遮挡；连线落点跳过框架和线条/箭头包围盒；小地图拖拽期间锁定起始 `bounds` 快照消除边缘失控漂移；`CanvasEdgeLayer` 与 `ShapeBlock` 的 SVG `<marker id>` 加 `useId()` 前缀防止双栏冲突；`AudioBlock` 修复卸载 ref 置空导致的暂停失效、补齐 `onLoadedMetadata` 待跳转与缺失文件不挂 `<audio>`；`AudioBlock`/`VideoBlock` 上报播放状态避免平移超过 1 屏被裁剪打断 | `CanvasViewportStage.tsx`、`canvasClipboard.ts`、`canvasTransform.ts`、`CanvasFrame.tsx`、`CanvasResizeHandles.tsx`、`CanvasMinimapHud.tsx`、`CanvasEdgeLayer.tsx`、`ShapeBlock.tsx`、`AudioBlock.tsx`、`VideoBlock.tsx`、`blockRegistry.tsx` |
+| C2 · 图片旋转、裁剪、灯箱与 PNG 导出 | `ImageBlock` 裁剪高度钳制在 `[80, 1200]`、锁定态禁用旋转/裁剪/标题编辑、改用 `patchJson` 保留未知字段、90°/270° 旋转同步更新盒子宽高比防止裁切；`ImageCropper` 操作条改用 `left-1/2` 适配 RTL 并支持 `Enter` 应用/`Esc` 取消；灯箱支持裁剪图（`CroppedImage`）及 90°/270° 视口约束；`canvasExport.ts` 保护 SVG 裁剪大图分辨率并保留 JPEG 类型，导出页同步 `dir`/`data-theme`/`colorScheme` 并钳制画布最小尺寸 `>= 1` | `ImageBlock.tsx`、`ImageCropper.tsx`、`CanvasViewportStage.tsx`、`canvasExport.ts` |
+| C3 · 侧栏、多窗同步与双栏联动 | 新增 7 语种 `notes.search_all_notebooks` 词条及侧栏“全部笔记本”搜索范围切换；搜索防抖内才切换 `searching` 避免逐字闪烁，依赖改为 `activeNotebook?.id`；内联重命名输入框聚焦自动全选；侧栏仅在 `activePageId` 变化或选中容器消失时重置选中状态；`NotesCanvasWorkspace` 用 `tRef` 隔离语言切换（不踢回第 1 页）、为 `ensureAndLoad` 补请求序号防竞态、面包屑读取实时 `section_id`、树变更同步跨窗重命名/移动、删除笔记本/分区清空指向其中的活动页 ID、搜索前改为尽力 flush 不因保存冲突阻断；`notesBridge` 跨窗优先读 `localStorage` 共享键、`addPicture` 判零宽防 `NaN`、截图发送补齐 `ExcerptReceipt` 与失败提示；`App.tsx` 复用已开画布标签切换回链目标、Windows `file:` 大小写不敏感匹配、`ShellStatusBar` 在分屏聚焦画布时透传伴随文档的 `referenceTab` 保留反向链接；`NotesReferences` 浮层改为相对按钮上方锚定避免与 `ExcerptNotice` 重叠 | 7 语种 `locales/*/common.json`、`NotesCanvasWorkspace.tsx`、`NotesSidebarTree.tsx`、`notesBridge.ts`、`App.tsx`、`ShellStatusBar.tsx`、`NotesReferences.tsx` |
+
+- **自决细节**：`AudioBlock` 与 `VideoBlock` 通过 `onPlayingChange` 回调将活跃播放 ID 注册至画布级 `Set`，既保护播放不被裁剪又避免常驻隐藏媒体；`ImageCropper` 使用物理 `left-1/2 -translate-x-1/2` 保证 RTL 下居中；`NotesReferences` 改用 `absolute bottom-full end-0 mb-2`。
+- **契约与依赖**：无新增 Rust/npm 依赖、无数据库迁移、无 IPC 命令/DTO 变更；7 语种词条完整性通过校验。
+- **ADR-010** 01/04/07/10/14/15/16：所有改动局限于按需加载的画布/笔记侧栏与薄壳联动层，对冷启动与纯只读查看路径零新增开销。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：**通过（exit 0）**
+  - `python tests/scripts/check_architecture.py`：**通过（0 违规，含 7 语种 i18n 校验）**
+  - Vitest 9 文件（`canvasObjectOps`、`canvasOneNoteUx`、`notesMediaBlocks`、`notesOrganizationP222`、`notesBacklinks`、`notesBeside`、`canvasDataSafety`、`notesCanvas`、`layoutGuard`）：**205/205 通过**（含包 C 新增回归用例）。
+- **未运行项与剩余风险**：未运行浏览器 E2E、Rust 套件（本包未改 Rust）与 Windows WebView2 真机复验；包 C 改动保留在 `master` 工作区未提交，待用户决定提交。
 
 <a id="phase2-notes-package-b"></a>
-### P2-54 · 记事本核心编辑手感重构 · 包 B（2026-12-30，自测通过，待 Windows 人工 QA）
+### P2-54 · 记事本核心编辑手感重构 · 包 B（2026-12-30，已提交 `bf731972`，自测通过，待 Windows 人工 QA）
 
 用户批准提交包 A 后实施包 B（B1–B6），零新增依赖、零迁移、零 IPC 契约变更。[人工复验](manual-qa.md#phase2-notes-package-b)。
 
@@ -31,7 +51,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
   - `pnpm.cmd --dir apps/desktop typecheck`：**通过**
   - `python tests/scripts/check_architecture.py`：**通过（0 违规）**
   - Vitest 9 文件（`wysiwygMarkdown`、`markdownReader`、`canvasOneNoteUx`、`canvasObjectOps`、`canvasDataSafety`、`notesCanvas`、`notesMediaBlocks`、`canvasPasteAfterEdit`、`layoutGuard`）：**180/180 通过**（含包 B 新增 8 项回归用例）。
-- **未运行项与剩余风险**：未运行浏览器 E2E、Rust 套件（本包未改 Rust）与 Windows WebView2 真机 IME/触控板手势复验；包 B 改动保留在 `master` 工作区未提交，待用户决定提交及是否推进包 C。
+- **未运行项与剩余风险**：未运行浏览器 E2E、Rust 套件（本包未改 Rust）与 Windows WebView2 真机 IME/触控板手势复验；已按用户确认本地提交为 `bf731972`（未推送/未发布）。
 
 <a id="phase2-notes-package-a"></a>
 ### P2-53 · 记事本数据安全与稳定性修复 · 包 A（2026-12-30，已提交 `b40dcdae`，自测通过，待 Windows 人工 QA）

@@ -19,6 +19,7 @@ export interface VideoBlockProps {
   onChangePayload: (nextJson: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
   onRelink?: () => void;
+  onPlayingChange?: (playing: boolean) => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
@@ -45,10 +46,13 @@ export function VideoBlock({
   onChangePayload,
   onOpenWithDefaultApp,
   onRelink,
+  onPlayingChange,
 }: VideoBlockProps) {
   const { t } = useTranslation('common');
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pendingSeekMsRef = useRef<number | null>(null);
+  const onPlayingChangeRef = useRef(onPlayingChange);
+  onPlayingChangeRef.current = onPlayingChange;
   const [playing, setPlaying] = useState(false);
   const [decodeError, setDecodeError] = useState(false);
   const [speed, setSpeed] = useState<number>(1);
@@ -57,6 +61,13 @@ export function VideoBlock({
 
   // The file came back, or the card points at another one: try again.
   useEffect(() => setDecodeError(false), [sourceUri, sourceMissing]);
+
+  useEffect(() => {
+    onPlayingChangeRef.current?.(playing);
+    return () => {
+      onPlayingChangeRef.current?.(false);
+    };
+  }, [playing]);
 
   useEffect(() => {
     const el = videoRef.current;

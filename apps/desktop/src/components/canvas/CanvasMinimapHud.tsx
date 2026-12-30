@@ -61,6 +61,7 @@ export function CanvasMinimapHud({
   const { t } = useTranslation('common');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingRef = useRef(false);
+  const dragBoundsRef = useRef<typeof bounds | null>(null);
 
   const bounds = useMemo(() => {
     const viewX = -viewport.x / viewport.zoom;
@@ -148,10 +149,11 @@ export function CanvasMinimapHud({
     (clientX: number, clientY: number) => {
       const rect = canvasRef.current?.getBoundingClientRect();
       if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      const activeBounds = dragBoundsRef.current ?? bounds;
       const mx = ((clientX - rect.left) / rect.width) * MAP_W;
       const my = ((clientY - rect.top) / rect.height) * MAP_H;
-      const wx = bounds.minX + (mx - bounds.offsetX) / bounds.scale;
-      const wy = bounds.minY + (my - bounds.offsetY) / bounds.scale;
+      const wx = activeBounds.minX + (mx - activeBounds.offsetX) / activeBounds.scale;
+      const wy = activeBounds.minY + (my - activeBounds.offsetY) / activeBounds.scale;
       onPanToWorld(wx, wy);
     },
     [bounds, onPanToWorld],
@@ -179,6 +181,7 @@ export function CanvasMinimapHud({
             style={{ width: MAP_W, height: MAP_H }}
             onPointerDown={(ev) => {
               draggingRef.current = true;
+              dragBoundsRef.current = bounds;
               ev.currentTarget.setPointerCapture?.(ev.pointerId);
               panFromPointer(ev.clientX, ev.clientY);
             }}
@@ -188,9 +191,11 @@ export function CanvasMinimapHud({
             }}
             onPointerUp={() => {
               draggingRef.current = false;
+              dragBoundsRef.current = null;
             }}
             onPointerCancel={() => {
               draggingRef.current = false;
+              dragBoundsRef.current = null;
             }}
             className="block cursor-pointer rounded-md"
           />

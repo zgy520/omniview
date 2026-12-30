@@ -74,7 +74,7 @@ function writeSharedKey(key: string, value: string | null): void {
 }
 
 export function getActiveNotesPageId(): string | null {
-  return activeNotesPageId ?? readSharedKey(ACTIVE_NOTES_PAGE_KEY);
+  return readSharedKey(ACTIVE_NOTES_PAGE_KEY) ?? activeNotesPageId;
 }
 
 export function setActiveNotesPageId(pageId: string | null): void {
@@ -83,7 +83,7 @@ export function setActiveNotesPageId(pageId: string | null): void {
 }
 
 export function getActiveExplorerDirUri(): string | null {
-  return activeExplorerDirUri ?? readSharedKey(ACTIVE_EXPLORER_DIR_KEY);
+  return readSharedKey(ACTIVE_EXPLORER_DIR_KEY) ?? activeExplorerDirUri;
 }
 
 export function setActiveExplorerDirUri(dirUri: string | null): void {
@@ -210,7 +210,7 @@ async function addPicture(pageId: string, blockId: string, picture: ExcerptPictu
   const { attachment } = await notesClient.ingestAttachment(pageId, picture.mime, picture.bytes);
   const page = await notesClient.loadPage(pageId);
   const card = page.blocks.find((block) => block.id === blockId);
-  if (!card) return;
+  if (!card || picture.width <= 0 || picture.height <= 0) return;
   const shown = Math.min(MAX_PICTURE_HEIGHT, CARD_INNER_WIDTH * picture.height / picture.width, picture.height);
   await notesClient.savePagePatch({
     pageId,
@@ -316,8 +316,22 @@ export async function appendSnapshotToCanvas(args: {
   pngBytes: Uint8Array;
   defaults: NotesDefaultTitles;
 }): Promise<string> {
+  try {
+    const receipt = await storeSnapshot(args, getActiveNotesPageId());
+    emitNotesToast({ kind: 'success', messageKey: 'notes.snapshot_sent', excerpt: receipt });
+    return receipt.pageId;
+  } catch (err) {
+    emitNotesToast({ kind: 'error', messageKey: 'notes.excerpt_failed' });
+    throw err;
+  }
+}
+
+async function storeSnapshot(
+  args: { pngBytes: Uint8Array; defaults: NotesDefaultTitles },
+  pageId: string | null,
+): Promise<ExcerptReceipt> {
   const res = await notesClient.appendImageBlock({
-    pageId: getActiveNotesPageId(),
+    pageId,
     defaultNotebookTitle: args.defaults.defaultNotebookTitle,
     defaultSectionTitle: args.defaults.defaultSectionTitle,
     defaultPageTitle: args.defaults.defaultPageTitle,
@@ -325,12 +339,14 @@ export async function appendSnapshotToCanvas(args: {
     bytes: args.pngBytes,
   });
   setActiveNotesPageId(res.page_id);
-  // Page changes also follow a rename, deletion or excerpt. Only the writer knows the origin.
-  emitNotesToast({ kind: 'success', messageKey: 'notes.snapshot_sent' });
   if (!isTauriRuntime()) {
     publishNotesPageChanged(res.page_id);
   }
-  return res.page_id;
+  return {
+    pageId: res.page_id,
+    blockIds: [res.block.id],
+    again: (nextPageId) => storeSnapshot(args, nextPageId),
+  };
 }
 
 /**

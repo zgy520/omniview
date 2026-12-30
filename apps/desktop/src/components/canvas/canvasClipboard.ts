@@ -30,7 +30,6 @@ export function rememberCopy(clip: CanvasClip, text: string): void {
 }
 
 export function recallCopy(clipboardText: string): CanvasClip | null {
-  if (!clipboardText.trim()) return null;
   return lastCopy && normalizeText(lastCopy.text) === normalizeText(clipboardText)
     ? lastCopy.clip
     : null;

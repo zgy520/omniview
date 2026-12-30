@@ -5,6 +5,7 @@ import { IconMaximize, IconRotateCw } from '../../Icons';
 import {
   isBlockLocked,
   parseImagePayload,
+  patchJson,
   shownImageAspect,
   type ImageCrop,
 } from '../blockSchemas';
@@ -19,7 +20,14 @@ export interface ImageBlockProps {
   selected: boolean;
   sourceMissing?: boolean;
   onChangePayload: (nextJson: string, coalesceKey?: string) => void;
-  onOpenLightbox: (url: string, caption: string, rotation?: number) => void;
+  onOpenLightbox: (
+    url: string,
+    caption: string,
+    rotation?: number,
+    crop?: ImageCrop,
+    naturalWidth?: number,
+    naturalHeight?: number,
+  ) => void;
   onNaturalSize?: (naturalW: number, naturalH: number) => void;
   /** Sets the height of the block, as part of the change just made to its payload. */
   onSetHeight?: (height: number) => void;
@@ -58,20 +66,38 @@ export function ImageBlock({
   const showCaption =
     !cropping && (selected || Boolean(payload.caption && payload.caption.length > 0));
   const { naturalWidth: fullW, naturalHeight: fullH } = payload;
-  const canCrop = Boolean(fullW && fullH) && !isBlockLocked(payloadJson);
+  const locked = isBlockLocked(payloadJson);
+  const canCrop = Boolean(fullW && fullH) && !locked;
 
   const applyCrop = (crop: ImageCrop | null) => {
-    const { crop: _previous, ...rest } = payload;
-    const next = crop ? { ...rest, crop } : rest;
+    if (locked) return;
+    const next = crop ? { ...payload, crop } : { ...payload, crop: undefined };
     setCropping(false);
-    onChangePayload(JSON.stringify(next));
+    onChangePayload(patchJson(payloadJson, { crop: crop ?? undefined }));
     const aspect = shownImageAspect(next);
-    if (aspect) onSetHeight?.(Math.round(width / aspect));
+    if (aspect) onSetHeight?.(Math.min(1200, Math.max(80, Math.round(width / aspect))));
   };
 
   const rotate90 = () => {
+    if (locked) return;
     const next = (((rotation + 90) % 360) as 0 | 90 | 180 | 270);
-    onChangePayload(JSON.stringify({ ...payload, rotation: next }));
+    onChangePayload(patchJson(payloadJson, { rotation: next }));
+    if (fullW && fullH) {
+      const nextPayload = { ...payload, rotation: next };
+      const cropW = payload.crop?.w ?? 1;
+      const cropH = payload.crop?.h ?? 1;
+      const baseAspect = (fullW * cropW) / (fullH * cropH);
+      const nextQuarter = next === 90 || next === 270;
+      const effectiveAspect = nextQuarter ? 1 / baseAspect : baseAspect;
+      if (effectiveAspect > 0 && Number.isFinite(effectiveAspect)) {
+        const targetH = payload.crop
+          ? shownImageAspect(nextPayload)
+            ? width / shownImageAspect(nextPayload)!
+            : width / effectiveAspect
+          : width / effectiveAspect;
+        onSetHeight?.(Math.min(1200, Math.max(80, Math.round(targetH))));
+      }
+    }
   };
 
   return (
@@ -83,7 +109,7 @@ export function ImageBlock({
         onDoubleClick={(ev) => {
           ev.stopPropagation();
           if (!sourceMissing) {
-            onOpenLightbox(src, payload.caption ?? '', rotation);
+            onOpenLightbox(src, payload.caption ?? '', rotation, payload.crop, fullW, fullH);
           }
         }}
         className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-transparent"
@@ -151,22 +177,26 @@ export function ImageBlock({
                 </svg>
               </button>
             )}
-            <button
-              type="button"
-              data-testid="canvas-image-rotate-btn"
-              aria-label={t('notes.image_rotate')}
-              title={t('notes.image_rotate')}
-              onClick={rotate90}
-              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
-            >
-              <IconRotateCw size={14} />
-            </button>
+            {!locked && (
+              <button
+                type="button"
+                data-testid="canvas-image-rotate-btn"
+                aria-label={t('notes.image_rotate')}
+                title={t('notes.image_rotate')}
+                onClick={rotate90}
+                className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
+              >
+                <IconRotateCw size={14} />
+              </button>
+            )}
             <button
               type="button"
               data-testid="canvas-image-open-btn"
               aria-label={t('notes.image_open_full')}
               title={t('notes.image_open_full')}
-              onClick={() => onOpenLightbox(src, payload.caption ?? '', rotation)}
+              onClick={() =>
+                onOpenLightbox(src, payload.caption ?? '', rotation, payload.crop, fullW, fullH)
+              }
               className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
             >
               <IconMaximize size={14} />
@@ -180,14 +210,14 @@ export function ImageBlock({
           aria-label={t('notes.image_caption_placeholder')}
           data-testid="canvas-image-caption-input"
           value={payload.caption ?? ''}
+          readOnly={locked}
+          disabled={locked}
           placeholder={t('notes.image_caption_placeholder')}
           onMouseDown={(ev) => ev.stopPropagation()}
-          onChange={(ev) =>
-            onChangePayload(
-              JSON.stringify({ ...payload, caption: ev.target.value }),
-              'caption',
-            )
-          }
+          onChange={(ev) => {
+            if (locked) return;
+            onChangePayload(patchJson(payloadJson, { caption: ev.target.value }), 'caption');
+          }}
           className="w-full shrink-0 border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60 px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
         />
       )}

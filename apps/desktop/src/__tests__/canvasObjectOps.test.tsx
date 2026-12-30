@@ -214,7 +214,8 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     const clip = buildClip(new Set(blocks.map(b => b.id)), blocks, [edge('e', '0', '1')], PAGE)!;
     expect(parseClip(serializeClip(clip)!)?.blocks).toHaveLength(2000);
     rememberCopy(clip, '');
-    expect(recallCopy('')).toBeNull();
+    expect(recallCopy('')?.blocks).toHaveLength(2000);
+    expect(recallCopy('different clipboard text')).toBeNull();
     expect(serializeClip({ ...clip, blocks: [...blocks, block('extra', 0, 0)] })).toBeNull();
     expect(serializeClip({ ...clip, edges: [edge('bad', '1', 'missing')] })).toBeNull();
     const large = JSON.stringify({ text: 'x'.repeat(500000) });
@@ -370,6 +371,54 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     expect(byId('b').querySelector('rect')).toHaveAttribute('stroke', 'var(--ov-tc-green)');
     expect(byId('b')).toHaveTextContent('b');
   });
+
+  it('hides se resize handle on top-aligned text blocks while keeping width grips (Package C)', async () => {
+    await openPage([block('t-top', 40, 40)]);
+    fireEvent.mouseDown(byId('t-top'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    expect(screen.queryByTestId('canvas-block-resize')).toBeNull();
+    expect(screen.getByTestId('canvas-resize-w')).toBeInTheDocument();
+  });
+
+  it('skips enclosing frame and line shapes when dropping a connector (Package C)', async () => {
+    const frameBg = block('f-bg', 0, 0, {
+      block_type: 'frame',
+      w: 700,
+      h: 400,
+      payload_json: JSON.stringify({ title: 'Container' }),
+    });
+    const line = block('line-1', 420, 0, {
+      block_type: 'shape',
+      w: 200,
+      h: 120,
+      payload_json: JSON.stringify({ kind: 'line', text: '', from: { x: 0, y: 0 }, to: { x: 1, y: 1 } }),
+    });
+    await openPage([frameBg, block('src', 40, 40), line]);
+    fireEvent.mouseDown(byId('src'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    // Drop over empty area inside the frame & inside the line's bounding box -> spawns new note instead of attaching to frame/line.
+    const srcRightPort = byId('src').querySelector('[data-testid="canvas-block-port-right"]')!;
+    drag([240, 64], [520, 60], srcRightPort);
+    expect(texts()).toHaveLength(2);
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(1);
+  });
+
+  it('uses snapshot bounds during minimap edge drag to prevent runaway drift (Package C)', async () => {
+    await openPage([block('a', 0, 0)]);
+    fireEvent.click(screen.getByTestId('canvas-minimap-toggle'));
+    const minimap = await screen.findByTestId('canvas-minimap');
+    const canvas = minimap.querySelector('canvas')!;
+    Object.defineProperty(canvas, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 160, height: 104, right: 160, bottom: 104 }),
+    });
+    fireEvent.pointerDown(canvas, { clientX: 155, clientY: 52, pointerId: 1 });
+    const firstTransform = (stage().querySelector('[style*="translate("]') as HTMLElement)?.style.transform;
+    // Holding the exact same edge coordinate on pointerMove must keep the viewport steady (no runaway feedback).
+    fireEvent.pointerMove(canvas, { clientX: 155, clientY: 52, pointerId: 1 });
+    const secondTransform = (stage().querySelector('[style*="translate("]') as HTMLElement)?.style.transform;
+    fireEvent.pointerUp(canvas, { clientX: 155, clientY: 52, pointerId: 1 });
+    expect(secondTransform).toBe(firstTransform);
+  });
 });
 
 describe('canvas frames, transforms and clipboard data', () => {
@@ -492,5 +541,13 @@ describe('canvas frames, transforms and clipboard data', () => {
     const { clampZoom } = await import('../components/canvas/canvasGeometry');
     expect(clampZoom(0.3 * Math.exp(0.004))).toBeGreaterThan(0.3);
     expect(clampZoom(0.5 * Math.exp(-0.004))).toBeLessThan(0.5);
+  });
+
+  it('resizes aspect-locked corners using vertical drag delta when vertical dominates (Package C)', () => {
+    const orig = { x: 100, y: 100, w: 200, h: 100 };
+    const opts = { minW: 80, minH: 40, grid: 0, aspect: 2 };
+    // Pure vertical drag on bottom-right corner doubles height and scales width to 400.
+    const next = resizeRect(orig, 'se', 0, 100, opts);
+    expect(next).toEqual({ x: 100, y: 100, w: 400, h: 200 });
   });
 });

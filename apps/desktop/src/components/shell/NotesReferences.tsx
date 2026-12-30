@@ -83,7 +83,7 @@ export function NotesReferences({
   if (cards.length === 0) return null;
 
   return (
-    <div ref={rootRef} className="flex shrink-0 items-center gap-2">
+    <div ref={rootRef} className="relative flex shrink-0 items-center gap-2">
       <button
         ref={buttonRef}
         type="button"
@@ -103,7 +103,7 @@ export function NotesReferences({
           role="group"
           aria-label={t('notes.references_title')}
           data-testid="notes-references-list"
-          className="ov-popover fixed bottom-9 end-4 z-40 flex max-h-[min(20rem,60vh)] w-[min(22rem,calc(100vw-2rem))] flex-col overflow-y-auto rounded-xl p-1.5 text-xs"
+          className="ov-popover absolute bottom-full end-0 z-50 mb-2 flex max-h-[min(20rem,60vh)] w-[min(22rem,calc(100vw-2rem))] flex-col overflow-y-auto rounded-xl p-1.5 text-xs"
         >
           {cards.map((card) => (
             <button
