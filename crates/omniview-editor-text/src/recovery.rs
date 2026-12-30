@@ -15,6 +15,41 @@ const RECOVERY_EXT: &str = ".wal";
 const MAX_WAL_FILE_BYTES: u64 = 6 * MAX_LIGHTWEIGHT_EDIT_BYTES + 256 * 1024;
 const MAX_RECOVERY_ITEMS: usize = 32;
 const MAX_TITLE_BYTES: usize = 4096;
+const MAX_PREVIEW_CHARS: usize = 64;
+
+fn build_preview_snippet(content: &str) -> String {
+    let Some(first_line) = content.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut prev_ws = false;
+    let mut count = 0usize;
+    for ch in first_line.chars() {
+        if ch.is_control() && !ch.is_whitespace() {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                if count >= MAX_PREVIEW_CHARS - 1 {
+                    let trimmed = out.trim_end().to_string();
+                    return format!("{trimmed}…");
+                }
+                out.push(' ');
+                count += 1;
+            }
+            prev_ws = true;
+            continue;
+        }
+        if count >= MAX_PREVIEW_CHARS - 1 {
+            let trimmed = out.trim_end().to_string();
+            return format!("{trimmed}…");
+        }
+        out.push(ch);
+        count += 1;
+        prev_ws = false;
+    }
+    out.trim_end().to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RecoveryEnvelope {
@@ -22,6 +57,8 @@ struct RecoveryEnvelope {
     draft_id: String,
     uri: Option<String>,
     title: String,
+    #[serde(default)]
+    preview: String,
     content: String,
     encoding: EditorEncoding,
     line_ending: EditorLineEnding,
@@ -38,6 +75,8 @@ struct RecoverySummary {
     schema_version: u32,
     draft_id: String,
     title: String,
+    #[serde(default)]
+    preview: String,
     updated_at_ms: u64,
     #[serde(rename = "content")]
     _content: serde::de::IgnoredAny,
@@ -161,11 +200,13 @@ pub fn write_recovery(
     let dir_uri = fs.ensure_dir(app_data_dir_uri, RECOVERY_DIR_NAME)?;
     let wal_uri = wal_uri_for(&dir_uri, &args.draft_id)?;
     let content_blake3 = blake3::hash(args.content.as_bytes()).to_hex().to_string();
+    let preview = build_preview_snippet(&args.content);
     let envelope = RecoveryEnvelope {
         schema_version: RECOVERY_SCHEMA_VERSION,
         draft_id: args.draft_id,
         uri: args.uri,
         title: args.title,
+        preview,
         content: args.content,
         encoding: args.encoding,
         line_ending: args.line_ending,
@@ -266,10 +307,12 @@ pub fn list_recoveries(
         }
         let mut title = env.title;
         title.truncate(title.floor_char_boundary(MAX_TITLE_BYTES));
+        let preview: String = env.preview.chars().take(MAX_PREVIEW_CHARS + 1).collect();
         items.push(EditorRecoveryItem {
             draft_id: env.draft_id,
             title,
             updated_at_ms: env.updated_at_ms,
+            preview,
         });
         items.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
         items.truncate(MAX_RECOVERY_ITEMS);
@@ -303,6 +346,7 @@ mod tests {
             draft_id: "test".into(),
             uri: None,
             title: ",\"content\":\"".into(),
+            preview: "first line preview".into(),
             content: "文字\t\n\",\"encoding\":\"".repeat(100_000),
             encoding: EditorEncoding::Utf8,
             line_ending: EditorLineEnding::Crlf,
@@ -314,6 +358,7 @@ mod tests {
         let mut reader = Cursor::new(&bytes);
         let summary = summary_from_edges(&mut reader, bytes.len() as u64).unwrap();
         assert_eq!(summary.title, env.title);
+        assert_eq!(summary.preview, "first line preview");
         assert_eq!(summary.updated_at_ms, 123);
     }
 }

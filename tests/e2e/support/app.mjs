@@ -70,15 +70,22 @@ function shell() {
       }
       if (command === 'snapshot_save_to_dir_uri') {
         // Same boundary as the shell: raw PNG bytes in, address of the written file out.
+        const started = performance.now();
         const blob = new Blob([args], { type: 'image/png' });
         const bitmap = await createImageBitmap(blob);
+        const { width, height } = bitmap;
+        try {
+          window.qaInspectPng?.(bitmap);
+        } finally {
+          bitmap.close();
+        }
         const name = decodeURIComponent(options.headers['x-omniview-file-name']);
         const data = await new Promise(done => {
           const reader = new FileReader();
           reader.onload = () => done(reader.result);
           reader.readAsDataURL(blob);
         });
-        window.qaPng = { name, width: bitmap.width, height: bitmap.height, data };
+        window.qaPng = { name, width, height, data, bridgeMs: performance.now() - started };
         return decodeURIComponent(options.headers['x-omniview-dir-uri']).replace(/\/?$/, '/') + encodeURIComponent(name);
       }
       // The shell takes raw bytes. The bridge speaks JSON, so they are listed for the host side.

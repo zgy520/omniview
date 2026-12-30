@@ -234,9 +234,24 @@ impl FileLayout {
         Self { bomless, mixed }
     }
 
+    pub(crate) fn is_mixed(&self) -> bool {
+        self.mixed.is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn encode(&self, text: &str, enc: EditorEncoding, eol: EditorLineEnding) -> Vec<u8> {
+        self.encode_with_options(text, enc, eol, false)
+    }
+
+    pub(crate) fn encode_with_options(
+        &self,
+        text: &str,
+        enc: EditorEncoding,
+        eol: EditorLineEnding,
+        normalize_line_endings: bool,
+    ) -> Vec<u8> {
         let normalized = match &self.mixed {
-            Some((original, endings)) if *original == eol => {
+            Some((original, endings)) if !normalize_line_endings && *original == eol => {
                 let mut out = String::with_capacity(text.len());
                 for (i, line) in normalize_to_lf(text).split('\n').enumerate() {
                     if i > 0 {
@@ -255,14 +270,20 @@ impl FileLayout {
         encode_normalized(normalized, enc, self.bomless != Some(enc))
     }
 
-    pub(crate) fn saved(&mut self, enc: EditorEncoding, eol: EditorLineEnding) {
+    pub(crate) fn saved(
+        &mut self,
+        enc: EditorEncoding,
+        eol: EditorLineEnding,
+        normalize_line_endings: bool,
+    ) {
         if self.bomless != Some(enc) {
             self.bomless = None;
         }
-        if self
-            .mixed
-            .as_ref()
-            .is_some_and(|(original, _)| *original != eol)
+        if normalize_line_endings
+            || self
+                .mixed
+                .as_ref()
+                .is_some_and(|(original, _)| *original != eol)
         {
             self.mixed = None;
         }

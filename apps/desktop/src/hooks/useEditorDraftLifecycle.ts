@@ -89,6 +89,9 @@ export function useEditorDraftLifecycle({
   const [recoveries, setRecoveries] = useState<EditorRecoveryItem[]>([]);
   const recoveryPending = useRef(false);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const handleNewDraftRef = useRef<(recovery?: EditorRecoveryItem) => Promise<void>>(
+    async () => {},
+  );
 
   useEffect(() => {
     setEditorBackgroundSaveFailureHandler((info) => {
@@ -102,8 +105,14 @@ export function useEditorDraftLifecycle({
           docId: info.docId,
         });
       } else {
+        const norm = normalizeAppError(info.error);
+        const params =
+          norm.params.reason === 'file_too_large'
+            ? { ...norm.params, reason: 'editor_save_too_large' }
+            : norm.params;
         setLastError({
-          ...normalizeAppError(info.error),
+          ...norm,
+          params,
           uri: info.uri ?? undefined,
           docId: info.docId,
         });
@@ -115,13 +124,20 @@ export function useEditorDraftLifecycle({
   }, [setLastError]);
 
   useEffect(() => {
-    void hydratePhase2Prefs();
+    const prefsReady = hydratePhase2Prefs();
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void editorClient
-        .listRecoveries()
-        .then((items) => {
-          if (!cancelled && items.length > 0) setRecoveries(items);
+      void prefsReady
+        .then(() => editorClient.listRecoveries())
+        .then(async (items) => {
+          if (cancelled || items.length === 0) return;
+          setRecoveries(items);
+          if (getEditorPrefs().preserveDraftsOnExit) {
+            for (const item of items) {
+              if (cancelled) break;
+              await handleNewDraftRef.current(item);
+            }
+          }
         })
         .catch(() => {});
     }, 1500);
@@ -198,6 +214,7 @@ export function useEditorDraftLifecycle({
           content: snap.content,
           encoding: snap.encoding,
           lineEnding: snap.line_ending,
+          mixedLineEndings: snap.mixed_line_endings,
           dirty: false,
           missing: false,
           savedAny: false,
@@ -207,6 +224,7 @@ export function useEditorDraftLifecycle({
           tabSize: prefs.tabSize,
           mdPreviewOpen: false,
           autoSave: prefs.autoSave,
+          liveFormat: prefs.liveFormat,
         });
         const nextSession = { ...snap };
         editingSessionsRef.current = { ...editingSessionsRef.current, [targetDocId]: nextSession };
@@ -320,6 +338,7 @@ export function useEditorDraftLifecycle({
             tabSize: prefs.tabSize,
             mdPreviewOpen: false,
             autoSave: prefs.autoSave,
+            liveFormat: prefs.liveFormat,
           });
           setEditingSessions((prev) => ({
             ...prev,
@@ -361,6 +380,7 @@ export function useEditorDraftLifecycle({
           tabSize: prefs.tabSize,
           mdPreviewOpen: false,
           autoSave: prefs.autoSave,
+          liveFormat: prefs.liveFormat,
         });
       } catch (err) {
         setLastError(normalizeAppError(err));
@@ -377,6 +397,7 @@ export function useEditorDraftLifecycle({
     },
     [openTab, replaceTab, setLastError, t],
   );
+  handleNewDraftRef.current = handleNewDraft;
 
   const handleOpenUriForEdit = useCallback(
     async (uri: string, line?: number, opts?: { forceReload?: boolean }) => {
@@ -419,6 +440,7 @@ export function useEditorDraftLifecycle({
         content: fresh.content,
         encoding: fresh.encoding,
         lineEnding: fresh.line_ending,
+        mixedLineEndings: fresh.mixed_line_endings,
         dirty: false,
         missing: false,
         savedAny: false,
@@ -429,6 +451,7 @@ export function useEditorDraftLifecycle({
         indentKind: prevCache?.indentKind ?? prefs.indentKind,
         tabSize: prevCache?.tabSize ?? prefs.tabSize,
         autoSave: prevCache?.autoSave ?? prefs.autoSave,
+        liveFormat: prevCache?.liveFormat ?? prefs.liveFormat,
       });
       const nextReloaded = { ...fresh, initialDirty: false };
       editingSessionsRef.current = { ...editingSessionsRef.current, [docId]: nextReloaded };

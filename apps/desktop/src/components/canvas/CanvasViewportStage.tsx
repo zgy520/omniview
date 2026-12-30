@@ -90,6 +90,7 @@ import {
   buildScene,
   exportFileName,
   exportSummary,
+  measureExport,
   mountPrintScene,
   sceneToPng,
   type Scene,
@@ -123,6 +124,7 @@ import { useModalFocusTrap } from '../../utils/focusTrap';
 import { readClipboard } from '../../utils/clipboardText';
 import {
   DISMISS_PRIORITY,
+  isEditableTargetElement,
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
@@ -218,6 +220,10 @@ const TABLE_RESIZE_HANDLES: readonly ResizeHandle[] = ['w', 'e'];
 /** Tools that act on the page, also when the pointer is over a block. */
 const PAGE_TOOLS: ReadonlySet<CanvasToolMode> = new Set(['pan', 'insert_space', 'shape']);
 const KNOWN_BLOCK_TYPES = new Set(['text', 'image', 'link', 'audio', 'video', 'file', 'doc_ref', 'shape', 'table']);
+
+function ownsMediaKeys(target: EventTarget | null): boolean {
+  return target instanceof HTMLMediaElement || target instanceof HTMLSelectElement;
+}
 
 // Panning moves the world container. Only newly visible or changed blocks need rendering.
 const CanvasBlockItem = memo(function CanvasBlockItem({ block, render }: {
@@ -348,6 +354,7 @@ export function CanvasViewportStage({
   const [reloadedMedia, setReloadedMedia] = useState<ReadonlySet<string>>(() => new Set());
   // While the page is being exported every block is mounted, also those out of view.
   const [capturing, setCapturing] = useState(false);
+  const sceneBusy = useRef(false);
   const worldRef = useRef<HTMLDivElement | null>(null);
   const [edgePreview, setEdgePreview] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [lightbox, setLightbox] = useState<{
@@ -2809,10 +2816,8 @@ export function CanvasViewportStage({
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
-    const inEditable =
-      target?.tagName === 'TEXTAREA' ||
-      target?.tagName === 'INPUT' ||
-      target?.isContentEditable;
+    if (ownsMediaKeys(target)) return;
+    const inEditable = isEditableTargetElement(target);
     const images = pastedImages(e.clipboardData);
     if (images.length > 0) {
       e.preventDefault();
@@ -3040,15 +3045,7 @@ export function CanvasViewportStage({
   );
 
   const handleCopy = (e: React.ClipboardEvent<HTMLDivElement>, cut: boolean) => {
-    const target = e.target as HTMLElement | null;
-    if (
-      target?.tagName === 'TEXTAREA' ||
-      target?.tagName === 'INPUT' ||
-      target?.isContentEditable ||
-      selectedBlockIds.size === 0
-    ) {
-      return;
-    }
+    if (isEditableTargetElement(e.target) || ownsMediaKeys(e.target) || selectedBlockIds.size === 0) return;
     const clip = buildClip(selectedBlockIds, blocksRef.current, edgesRef.current, pageId);
     if (!clip) return;
     e.preventDefault();
@@ -3075,12 +3072,9 @@ export function CanvasViewportStage({
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.defaultPrevented || e.nativeEvent.isComposing || ownsMediaKeys(e.target)) return;
     const target = e.target as HTMLElement | null;
-    const inEditable =
-      target?.tagName === 'TEXTAREA' ||
-      target?.tagName === 'INPUT' ||
-      target?.isContentEditable;
+    const inEditable = isEditableTargetElement(target);
     if (e.key === 'Escape') {
       if (lightbox) {
         e.preventDefault();
@@ -3395,7 +3389,9 @@ export function CanvasViewportStage({
 
   /** Mounts every block without selection marks, then hands the page over as a scene. */
   const withScene = useCallback(async (use: (scene: Scene) => Promise<void> | void) => {
+    if (sceneBusy.current) return;
     if (imports.current.size && !(await flushAfterImports())) return;
+    if (sceneBusy.current) return;
     discardEphemeralBlockIfEmpty();
     const bounds = boundsOf(blocksRef.current);
     if (!bounds) {
@@ -3407,6 +3403,8 @@ export function CanvasViewportStage({
     setEditingBlockId(null);
     setSelectedBlockIds(new Set());
     setSelectedEdgeId(null);
+    sceneBusy.current = true;
+    const start = performance.now();
     setCapturing(true);
     try {
       // Two frames: one to mount the blocks, one for text to settle on its height.
@@ -3414,10 +3412,15 @@ export function CanvasViewportStage({
         await new Promise((resolve) => window.requestAnimationFrame(resolve));
       }
       if (!worldRef.current) return;
-      await use(await buildScene(worldRef.current, boundsOf(blocksRef.current) ?? bounds));
+      const scene = await buildScene(worldRef.current, boundsOf(blocksRef.current) ?? bounds);
+      measureExport('scene', start);
+      // The clone owns the snapshot now. Stop rendering offscreen blocks during encoding.
+      setCapturing(false);
+      await use(scene);
     } catch {
       setNoticeError(t('notes.export_failed'));
     } finally {
+      sceneBusy.current = false;
       setCapturing(false);
     }
   }, [discardEphemeralBlockIfEmpty, flushAfterImports, t]);
@@ -3429,11 +3432,13 @@ export function CanvasViewportStage({
         const dirUri = await systemClient.pickDirectoryUri();
         if (!dirUri) return;
         // A file of the same name is kept, the new one gets a number.
+        const start = performance.now();
         const saved = await saveSnapshotToActiveDir(
           dirUri,
           exportFileName(pageTitleRef.current),
           png,
         );
+        measureExport('save', start);
         if (scene.missingImages) {
           setNoticeError(t('notes.export_incomplete', { missing: scene.missingImages }));
         } else {
@@ -3498,7 +3503,7 @@ export function CanvasViewportStage({
           void handlePrint();
           return true;
         }
-        if (!ctx.isEditable) {
+        if (!ctx.isEditable && !ownsMediaKeys(e.target)) {
           if (k === 'z' || e.code === 'KeyZ') {
             e.preventDefault();
             if (e.shiftKey) handleRedo();
@@ -3538,7 +3543,7 @@ export function CanvasViewportStage({
           }
         }
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !ctx.isEditable) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !ctx.isEditable && !ownsMediaKeys(e.target)) {
         if (selectedBlockIds.size > 0 || selectedEdgeId) {
           e.preventDefault();
           deleteSelection();
@@ -3574,16 +3579,17 @@ export function CanvasViewportStage({
       {
         id: 'canvas.fit_view',
         label: t('notes.fit_view'),
+        shortcut: 'Shift+1',
         group: t('shortcuts.group_canvas'),
         run: fitView,
       },
-      {
+      ...(selectedBlockIds.size ? [{
         id: 'canvas.zoom_to_selection',
         label: t('notes.zoom_to_selection'),
         shortcut: 'Shift+2',
         group: t('shortcuts.group_canvas'),
         run: zoomToSelection,
-      },
+      }] : []),
       {
         id: 'canvas.add_frame',
         label: t('notes.add_frame'),
@@ -3885,6 +3891,7 @@ export function CanvasViewportStage({
             role="presentation"
             aria-label={t('notes.resize_width')}
             title={t('notes.resize_width')}
+            style={{ scale: 'var(--canvas-grip-scale, 1) 1' }}
             onMouseDown={(ev) => beginResize(ev, block, 'e')}
             className="group/resize-w absolute top-1 bottom-1 -end-1.5 flex w-3 cursor-ew-resize items-center justify-center"
           >
@@ -3902,6 +3909,7 @@ export function CanvasViewportStage({
             role="presentation"
             aria-label={t('notes.resize_block')}
             data-testid="canvas-block-resize"
+            style={{ transformOrigin: '100% 100%', scale: 'var(--canvas-grip-scale, 1)' }}
             onMouseDown={(ev) => beginResize(ev, block, 'se')}
             className={`pointer-events-auto absolute bottom-0 end-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--ov-muted)] transition-opacity hover:text-[var(--ov-fg)] ${
               selected ? 'opacity-90' : 'opacity-0 group-hover:opacity-60'
@@ -3931,6 +3939,7 @@ export function CanvasViewportStage({
     selectedBlockIds, t, trackImport, updateBlockPayload,
   ]);
 
+  const stackedTools = stageSize.w < 1000 || recorder.recording;
   const activeError =
     noticeError ??
     (recorder.error === 'unsupported'
@@ -4130,6 +4139,7 @@ export function CanvasViewportStage({
       <div
         ref={stageRef}
         data-testid="notes-canvas-stage"
+        style={{ ['--canvas-tools-top' as string]: searchOpen ? '4rem' : '0.75rem' }}
         data-file-canvas={pageId}
         onMouseDown={handleStageMouseDown}
         onMouseMove={handleStageMouseMove}
@@ -4197,7 +4207,7 @@ export function CanvasViewportStage({
             <span
               data-testid="canvas-search-count"
               aria-live="polite"
-              className="ov-num shrink-0 px-1 text-[11px] text-[var(--ov-muted)]"
+              className="ov-num min-w-0 truncate px-1 text-[11px] text-[var(--ov-muted)]"
             >
               {normalizedSearchQuery && searchMatches.length === 0
                 ? t('notes.search_no_match')
@@ -4248,6 +4258,8 @@ export function CanvasViewportStage({
           style={{
             transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`,
             transformOrigin: '0 0',
+            // Keep hit targets in screen pixels without rerendering every block on zoom.
+            ['--canvas-grip-scale' as string]: Math.min(2, 1 / viewport.zoom),
           }}
           className="pointer-events-none absolute inset-0"
         >
@@ -4342,7 +4354,7 @@ export function CanvasViewportStage({
             data-canvas-ui-overlay="true"
             onMouseDown={(ev) => ev.stopPropagation()}
             onDoubleClick={(ev) => ev.stopPropagation()}
-            className="pointer-events-auto absolute top-3 start-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
+            className="pointer-events-auto absolute top-[var(--canvas-tools-top)] start-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
           >
             <button
               type="button"
@@ -4420,7 +4432,7 @@ export function CanvasViewportStage({
         {!zenMode && (
           <>
             <CanvasFloatingDock
-              raised={stageSize.w < 1000}
+              raised={stackedTools}
               toolMode={toolMode}
               onChangeToolMode={(next) => {
                 setToolMode(next);
@@ -4451,6 +4463,7 @@ export function CanvasViewportStage({
             />
 
             <CanvasMinimapHud
+              stackedTools={stackedTools}
               blocks={blocks}
               viewport={viewport}
               stageSize={stageSize}
@@ -4470,6 +4483,7 @@ export function CanvasViewportStage({
               onCloseZoomMenu={() => setZoomMenuOpen(false)}
               onZoomTo={(z) => zoomAt(z)}
               onFitView={fitView}
+              onFitSelection={selectedBlockIds.size ? zoomToSelection : undefined}
             />
           </>
         )}

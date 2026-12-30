@@ -12,17 +12,25 @@ fn math_converter() -> &'static LatexToMathML {
 }
 
 fn push_mapped_lines(out: &mut String, line_map: &mut Vec<u32>, text: &str, orig_line: u32) {
-    let added_newlines = text.bytes().filter(|&b| b == b'\n').count();
-    out.push_str(text);
-    for _ in 0..added_newlines {
+    if text.is_empty() {
+        return;
+    }
+    if out.is_empty() || out.ends_with('\n') {
         line_map.push(orig_line);
     }
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' && i + 1 < bytes.len() {
+            line_map.push(orig_line);
+        }
+    }
+    out.push_str(text);
 }
 
 fn expand_math_segments(source: &str) -> (String, Vec<u32>) {
     let mut out = String::with_capacity(source.len());
     // Maps 0-based expanded line index -> 1-based original source line number.
-    let mut line_map: Vec<u32> = vec![1];
+    let mut line_map: Vec<u32> = Vec::new();
     let mut in_fence = false;
     let mut pending_block: Option<(u32, String)> = None;
 

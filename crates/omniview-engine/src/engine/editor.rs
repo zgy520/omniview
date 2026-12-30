@@ -284,6 +284,7 @@ mod tests {
                 content: "abc".to_string(),
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
+                mixed_line_endings: false,
                 baseline: None,
                 initial_line: args.initial_line,
                 size_bytes: 3,
@@ -455,6 +456,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         engine
@@ -465,6 +467,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
 

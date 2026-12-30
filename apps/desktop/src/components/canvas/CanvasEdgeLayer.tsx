@@ -148,7 +148,7 @@ export function CanvasEdgeHandles({ edge, blockMap, onStart }: CanvasEdgeHandles
       role="presentation"
       data-testid={`canvas-edge-end-${end}`}
       onMouseDown={(ev) => onStart(ev, end)}
-      style={{ left: p.x - 7, top: p.y - 7, zIndex: 1_000_000 }}
+      style={{ left: p.x - 7, top: p.y - 7, zIndex: 1_000_000, transform: 'scale(var(--canvas-grip-scale, 1))' }}
       className="pointer-events-auto absolute h-3.5 w-3.5 cursor-crosshair rounded-full border-2 border-[var(--ov-log-info)] bg-[var(--ov-bg)]"
     />
   ));

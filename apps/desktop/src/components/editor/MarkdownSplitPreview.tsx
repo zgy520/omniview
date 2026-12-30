@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildMarkdownLocalImageUrl } from '../../services/assets';
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
@@ -8,6 +8,8 @@ export interface MarkdownSplitPreviewProps {
   activeLine: number;
   docId?: number;
   loading?: boolean;
+  fontSize?: number;
+  onJumpToLine?: (line: number) => void;
 }
 
 const EXTERNAL_OR_DATA_SRC = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
@@ -27,22 +29,26 @@ function rewriteRelativeImageUrls(html: string, docId?: number): string {
 
 /**
  * Renders ammonia-sanitized Markdown preview HTML using the shared `.ov-markdown`
- * stylesheet and scrolls the nearest `[data-source-line]` block into view as the
- * editor cursor moves.
+ * stylesheet, pauses automatic cursor sync while the user manually scrolls the
+ * preview, and jumps back to the source line on double-click.
  */
 export function MarkdownSplitPreview({
   html,
   activeLine,
   docId,
   loading = false,
+  fontSize,
+  onJumpToLine,
 }: MarkdownSplitPreviewProps) {
   const { t } = useTranslation('common');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const resolvedHtml = useMemo(() => rewriteRelativeImageUrls(html, docId), [docId, html]);
+  const [syncPaused, setSyncPaused] = useState(false);
+  const programmaticUntilRef = useRef(0);
 
-  useEffect(() => {
+  const scrollToActiveLine = useCallback((line: number) => {
     const root = containerRef.current;
-    if (!root || !resolvedHtml) return;
+    if (!root) return;
     const blocks = root.querySelectorAll<HTMLElement>('[data-source-line]');
     if (blocks.length === 0) return;
 
@@ -51,16 +57,37 @@ export function MarkdownSplitPreview({
     for (const el of blocks) {
       const lineAttr = Number.parseInt(el.dataset.sourceLine ?? '', 10);
       if (!Number.isFinite(lineAttr)) continue;
-      if (lineAttr <= activeLine && lineAttr >= bestLine) {
+      if (lineAttr <= line && lineAttr >= bestLine) {
         best = el;
         bestLine = lineAttr;
       }
     }
     const target = best ?? blocks[0];
     if (target && typeof target.scrollIntoView === 'function') {
+      programmaticUntilRef.current = performance.now() + 300;
       target.scrollIntoView({ block: 'nearest' });
     }
-  }, [activeLine, resolvedHtml]);
+  }, []);
+
+  useEffect(() => {
+    if (syncPaused || !resolvedHtml) return;
+    scrollToActiveLine(activeLine);
+  }, [activeLine, resolvedHtml, scrollToActiveLine, syncPaused]);
+
+  const handleManualScroll = () => {
+    if (performance.now() <= programmaticUntilRef.current) return;
+    setSyncPaused((prev) => (prev ? prev : true));
+  };
+
+  const handleDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onJumpToLine) return;
+    const hit = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-source-line]');
+    if (!hit) return;
+    const lineAttr = Number.parseInt(hit.dataset.sourceLine ?? '', 10);
+    if (Number.isFinite(lineAttr) && lineAttr >= 1) {
+      onJumpToLine(lineAttr);
+    }
+  };
 
   const handlePreviewContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
     const selectionText = window.getSelection?.()?.toString() ?? '';
@@ -111,12 +138,30 @@ export function MarkdownSplitPreview({
       onContextMenu={handlePreviewContextMenu}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-s border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]"
     >
-      <div className="flex shrink-0 items-center justify-between border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1 text-[11px] text-[var(--ov-muted)]">
-        <span className="truncate font-medium">{t('editor.md_preview')}</span>
-        {loading && <span className="shrink-0 opacity-75">…</span>}
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1 text-[11px] text-[var(--ov-muted)]">
+        <span className="min-w-0 truncate font-medium">{t('editor.md_preview')}</span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {syncPaused && (
+            <button
+              type="button"
+              data-testid="editor-md-sync-resume"
+              onClick={() => {
+                setSyncPaused(false);
+                scrollToActiveLine(activeLine);
+              }}
+              className="ov-btn-ghost h-5 shrink-0 px-1.5 text-[10px] text-[var(--ov-accent)]"
+            >
+              {t('editor.md_sync_resume')}
+            </button>
+          )}
+          {loading && <span className="shrink-0 opacity-75">…</span>}
+        </div>
       </div>
       <div
         ref={containerRef}
+        onScroll={handleManualScroll}
+        onDoubleClick={handleDoubleClick}
+        style={fontSize ? { fontSize: `${fontSize + 1}px` } : undefined}
         className="min-h-0 min-w-0 flex-1 overflow-auto px-5 py-4 text-sm"
       >
         {resolvedHtml.trim().length > 0 ? (

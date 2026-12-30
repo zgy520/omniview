@@ -23,6 +23,7 @@ function makeSnap(overrides: Partial<EditorSessionSnapshot> = {}): EditorSession
     content: 'disk v1',
     encoding: 'utf8',
     line_ending: 'lf',
+    mixed_line_endings: false,
     baseline: null,
     initial_line: 1,
     size_bytes: 7,

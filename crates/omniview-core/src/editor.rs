@@ -131,6 +131,8 @@ pub struct EditorSessionSnapshot {
     pub baseline: Option<EditorStatSnapshot>,
     pub initial_line: Option<u64>,
     pub size_bytes: u64,
+    #[serde(default)]
+    pub mixed_line_endings: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,6 +145,9 @@ pub struct EditorSaveArgs {
     pub line_ending: EditorLineEnding,
     #[serde(default)]
     pub force_overwrite: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub normalize_line_endings: Option<bool>,
 }
 
 impl EditorSaveArgs {
@@ -160,6 +165,9 @@ pub struct EditorSaveAsArgs {
     pub line_ending: EditorLineEnding,
     #[serde(default)]
     pub force_overwrite: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub normalize_line_endings: Option<bool>,
 }
 
 impl EditorSaveAsArgs {
@@ -212,6 +220,9 @@ pub struct EditorDiffWithDiskArgs {
     pub content: String,
     pub encoding: EditorEncoding,
     pub line_ending: EditorLineEnding,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub normalize_line_endings: Option<bool>,
 }
 
 impl EditorDiffWithDiskArgs {
@@ -251,6 +262,8 @@ pub struct EditorRecoveryItem {
     pub draft_id: String,
     pub title: String,
     pub updated_at_ms: u64,
+    #[serde(default)]
+    pub preview: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -345,13 +345,13 @@ export type EditorOpenFileArgs = { uri: string, preferredEncoding?: EditorEncodi
 
 export type EditorCreateDraftArgs = { title?: string | null, initialText?: string | null, encoding?: EditorEncoding | null, lineEnding?: EditorLineEnding | null, uri?: string | null, recoveryDraftId?: string | null, };
 
-export type EditorSessionSnapshot = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, baseline: EditorStatSnapshot | null, initial_line: number | null, size_bytes: number, };
+export type EditorSessionSnapshot = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, baseline: EditorStatSnapshot | null, initial_line: number | null, size_bytes: number, mixed_line_endings: boolean, };
 
-export type EditorSaveArgs = { draftId: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, };
+export type EditorSaveArgs = { draftId: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, normalizeLineEndings?: boolean | null, };
 
-export type EditorSaveAsArgs = { draftId: string, targetUri: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, };
+export type EditorSaveAsArgs = { draftId: string, targetUri: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, normalizeLineEndings?: boolean | null, };
 
-export type EditorDiffWithDiskArgs = { draftId: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, };
+export type EditorDiffWithDiskArgs = { draftId: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, normalizeLineEndings?: boolean | null, };
 
 export type EditorDiffWithDiskResult = { has_changes: boolean, disk_missing: boolean, rows: Array<EditorDiffRow>, truncated: boolean, };
 
@@ -365,7 +365,7 @@ export type EditorSaveResult = { status: EditorSaveStatus, uri: string, title: s
 
 export type EditorRecoveryWriteArgs = { draftId: string, uri?: string | null, title: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, };
 
-export type EditorRecoveryItem = { draft_id: string, title: string, updated_at_ms: number, };
+export type EditorRecoveryItem = { draft_id: string, title: string, updated_at_ms: number, preview: string, };
 
 export type EditorDiscardRecoveryArgs = { draftId: string, };
 

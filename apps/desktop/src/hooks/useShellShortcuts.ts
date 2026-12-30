@@ -161,9 +161,10 @@ export function useShellShortcuts(options: UseShellShortcutsOptions) {
             const el = e.target as HTMLElement | null;
             if (
               el?.closest?.('[data-testid="canvas-block-textarea"]') ||
+              el?.closest?.('[data-testid="lightweight-text-editor"][data-supports-format-bar="true"]') ||
               el?.closest?.('[data-testid="lightweight-text-editor"][data-lang-loaded="markdown"]')
             ) {
-              // Let canvas RichTextBlock and Markdown editor handle Ctrl+K for inline links.
+              // Let canvas RichTextBlock and formatted text/Markdown editors handle Ctrl+K for inline links.
               return false;
             }
           }
@@ -337,7 +338,7 @@ export function useShellShortcuts(options: UseShellShortcutsOptions) {
 
       if (/^(https?:|mailto:)/i.test(href)) {
         e.stopPropagation();
-        void engineClient.openExternalUrl(href);
+        void engineClient.openExternalUrl(href).catch(() => {});
       }
       // Other links keep propagating so a viewer can still act on them (relative Markdown
       // links open as tabs); unhandled ones simply do nothing.

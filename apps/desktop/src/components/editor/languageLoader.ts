@@ -58,6 +58,23 @@ const EXT_TO_LANGUAGE: Record<string, EditorLanguageId> = {
   sql: 'sql',
 };
 
+export const ALL_EDITOR_LANGUAGES: readonly EditorLanguageId[] = [
+  'plain',
+  'markdown',
+  'json',
+  'yaml',
+  'xml',
+  'toml',
+  'ini',
+  'javascript',
+  'typescript',
+  'html',
+  'css',
+  'rust',
+  'python',
+  'sql',
+];
+
 const LANGUAGE_LABELS: Record<EditorLanguageId, string> = {
   plain: '',
   markdown: 'Markdown',
@@ -98,12 +115,25 @@ export function resolveLanguageLabel(lang: EditorLanguageId, plainLabel: string)
   return lang === 'plain' ? plainLabel : LANGUAGE_LABELS[lang];
 }
 
-export function resolveConfigKind(fileName: string): EditorConfigKind | null {
-  const lang = resolveEditorLanguage(fileName);
+export function resolveConfigKindForLanguage(
+  lang: EditorLanguageId,
+  fileName: string,
+  manualOverride = false,
+): EditorConfigKind | null {
+  if (!manualOverride) {
+    const ext = extractFileExtension(fileName);
+    if (ext === 'jsonl' || ext === 'ndjson' || ext === 'jsonc') {
+      return null;
+    }
+  }
   if (lang === 'json' || lang === 'yaml' || lang === 'xml' || lang === 'toml' || lang === 'ini') {
     return lang;
   }
   return null;
+}
+
+export function resolveConfigKind(fileName: string): EditorConfigKind | null {
+  return resolveConfigKindForLanguage(resolveEditorLanguage(fileName), fileName, false);
 }
 
 /**
@@ -131,9 +161,14 @@ const DEFAULT_COLOR_TO_TOKEN_VAR: Record<string, string> = {
 export const omniHighlightStyle = HighlightStyle.define(
   defaultHighlightStyle.specs.map((spec) => {
     const rawColor = typeof spec.color === 'string' ? spec.color.toLowerCase() : null;
-    if (!rawColor) return spec;
-    const mapped = DEFAULT_COLOR_TO_TOKEN_VAR[rawColor];
-    return mapped ? { ...spec, color: mapped } : spec;
+    const mapped = rawColor ? DEFAULT_COLOR_TO_TOKEN_VAR[rawColor] : undefined;
+    // Strip default underline from bold heading specs so Markdown headings are not underlined like links.
+    const nextSpec = { ...spec };
+    if (mapped) nextSpec.color = mapped;
+    if (nextSpec.fontWeight === 'bold' && nextSpec.textDecoration === 'underline') {
+      delete nextSpec.textDecoration;
+    }
+    return nextSpec;
   }),
 );
 

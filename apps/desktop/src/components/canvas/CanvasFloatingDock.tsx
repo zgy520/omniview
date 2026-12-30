@@ -12,6 +12,8 @@ import { SHAPE_KINDS, type ShapeKind } from './blockSchemas';
 
 export type CanvasToolMode = 'select' | 'pan' | 'connect' | 'insert_space' | 'shape';
 
+const activeTool = 'bg-[var(--ov-accent-soft)]! text-[var(--ov-fg)] ring-1 ring-inset ring-[var(--ov-log-info)]';
+
 const SHAPE_ICONS: Record<ShapeKind, ReactNode> = {
   rect: <rect x="2.5" y="3.5" width="11" height="9" rx="1.5" />,
   ellipse: <ellipse cx="8" cy="8" rx="5.8" ry="4.6" />,
@@ -78,12 +80,13 @@ export function CanvasFloatingDock({
       <button
         type="button"
         data-testid="canvas-tool-select-btn"
+        aria-keyshortcuts="V"
         aria-label={t('notes.tool_select')}
         title={`${t('notes.tool_select')} (V)`}
         aria-pressed={toolMode === 'select'}
         onClick={() => onChangeToolMode('select')}
         className={`ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl px-0! ${
-          toolMode === 'select' ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''
+          toolMode === 'select' ? activeTool : ''
         }`}
       >
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -94,12 +97,13 @@ export function CanvasFloatingDock({
       <button
         type="button"
         data-testid="canvas-tool-pan-btn"
+        aria-keyshortcuts="H"
         aria-label={t('notes.tool_pan')}
         title={`${t('notes.tool_pan')} (H)`}
         aria-pressed={toolMode === 'pan'}
         onClick={() => onChangeToolMode(toolMode === 'pan' ? 'select' : 'pan')}
         className={`ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl px-0! ${
-          toolMode === 'pan' ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''
+          toolMode === 'pan' ? activeTool : ''
         }`}
       >
         <IconHand size={14} />
@@ -209,7 +213,7 @@ export function CanvasFloatingDock({
             aria-pressed={active}
             onClick={() => (active ? onChangeToolMode('select') : onPickShape(kind))}
             className={`ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl px-0! ${
-              active ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''
+              active ? activeTool : ''
             }`}
           >
             <DockIcon>{SHAPE_ICONS[kind]}</DockIcon>
@@ -222,12 +226,13 @@ export function CanvasFloatingDock({
       <button
         type="button"
         data-testid="canvas-connect-toggle"
+        aria-keyshortcuts="C"
         aria-label={t('notes.connect_blocks')}
         title={`${t('notes.connect_blocks')} (C)`}
         aria-pressed={toolMode === 'connect'}
         onClick={() => onChangeToolMode(toolMode === 'connect' ? 'select' : 'connect')}
         className={`ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl px-0! ${
-          toolMode === 'connect' ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''
+          toolMode === 'connect' ? activeTool : ''
         }`}
       >
         <IconConnect size={15} />
@@ -241,7 +246,7 @@ export function CanvasFloatingDock({
         aria-pressed={toolMode === 'insert_space'}
         onClick={() => onChangeToolMode(toolMode === 'insert_space' ? 'select' : 'insert_space')}
         className={`ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl px-0! ${
-          toolMode === 'insert_space' ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''
+          toolMode === 'insert_space' ? activeTool : ''
         }`}
       >
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

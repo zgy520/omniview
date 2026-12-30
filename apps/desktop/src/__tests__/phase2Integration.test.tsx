@@ -179,6 +179,7 @@ describe('P2-08 cross-pillar integration', () => {
       content: 'Export me to disk',
       encoding: 'utf8',
       line_ending: 'lf',
+      mixed_line_endings: false,
       size_bytes: 17,
       initial_line: null,
       baseline: null,
@@ -400,7 +401,7 @@ describe('P2-08 cross-pillar integration', () => {
     vi.mocked(editorClient.pickSaveUri).mockResolvedValueOnce('file:///D:/out.md');
     vi.mocked(editorClient.createDraft).mockResolvedValueOnce({
       draft_id: 'temp', title: 'note.md', content: '', uri: null, encoding: 'utf8',
-      line_ending: 'lf', size_bytes: 0, baseline: null, initial_line: null,
+      line_ending: 'lf', mixed_line_endings: false, size_bytes: 0, baseline: null, initial_line: null,
     });
     vi.mocked(editorClient.saveAs).mockRejectedValueOnce(new Error('write'));
     await expect(exportTextFile('note.md', () => 'only copy')).rejects.toThrow('write');

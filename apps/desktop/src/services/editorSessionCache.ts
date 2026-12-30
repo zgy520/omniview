@@ -1,5 +1,6 @@
 import type { EditorEncoding, EditorLineEnding } from '../generated/core';
 import { editorClient } from './editorClient';
+import { getEditorPrefs } from './phase2Prefs';
 import { subscribeResourceMutated } from './resourceMutationBus';
 import {
   notifyDirtyGuardChanged,
@@ -25,6 +26,8 @@ export interface CachedEditorSession {
   content: string;
   encoding: EditorEncoding;
   lineEnding: EditorLineEnding;
+  mixedLineEndings?: boolean;
+  normalizeLineEndings?: boolean;
   recoveryTimer?: number;
   recoveryWrite?: Promise<void>;
   readContent?: () => string;
@@ -40,10 +43,20 @@ export interface CachedEditorSession {
   indentKind?: 'spaces' | 'tabs';
   tabSize?: 2 | 4;
   autoSave: boolean;
+  languageOverride?: string | null;
+  showWhitespace?: boolean;
+  liveFormat?: boolean;
   /** Opaque CodeMirror `EditorState` saved on unmount to preserve Undo/Redo & selection. */
   opaqueEditorState?: unknown;
   /** Exact CodeMirror `Compartment` instances bound inside `opaqueEditorState`. */
   opaqueCompartments?: unknown;
+  /** Last clean baseline (disk/saved doc, encoding, lineEnding) for undo-to-clean detection. */
+  cleanBaseline?: {
+    doc: unknown;
+    encoding: EditorEncoding;
+    lineEnding: EditorLineEnding;
+    mixedLineEndings?: boolean;
+  } | null;
   /** Bound while `LightweightTextEditor` is mounted; undefined while backgrounded. */
   mountedSave?: (forceOverwrite?: boolean) => Promise<boolean>;
   mountedDiscard?: () => Promise<void>;
@@ -89,6 +102,7 @@ function ensureMutationSubscription(): void {
       if (!curUri || entry.missing) continue;
       if (evt.kind === 'deleted' && uriMatchesMutation(curUri, evt.uri, evt.is_dir)) {
         entry.missing = true;
+        entry.cleanBaseline = null;
         continue;
       }
       if ((evt.kind === 'renamed' || evt.kind === 'moved') && evt.target_uri) {
@@ -148,7 +162,15 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
       if (entry.mountedSave) {
         return entry.mountedSave(false);
       }
-      const { draftId, uri, missing, revision, content, encoding, lineEnding } = entry;
+      const { draftId, uri, missing, revision, encoding, lineEnding, normalizeLineEndings } = entry;
+      let content = entry.content;
+      const prefs = getEditorPrefs();
+      if (prefs.trimTrailingWhitespaceOnSave) {
+        content = content.replace(/[ \t]+(?=\n|$)/g, '');
+      }
+      if (prefs.ensureFinalNewline && content.length > 0 && !content.endsWith('\n')) {
+        content = `${content}\n`;
+      }
       const stillCurrent = () =>
         sessions.get(draftId) === entry && entry.uri === uri && entry.missing === missing;
       entry.saving = true;
@@ -157,7 +179,14 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
         const saveAs = !uri || missing;
         const targetUri = saveAs ? await editorClient.pickSaveUri(entry.title) : null;
         if ((saveAs && !targetUri) || !stillCurrent() || entry.revision !== revision) return false;
-        const request = { draftId, content, encoding, lineEnding, forceOverwrite: false };
+        const request = {
+          draftId,
+          content,
+          encoding,
+          lineEnding,
+          forceOverwrite: false,
+          normalizeLineEndings: normalizeLineEndings || undefined,
+        };
         const res = targetUri
           ? await editorClient.saveAs({ ...request, targetUri })
           : await editorClient.save(request);
@@ -169,11 +198,21 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
         const clean = entry.revision === revision;
         entry.uri = res.uri;
         entry.title = res.title;
+        entry.content = content;
         entry.missing = false;
+        entry.mixedLineEndings = false;
+        entry.normalizeLineEndings = false;
         entry.dirty = !clean;
         entry.savedAny = true;
-        if (clean) cancelRecovery(draftId);
-        else scheduleDraftRecovery(draftId);
+        if (clean) {
+          const savedDoc = (entry.opaqueEditorState as { doc?: unknown } | undefined)?.doc;
+          entry.cleanBaseline = savedDoc
+            ? { doc: savedDoc, encoding, lineEnding, mixedLineEndings: false }
+            : null;
+          cancelRecovery(draftId);
+        } else {
+          scheduleDraftRecovery(draftId);
+        }
         entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
         notifyDirtyGuardChanged();
         return clean;
@@ -254,6 +293,46 @@ export function removeEditorSessionCache(draftId: string): void {
   guardCleanups.delete(draftId);
   sessions.delete(draftId);
   notifyDirtyGuardChanged();
+}
+
+export function getDirtyEditorViewIds(): string[] {
+  const ids: string[] = [];
+  for (const entry of sessions.values()) {
+    if (entry.dirty) ids.push(entry.viewId);
+  }
+  return ids;
+}
+
+/**
+ * Immediately flushes the latest buffer of every dirty lightweight editor session
+ * into its recovery WAL so quitting with `preserveDraftsOnExit` never loses edits.
+ * Returns `false` if any flush fails so the caller can fall back to the close prompt.
+ */
+export async function flushAllDirtyEditorRecoveries(): Promise<boolean> {
+  const dirtyEntries = Array.from(sessions.values()).filter((entry) => entry.dirty);
+  if (dirtyEntries.length === 0) return true;
+  let allOk = true;
+  await Promise.all(
+    dirtyEntries.map(async (entry) => {
+      cancelRecovery(entry.draftId);
+      const write = (entry.recoveryWrite ?? Promise.resolve()).then(async () => {
+        if (!entry.dirty || sessions.get(entry.draftId) !== entry) return;
+        await editorClient.writeRecovery({
+          draftId: entry.draftId,
+          uri: entry.missing ? null : entry.uri,
+          title: entry.title,
+          content: entry.readContent?.() ?? entry.content,
+          encoding: entry.encoding,
+          lineEnding: entry.lineEnding,
+        });
+      });
+      entry.recoveryWrite = write.catch(() => {
+        allOk = false;
+      });
+      await entry.recoveryWrite;
+    }),
+  );
+  return allOk;
 }
 
 export function clearAllEditorSessionCaches(): void {

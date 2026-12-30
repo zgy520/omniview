@@ -9,6 +9,7 @@ export interface CanvasMinimapHudProps {
   viewport: CanvasViewport;
   stageSize: { w: number; h: number };
   minimapOpen: boolean;
+  stackedTools: boolean;
   onToggleMinimap: () => void;
   onPanToWorld: (wx: number, wy: number) => void;
   zoomWrapRef: RefObject<HTMLDivElement | null>;
@@ -17,6 +18,7 @@ export interface CanvasMinimapHudProps {
   onCloseZoomMenu: () => void;
   onZoomTo: (zoom: number) => void;
   onFitView: () => void;
+  onFitSelection?: () => void;
 }
 
 const MAP_W = 160;
@@ -45,6 +47,7 @@ export function CanvasMinimapHud({
   viewport,
   stageSize,
   minimapOpen,
+  stackedTools,
   onToggleMinimap,
   onPanToWorld,
   zoomWrapRef,
@@ -53,6 +56,7 @@ export function CanvasMinimapHud({
   onCloseZoomMenu,
   onZoomTo,
   onFitView,
+  onFitSelection,
 }: CanvasMinimapHudProps) {
   const { t } = useTranslation('common');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -159,12 +163,16 @@ export function CanvasMinimapHud({
       onMouseDown={(ev) => ev.stopPropagation()}
       onDoubleClick={(ev) => ev.stopPropagation()}
       onWheel={(ev) => ev.stopPropagation()}
-      className="pointer-events-auto absolute bottom-4 end-4 z-20 flex flex-col items-end gap-2"
+      style={{
+        ['--canvas-menu-width' as string]: `${Math.max(0, stageSize.w - 72)}px`,
+        ['--canvas-menu-height' as string]: `${Math.max(0, stageSize.h - 72)}px`,
+      }}
+      className="pointer-events-none absolute bottom-4 end-4 z-20 flex flex-col items-end gap-2"
     >
       {minimapOpen && (
         <div
           data-testid="canvas-minimap"
-          className="rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/92 p-1.5 shadow-lg backdrop-blur-md"
+          className={`pointer-events-auto rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/92 p-1.5 shadow-lg backdrop-blur-md ${stackedTools ? 'mb-16' : ''}`}
         >
           <canvas
             ref={canvasRef}
@@ -189,7 +197,7 @@ export function CanvasMinimapHud({
         </div>
       )}
 
-      <div className="flex items-center gap-0.5 rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/92 px-1 py-0.5 shadow-md backdrop-blur-md">
+      <div className="pointer-events-auto flex items-center gap-0.5 rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/92 px-1 py-0.5 shadow-md backdrop-blur-md">
         <ViewerZoomCapsule
           wrapRef={zoomWrapRef}
           open={zoomMenuOpen}
@@ -202,12 +210,21 @@ export function CanvasMinimapHud({
           onZoomIn={() => onZoomTo(viewport.zoom * 1.2)}
           onZoomOut={() => onZoomTo(viewport.zoom / 1.2)}
           triggerTestId="canvas-zoom-reset-btn"
+          menuWidthClass="w-64 max-w-[var(--canvas-menu-width)] top-auto! bottom-full mb-1 max-h-[var(--canvas-menu-height)] overflow-y-auto"
           fitOptions={[
             {
               id: 'fit',
               label: t('notes.fit_view'),
+              shortcut: 'Shift+1',
               onSelect: onFitView,
             },
+            ...(onFitSelection ? [{
+              id: 'selection',
+              label: t('notes.zoom_to_selection'),
+              testId: 'canvas-zoom-selection',
+              shortcut: 'Shift+2',
+              onSelect: onFitSelection,
+            }] : []),
             {
               id: 'reset',
               label: t('notes.zoom_reset'),

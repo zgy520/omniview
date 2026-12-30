@@ -310,6 +310,7 @@ export function renderWorkspaceView(
         savedSizeBytes={editingSession.size_bytes}
         initialEncoding={editingSession.encoding}
         initialLineEnding={editingSession.line_ending}
+        initialMixedLineEndings={editingSession.mixed_line_endings}
         initialLine={editingSession.initial_line}
         jumpLineRequest={editorJumpRequest ?? null}
         initialDirty={editingSession.initialDirty}

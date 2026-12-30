@@ -386,6 +386,7 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
             encoding: EditorEncoding::Utf8,
             line_ending: EditorLineEnding::Crlf,
             force_overwrite: false,
+            normalize_line_endings: None,
         })
         .expect("occ conflict check");
     assert_eq!(conflict_res.status, EditorSaveStatus::Conflict);
@@ -398,6 +399,7 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
             encoding: EditorEncoding::Utf8,
             line_ending: EditorLineEnding::Crlf,
             force_overwrite: true,
+            normalize_line_endings: None,
         })
         .expect("force save json");
     assert_eq!(force_res.status, EditorSaveStatus::Saved);
@@ -459,6 +461,7 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
             encoding: EditorEncoding::Utf8,
             line_ending: EditorLineEnding::Lf,
             force_overwrite: false,
+            normalize_line_endings: None,
         })
         .expect("save spec.md");
 
