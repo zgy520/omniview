@@ -10,6 +10,7 @@ import {
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
 import { MAX_CANVAS_PAYLOAD_BYTES, parseTextPayload } from '../components/canvas/blockSchemas';
+import { pushBlocksDownOnGrowth } from '../components/canvas/canvasGeometry';
 import { domToMarkdown } from '../components/canvas/wysiwygMarkdown';
 import { hexToHsv, hsvToHex } from '../components/canvas/ColorSpectrumPicker';
 import { notesClient } from '../services/notesClient';
@@ -2092,5 +2093,171 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(parseFloat(inFrame[0]!.style.left) + fw1).toBeLessThanOrEqual(344);
     expect(parseFloat(inFrame[1]!.style.left) + fw2).toBeLessThanOrEqual(344);
     expect(frameH).toBeGreaterThanOrEqual(fy2 + 44 + 16 - 40);
+  });
+
+  it('pushBlocksDownOnGrowth cascades lower blocks, respects locks/disjoint columns, and expands nested frames', () => {
+    const makeFrame = (
+      id: string,
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      locked = false,
+    ): CanvasBlockDto => ({
+      id,
+      page_id: 'pg-reflow',
+      block_type: 'frame',
+      x,
+      y,
+      w,
+      h,
+      z_index: 0,
+      payload_json: JSON.stringify({ title: id, color: 'default', ...(locked ? { locked: true } : {}) }),
+      attachment_ids: [],
+      file_id: null,
+      canonical_key: null,
+      source_uri: null,
+      anchor_json: null,
+      source_missing: false,
+      fallback_text: null,
+      schema_version: 1,
+      updated_at: 100,
+    });
+    const makeBlock = (
+      id: string,
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      locked = false,
+    ): CanvasBlockDto => ({
+      ...makeTextBlock(id, x, y, id, { w, h }),
+      payload_json: JSON.stringify({ text: id, ...(locked ? { locked: true } : {}) }),
+    });
+
+    const outer = makeFrame('fr-outer', 0, 0, 800, 300);
+    const inner = makeFrame('fr-inner', 20, 20, 500, 220);
+    const lockedFrame = makeFrame('fr-locked', 20, 20, 500, 220, true);
+    const above = makeBlock('above', 40, 30, 300, 40);
+    const grown = makeBlock('grown', 40, 96, 300, 140);
+    const mid = makeBlock('mid', 40, 152, 300, 48);
+    const bottom = makeBlock('bottom', 40, 212, 300, 48);
+    const side = makeBlock('side', 400, 152, 100, 48);
+    const lockedMid = makeBlock('locked-mid', 40, 152, 300, 48, true);
+
+    // 1. Direct + transitive cascade, preserving column isolation and ignoring blocks above.
+    const r1 = pushBlocksDownOnGrowth('grown', [outer, inner, above, grown, mid, bottom, side]);
+    expect(r1.movedYs.has('above')).toBe(false);
+    expect(r1.movedYs.has('side')).toBe(false);
+    expect(r1.movedYs.get('mid')).toBe(248); // ceil((96+140+12)/8)*8 = 248
+    expect(r1.movedYs.get('bottom')).toBe(312); // ceil((248+48+12)/8)*8 = 312
+    // Inner expands to bottom(312+48)+16 - 20 = 356 -> ceil/8*8 = 360
+    expect(r1.expandedFrameHeights.get('fr-inner')).toBe(360);
+    // Outer expands to inner(20+360)+16 - 0 = 396 -> ceil/8*8 = 400
+    expect(r1.expandedFrameHeights.get('fr-outer')).toBe(400);
+
+    // 2. Locked blocks are never moved, and cascaded unlocked blocks clear locked obstacles.
+    const r2 = pushBlocksDownOnGrowth('grown', [lockedFrame, grown, lockedMid, bottom]);
+    expect(r2.movedYs.has('locked-mid')).toBe(false);
+    expect(r2.movedYs.get('bottom')).toBe(248);
+    expect(r2.expandedFrameHeights.has('fr-locked')).toBe(false);
+  });
+
+  it('reflows lower text blocks and expands frame when editing upper block grows vertically, and does not push on initial hydration', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-growth-reflow', section_id: 'sec-1', title: 'GrowthReflow', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        {
+          id: 'fr-1',
+          page_id: 'pg-growth-reflow',
+          block_type: 'frame',
+          x: 40,
+          y: 40,
+          w: 560,
+          h: 220,
+          z_index: 0,
+          payload_json: JSON.stringify({ title: 'Note Frame', color: 'default' }),
+          attachment_ids: [],
+          file_id: null,
+          canonical_key: null,
+          source_uri: null,
+          anchor_json: null,
+          source_missing: false,
+          fallback_text: null,
+          schema_version: 1,
+          updated_at: 100,
+        },
+        makeTextBlock('b-upper', 64, 96, 'Upper', { w: 460, h: 44 }),
+        makeTextBlock('b-lower', 64, 152, '士大夫', { w: 460, h: 44 }),
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    const origOffset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+    const origScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    let mockedUpperH = 128;
+    const isTargetUpper = (el: HTMLElement) =>
+      el.getAttribute('data-testid') === 'canvas-block-textarea' &&
+      el.closest('[data-block-id="b-upper"]') !== null;
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (isTargetUpper(this)) return mockedUpperH;
+        return origOffset?.get ? origOffset.get.call(this) : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (isTargetUpper(this)) return mockedUpperH;
+        return origScroll?.get ? origScroll.get.call(this) : 0;
+      },
+    });
+
+    try {
+      await renderWithI18n(<NotesCanvasWorkspace viewId="v-growth-reflow" />);
+      const upperEl = (await screen.findAllByTestId('canvas-block-text')).find(
+        (el) => el.getAttribute('data-block-id') === 'b-upper',
+      )!;
+      const lowerEl = screen
+        .getAllByTestId('canvas-block-text')
+        .find((el) => el.getAttribute('data-block-id') === 'b-lower')!;
+      const frameEl = screen.getByTestId('canvas-block-frame');
+
+      // Initial mount must not push historical blocks.
+      expect(lowerEl.style.top).toBe('152px');
+      expect(frameEl.style.height).toBe('220px');
+
+      // Double-click upper block and simulate multi-line wrapped Chinese input.
+      fireEvent.doubleClick(upperEl);
+      const editor = await screen.findByTestId('canvas-block-textarea');
+      editor.textContent =
+        '所发生的士大夫士大夫士大夫士大夫士大夫发范德萨发生的士大夫深度发到第三方大师傅似的手动阀手动阀';
+      fireEvent.input(editor);
+
+      await waitFor(() => {
+        expect(parseFloat(lowerEl.style.top)).toBeGreaterThanOrEqual(240);
+      });
+      expect(parseFloat(frameEl.style.height)).toBeGreaterThanOrEqual(
+        parseFloat(lowerEl.style.top) + 44 + 16 - 40,
+      );
+
+      // Single Undo restores upper text, lower position, and frame height.
+      mockedUpperH = 44;
+      fireEvent.keyDown(editor, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
+      fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'z', ctrlKey: true });
+
+      await waitFor(() => {
+        expect(lowerEl.style.top).toBe('152px');
+        expect(frameEl.style.height).toBe('220px');
+      });
+    } finally {
+      if (origOffset) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffset);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
+      if (origScroll) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', origScroll);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+    }
   });
 });

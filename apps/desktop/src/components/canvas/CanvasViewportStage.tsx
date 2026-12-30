@@ -71,6 +71,7 @@ import {
   nearestPortSide,
   placeTextBoxWithoutOverlap,
   portPoint,
+  pushBlocksDownOnGrowth,
   SNAP_GRID,
   SNAP_THRESHOLD,
   type PortSide,
@@ -467,6 +468,23 @@ export function CanvasViewportStage({
   const saveTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
   const editSnapshotBlockRef = useRef<string | null>(null);
+  const editingBlockIdRef = useRef<string | null>(editingBlockId);
+  editingBlockIdRef.current = editingBlockId;
+  const userGrowBlockIdsRef = useRef<Map<string, number>>(new Map());
+  const coalescedGrowSnapshotBlockRef = useRef<string | null>(null);
+  const markUserGrowBlock = useCallback((blockId: string) => {
+    userGrowBlockIdsRef.current.set(blockId, Date.now() + 2000);
+  }, []);
+  const isUserGrowingBlock = useCallback((blockId: string): boolean => {
+    if (editingBlockIdRef.current === blockId) return true;
+    const drag = dragRef.current;
+    if (drag?.kind === 'resize' && drag.blockIds?.[0] === blockId) return true;
+    const until = userGrowBlockIdsRef.current.get(blockId);
+    if (until === undefined) return false;
+    if (Date.now() <= until) return true;
+    userGrowBlockIdsRef.current.delete(blockId);
+    return false;
+  }, []);
   const coalesceSnapshotRef = useRef<{ blockId: string; key: string; at: number } | null>(null);
   const edgeLabelSnapshotIdRef = useRef<string | null>(null);
   const activeAnchorRef = useRef<{ wx: number; wy: number; seq: number } | null>(null);
@@ -732,6 +750,7 @@ export function CanvasViewportStage({
   }, [flushSave]);
 
   const pushHistory = useCallback(() => {
+    coalescedGrowSnapshotBlockRef.current = null;
     historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
     setHistoryVersion((v) => v + 1);
   }, []);
@@ -750,6 +769,8 @@ export function CanvasViewportStage({
         edges: new Map(theirs.edges.map((e) => [e.id, e])),
         viewport: base.viewport,
       };
+      userGrowBlockIdsRef.current.clear();
+      coalescedGrowSnapshotBlockRef.current = null;
       setEditingBlockId(null);
       commitBlocks(next.blocks);
       commitEdges(next.edges);
@@ -916,12 +937,13 @@ export function CanvasViewportStage({
         updated_at: Date.now(),
       };
       ephemeralTextBlockIdRef.current = id;
+      markUserGrowBlock(id);
       commitBlocks((prev) => [...prev, block]);
       setSelectedBlockIds(new Set([id]));
       setSelectedEdgeId(null);
       setEditingBlockId(id);
     },
-    [commitBlocks, discardEphemeralBlockIfEmpty, pageId],
+    [commitBlocks, discardEphemeralBlockIfEmpty, markUserGrowBlock, pageId],
   );
 
   const capturePastePositionForMedia = useCallback((): { wx: number; wy: number } => {
@@ -1011,14 +1033,17 @@ export function CanvasViewportStage({
         ? withBlockLocked(nextJsonRaw, true)
         : nextJsonRaw;
       if (current.payload_json === nextJson) return;
+      markUserGrowBlock(blockId);
       if (ephemeralTextBlockIdRef.current === blockId || ephemeralLinkBlockIdRef.current === blockId) {
         // Promote ephemeral text/link container on first real edit, recording
         // the pre-creation state so Undo removes it cleanly.
-        historyRef.current.push({
-          blocks: blocksRef.current.filter((item) => item.id !== blockId),
-          edges: edgesRef.current,
-        });
-        setHistoryVersion((v) => v + 1);
+        if (editSnapshotBlockRef.current !== blockId) {
+          historyRef.current.push({
+            blocks: blocksRef.current.filter((item) => item.id !== blockId),
+            edges: edgesRef.current,
+          });
+          setHistoryVersion((v) => v + 1);
+        }
         if (ephemeralTextBlockIdRef.current === blockId) ephemeralTextBlockIdRef.current = null;
         if (ephemeralLinkBlockIdRef.current === blockId) ephemeralLinkBlockIdRef.current = null;
         editSnapshotBlockRef.current = blockId;
@@ -1065,7 +1090,7 @@ export function CanvasViewportStage({
       commitBlocks(apply);
       scheduleSave();
     },
-    [commitBlocks, editingBlockId, pushHistory, scheduleSave],
+    [commitBlocks, editingBlockId, markUserGrowBlock, pushHistory, scheduleSave],
   );
 
   const appendInlineImage = useCallback(
@@ -1106,10 +1131,56 @@ export function CanvasViewportStage({
     const cur = prev[idx]!;
     const rounded = Math.max(44, Math.ceil(neededH));
     if (Math.abs(rounded - cur.h) < 4) return;
+    const grew = rounded > cur.h;
     const next = prev.slice();
     next[idx] = { ...cur, h: rounded };
+    const isEmptyEphemInit =
+      ephemeralTextBlockIdRef.current === blockId &&
+      rounded <= 44 &&
+      cur.block_type === 'text' &&
+      parseTextPayload(cur.payload_json).text.trim() === '';
+    if (grew && !isEmptyEphemInit && isUserGrowingBlock(blockId)) {
+      const { movedYs, expandedFrameHeights } = pushBlocksDownOnGrowth(blockId, next);
+      if (movedYs.size > 0 || expandedFrameHeights.size > 0) {
+        const alreadySnapshotted =
+          (dragRef.current?.kind === 'resize' &&
+            dragRef.current.blockIds?.[0] === blockId &&
+            Boolean(dragRef.current.snapshotTaken)) ||
+          editSnapshotBlockRef.current === blockId ||
+          coalescedGrowSnapshotBlockRef.current === blockId;
+        if (!alreadySnapshotted && editingBlockIdRef.current === blockId) {
+          historyRef.current.push({
+            blocks:
+              ephemeralTextBlockIdRef.current === blockId
+                ? prev.filter((item) => item.id !== blockId)
+                : prev,
+            edges: edgesRef.current,
+          });
+          setHistoryVersion((v) => v + 1);
+          editSnapshotBlockRef.current = blockId;
+        }
+        const now = Date.now();
+        next[idx] = { ...next[idx]!, updated_at: now };
+        for (let i = 0; i < next.length; i += 1) {
+          const item = next[i]!;
+          const movedY = movedYs.get(item.id);
+          const expandedH = expandedFrameHeights.get(item.id);
+          if (movedY !== undefined || expandedH !== undefined) {
+            next[i] = {
+              ...item,
+              ...(movedY !== undefined ? { y: movedY } : {}),
+              ...(expandedH !== undefined ? { h: expandedH } : {}),
+              updated_at: now,
+            };
+          }
+        }
+        commitBlocks(next);
+        scheduleSave();
+        return;
+      }
+    }
     commitBlocks(next);
-  }, [commitBlocks]);
+  }, [commitBlocks, isUserGrowingBlock, scheduleSave]);
 
   const handleAutoSize = useCallback(
     (blockId: string, w: number, h: number, anchorCenter = false) => {
@@ -1405,6 +1476,8 @@ export function CanvasViewportStage({
     historyRef.current.clear();
     ephemeralTextBlockIdRef.current = null;
     ephemeralLinkBlockIdRef.current = null;
+    userGrowBlockIdsRef.current.clear();
+    coalescedGrowSnapshotBlockRef.current = null;
     activeAnchorRef.current = null;
     const pending = pendingCanvasSaves.get(viewId);
     const restored = pending?.pageId === pageId ? pending : undefined;
@@ -1576,6 +1649,8 @@ export function CanvasViewportStage({
         edges: new Map(incoming.edges.map((e) => [e.id, { ...e }])),
         viewport: { ...baseline.viewport },
       };
+      userGrowBlockIdsRef.current.clear();
+      coalescedGrowSnapshotBlockRef.current = null;
       commitBlocks(nextBlocks);
       commitEdges(nextEdges);
       if (changedMediaIds.length > 0) bumpMediaRev(changedMediaIds);
@@ -2088,6 +2163,8 @@ export function CanvasViewportStage({
       }
       return;
     }
+    userGrowBlockIdsRef.current.clear();
+    coalescedGrowSnapshotBlockRef.current = null;
     setEditingBlockId(null);
     commitBlocks(prev.blocks);
     commitEdges(prev.edges);
@@ -2104,6 +2181,8 @@ export function CanvasViewportStage({
       (a, b) => canvasSnapshotsEqual(a, b),
     );
     if (!next) return;
+    userGrowBlockIdsRef.current.clear();
+    coalescedGrowSnapshotBlockRef.current = null;
     setEditingBlockId(null);
     commitBlocks(next.blocks);
     commitEdges(next.edges);
@@ -2136,13 +2215,15 @@ export function CanvasViewportStage({
         enclosingFrame: frame,
         snap: true,
       });
-      insertBlock('text', { text: '', bg: 'default' }, {
+      const newId = insertBlock('text', { text: '', bg: 'default' }, {
         wx: placed.x,
         wy: placed.y,
         w: placed.w,
         h,
         edit: true,
       });
+      markUserGrowBlock(newId);
+      coalescedGrowSnapshotBlockRef.current = newId;
       if (frame && !isBlockLocked(frame.payload_json)) {
         const neededH = Math.ceil((placed.y + h + FRAME_INNER_PAD - frame.y) / SNAP_GRID) * SNAP_GRID;
         if (neededH > frame.h) {
@@ -2154,7 +2235,7 @@ export function CanvasViewportStage({
         }
       }
     },
-    [commitBlocks, insertBlock],
+    [commitBlocks, insertBlock, markUserGrowBlock],
   );
 
   const addTextFromAction = useCallback(() => {
@@ -2562,11 +2643,13 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'resize' && drag.blockIds?.[0] && drag.origPositions) {
+      const targetId = drag.blockIds[0];
+      markUserGrowBlock(targetId);
       if (!drag.snapshotTaken) {
         pushHistory();
         drag.snapshotTaken = true;
+        coalescedGrowSnapshotBlockRef.current = targetId;
       }
-      const targetId = drag.blockIds[0];
       const orig = drag.origPositions.get(targetId);
       if (!orig) return;
       const dxWorld = dxScreen / viewportRef.current.zoom;
@@ -2977,8 +3060,39 @@ export function CanvasViewportStage({
         : Math.max(48, Math.min(360, noteText.split('\n', 16).length * 22 + 24));
     const spot = replaceSpot ? discardEphemeralBlockIfEmpty() : null;
     if (spot) setEditingBlockId(null);
-    const at = position ?? spot ?? resolveInsertPosition(w, h, { preferCursor: true });
-    insertBlock(link ? 'link' : rows ? 'table' : 'text', payload, { ...at, w, h });
+    const base = position ?? spot ?? resolveInsertPosition(w, h, { preferCursor: true });
+    if (!link && !rows) {
+      const frame = enclosingFrameAt(base.wx, base.wy, blocksRef.current);
+      const placed = placeTextBoxWithoutOverlap(base.wx, base.wy, h, blocksRef.current, {
+        defaultW: w,
+        enclosingFrame: frame,
+        snap: true,
+      });
+      const newId = insertBlock('text', payload, {
+        wx: placed.x,
+        wy: placed.y,
+        w: placed.w,
+        h,
+      });
+      if (frame && !isBlockLocked(frame.payload_json)) {
+        const neededH =
+          Math.ceil((placed.y + h + FRAME_INNER_PAD - frame.y) / SNAP_GRID) * SNAP_GRID;
+        if (neededH > frame.h) {
+          const now = Date.now();
+          commitBlocks((prev) =>
+            prev.map((b) => (b.id === frame.id ? { ...b, h: neededH, updated_at: now } : b)),
+          );
+        }
+      }
+      markUserGrowBlock(newId);
+      coalescedGrowSnapshotBlockRef.current = newId;
+      return;
+    }
+    const newId = insertBlock(link ? 'link' : 'table', payload, { ...base, w, h });
+    if (rows) {
+      markUserGrowBlock(newId);
+      coalescedGrowSnapshotBlockRef.current = newId;
+    }
   };
 
   const handleStageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {

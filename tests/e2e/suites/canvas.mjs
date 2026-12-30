@@ -1070,6 +1070,50 @@ export const canvas = [
         });
       })()`);
 
+      const lowerSpot = at(320, 320);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...lowerSpot, button: 'left', clickCount: 2 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...lowerSpot, button: 'left', clickCount: 2 });
+      await ui.wait(`active() === id('canvas-block-textarea')`);
+      await ui.type('士大夫');
+      await ui.key('Escape');
+      await ui.wait(`!id('canvas-block-textarea') && all('[data-testid=canvas-block-text]').length === 2`);
+      await ui.expect('two stacked texts inside frame start separate', `(() => {
+        const [t1, t2] = all('[data-testid=canvas-block-text]');
+        const r1 = t1.getBoundingClientRect();
+        const r2 = t2.getBoundingClientRect();
+        return r1.bottom <= r2.top;
+      })()`);
+      const beforeGrowth = await ui.read(`(() => {
+        const [t1, t2] = all('[data-testid=canvas-block-text]');
+        const f = id('canvas-block-frame');
+        return {
+          y1: ${boxOf(`all('[data-testid=canvas-block-text]')[0]`)}.y,
+          y2: ${boxOf(`all('[data-testid=canvas-block-text]')[1]`)}.y,
+          fh: ${boxOf(`id('canvas-block-frame')`)}.h,
+          ok: Boolean(t1 && t2 && f),
+        };
+      })()`);
+      await ui.double(`all('[data-testid=canvas-block-text]')[0]`);
+      await ui.wait(`active() === id('canvas-block-textarea')`);
+      await ui.key('Enter');
+      await ui.type('所发生的士大夫士大夫士大夫士大夫士大夫发范德萨发生的士大夫深度发到第三方大师傅似的手动阀手动阀啊房贷首付撒旦发达发达发大水发射点发士大夫撒地方撒地方的撒放大放大');
+      await ui.expect('growing upper text pushes lower text down without overlap inside frame', `(() => {
+        const [t1, t2] = all('[data-testid=canvas-block-text]');
+        const f = id('canvas-block-frame');
+        const r1 = t1.getBoundingClientRect();
+        const r2 = t2.getBoundingClientRect();
+        const fr = f.getBoundingClientRect();
+        return r1.height > 72 && r1.bottom <= r2.top && r2.bottom <= fr.bottom && r1.right <= fr.right;
+      })()`);
+      await ui.key('Escape');
+      await ui.ctrl('z');
+      await ui.expect('one undo restores upper text, lower position, and frame height', `(() => {
+        const b1 = ${boxOf(`all('[data-testid=canvas-block-text]')[0]`)};
+        const b2 = ${boxOf(`all('[data-testid=canvas-block-text]')[1]`)};
+        const bf = ${boxOf(`id('canvas-block-frame')`)};
+        return b1.y === ${beforeGrowth.y1} && b2.y === ${beforeGrowth.y2} && bf.h === ${beforeGrowth.fh};
+      })()`);
+
       await drag(app, await ui.point(`all('[data-testid=canvas-block-shape]')[0]`), at(200, 440), 1);
       await ui.expect('Alt drag leaves the original', `all('[data-testid=canvas-block-shape]').length === 3 && ${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}.x === 120`);
       await ui.double(`all('[data-testid=canvas-block-shape]')[1]`);

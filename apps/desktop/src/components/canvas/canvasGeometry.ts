@@ -1,5 +1,5 @@
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
-import { isLineShape, parseShapePayload, type EdgeCurveKind } from './blockSchemas';
+import { isBlockLocked, isLineShape, parseShapePayload, type EdgeCurveKind } from './blockSchemas';
 import { isFrame } from './canvasFrames';
 import type { WorldRect } from './spatialIndex';
 
@@ -80,7 +80,7 @@ export function placeTextBoxWithoutOverlap(
   const defaultW = opts?.defaultW ?? DEFAULT_TEXT_SPAWN_WIDTH;
   const minW = opts?.minW ?? MIN_TEXT_FIT_WIDTH;
   const snap = opts?.snap ?? false;
-  const boxH = Math.max(h, 36);
+  const boxH = Math.max(h, 44);
   const frame = opts?.enclosingFrame ?? null;
   let x = desiredX;
   let y = desiredY;
@@ -180,6 +180,117 @@ export function findNonOverlappingPosition(
   }
 
   return { x, y };
+}
+
+export interface GrowthReflowResult {
+  movedYs: Map<string, number>;
+  expandedFrameHeights: Map<string, number>;
+}
+
+function inFrameHorizAndBelowTop(rect: WorldRect, frame: WorldRect): boolean {
+  return (
+    rect.x >= frame.x &&
+    rect.x + rect.w <= frame.x + frame.w &&
+    rect.y >= frame.y &&
+    rect.y < frame.y + frame.h
+  );
+}
+
+/**
+ * When a block grows vertically (e.g. wrapping text, IME, paste, or narrowing width),
+ * cascades unlocked solid blocks below it downward and expands unlocked enclosing frames.
+ */
+export function pushBlocksDownOnGrowth(
+  grownId: string,
+  blocks: readonly CanvasBlockDto[],
+  opts?: { gap?: number },
+): GrowthReflowResult {
+  const movedYs = new Map<string, number>();
+  const expandedFrameHeights = new Map<string, number>();
+  const root = blocks.find((b) => b.id === grownId);
+  if (!root || !isSolidTextObstacle(root)) {
+    return { movedYs, expandedFrameHeights };
+  }
+
+  const gap = opts?.gap ?? TEXT_SPAWN_GUTTER;
+  const candidates: CanvasBlockDto[] = [];
+  const lockedObstacles: CanvasBlockDto[] = [];
+
+  for (const b of blocks) {
+    if (b.id === grownId || !isSolidTextObstacle(b)) continue;
+    if (isBlockLocked(b.payload_json)) {
+      lockedObstacles.push(b);
+    } else if (b.y > root.y) {
+      candidates.push(b);
+    }
+  }
+
+  candidates.sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
+
+  const activePushers: WorldRect[] = [{ x: root.x, y: root.y, w: root.w, h: root.h }];
+
+  for (const b of candidates) {
+    let targetY = b.y;
+    for (const p of activePushers) {
+      if (b.x < p.x + p.w && b.x + b.w > p.x && targetY < p.y + p.h + gap) {
+        targetY = Math.max(targetY, Math.ceil((p.y + p.h + gap) / SNAP_GRID) * SNAP_GRID);
+      }
+    }
+    if (targetY > b.y) {
+      for (let i = 0; i < 16; i += 1) {
+        let hitLocked = false;
+        let nextY = targetY;
+        for (const l of lockedObstacles) {
+          if (
+            b.x < l.x + l.w &&
+            b.x + b.w > l.x &&
+            targetY < l.y + l.h + gap &&
+            targetY + b.h + gap > l.y
+          ) {
+            hitLocked = true;
+            nextY = Math.max(nextY, Math.ceil((l.y + l.h + gap) / SNAP_GRID) * SNAP_GRID);
+          }
+        }
+        if (!hitLocked || nextY === targetY) break;
+        targetY = nextY;
+      }
+      movedYs.set(b.id, targetY);
+      activePushers.push({ x: b.x, y: targetY, w: b.w, h: b.h });
+    }
+  }
+
+  const affected: CanvasBlockDto[] = [root];
+  for (const b of blocks) {
+    if (b.id !== grownId && movedYs.has(b.id)) affected.push(b);
+  }
+
+  const unlockedFrames = blocks
+    .filter((b) => isFrame(b) && !isBlockLocked(b.payload_json))
+    .sort((a, b) => a.w * a.h - b.w * b.h);
+
+  for (const f of unlockedFrames) {
+    let maxBottom = -Infinity;
+    for (const b of affected) {
+      if (!inFrameHorizAndBelowTop(b, f)) continue;
+      const effY = movedYs.get(b.id) ?? b.y;
+      maxBottom = Math.max(maxBottom, effY + b.h);
+    }
+    for (const inner of unlockedFrames) {
+      if (inner.id === f.id) continue;
+      const innerH = expandedFrameHeights.get(inner.id);
+      if (innerH === undefined) continue;
+      if (!inFrameHorizAndBelowTop(inner, f)) continue;
+      maxBottom = Math.max(maxBottom, inner.y + innerH);
+    }
+    if (Number.isFinite(maxBottom)) {
+      const neededH = Math.ceil((maxBottom + FRAME_INNER_PAD - f.y) / SNAP_GRID) * SNAP_GRID;
+      if (neededH > f.h) {
+        expandedFrameHeights.set(f.id, neededH);
+      }
+    }
+  }
+
+  return { movedYs, expandedFrameHeights };
 }
 
 export interface EmptyTextClearance {

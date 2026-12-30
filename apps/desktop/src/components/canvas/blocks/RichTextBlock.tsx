@@ -933,7 +933,10 @@ export const RichTextBlock = memo(function RichTextBlock({
   const measureHeight = useCallback(() => {
     const el = editorRef.current ?? containerRef.current;
     if (!el) return;
-    const h = el.offsetHeight || el.scrollHeight;
+    const contentH = Math.max(el.offsetHeight, el.scrollHeight);
+    const outerEl = el.closest('[data-block-id]') as HTMLElement | null;
+    const outerH = outerEl ? outerEl.offsetHeight : 0;
+    const h = Math.max(contentH, outerH);
     if (h > 0) {
       let nextH = Math.max(36, Math.ceil(h));
       // Keep manually resized middle/bottom-aligned cards from collapsing while editing.
@@ -2866,6 +2869,9 @@ export const RichTextBlock = memo(function RichTextBlock({
           }}
           onCompositionStart={() => {
             composingRef.current = true;
+          }}
+          onCompositionUpdate={() => {
+            measureHeight();
           }}
           onCompositionEnd={() => {
             composingRef.current = false;
