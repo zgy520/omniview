@@ -35,6 +35,8 @@ if ($LASTEXITCODE -eq 0) { node tests/e2e/notes-desktop.mjs }
 
 每次运行在 `tests/.generated/review-p237/native-*` 留存独立 WebView2 配置、样本、截图和 `report.json`。检查三个 `results` 都为 `passed: true` 且进程返回零。交互耗时从启动进程至页面交互标记，含调试开销。内存单位为 MiB，WebView2 工作集求和可能重复计算共享页。
 
+`node tests/e2e/stability-desktop.mjs [用例名 ...]` 复验 [P2-52](../../docs/manual-qa.md#phase2-stability-1)：双窗口退出、强制结束后恢复、文件被独占、覆盖许可、粘贴大图和归档导入。用 `OV_NOTES_QA_TARGET` 选择 `target/review-p*` 下的构建。两个脚本都会弹出真实窗口并可能取得键盘焦点，运行时不要同时输入。须等构建结束再运行，否则测到的是上一版程序。构建前清空前端输出目录，旧分块会被一起打包。
+
 ## 无头用例和证据
 
 - 启动器在内存中用项目 Vite 配置构建生产前端。逐条运行，使用私有 CDP 管道、静音无头浏览器、`ipc_contract` 开发桥、隔离 SQLite 和合成文档。浏览器按实际坐标点击和键盘输入，测试从应用页面开始；禁止直接改 React 状态、调用引擎命令制造成功结果、伪造图片加载或只断言中间接口返回。`File → Quit` 走保存流程，然后重建引擎并以同一沙箱数据库启动新页面。

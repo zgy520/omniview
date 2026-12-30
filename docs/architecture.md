@@ -727,7 +727,7 @@ pub struct AppError {
 <a id="notes-export-result"></a>
 **笔记导出结果（P2-45）**：`notes_export_ovnote` 与 `notes_export_markdown_dir` 返回的 `NotesExportResult` 必含 `missing_assets`，即笔记引用了、但既未写入导出也不是外部引用的附件数，同一附件只计一次。大于 0 时导出仍为成功，由界面提示。
 
-**归档导入（P2-52）**：`notes_import_ovnote` 忽略归档内的全部文件地址，来源卡片保留名称与摘录并标为缺失，链接的音视频不建立附件，均由用户重新关联。打开页面会检查来源，因此不能由归档决定访问哪些位置。
+**归档导入（P2-52）**：`notes_import_ovnote` 忽略归档内的全部文件地址，来源卡片保留名称与摘录并标为缺失，链接的音视频不建立附件，均由用户重新关联。这类卡片没有旧地址，不经 `notes_relink_source`，而是由画布直接写入所选文件的地址，只影响这一张卡片。打开页面会检查来源，因此不能由归档决定访问哪些位置。
 
 <a id="canvas-delete-versions"></a>
 #### 独立分支画布删除前置条件（P2-31）
