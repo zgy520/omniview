@@ -2188,6 +2188,7 @@ impl NotesStoragePort for StorageRepo {
         old_uri: &str,
         new_uri: &str,
         block_id: Option<&str>,
+        linked_meta: Option<(&str, i64, &str)>,
         hlc_ts: &str,
         now_ms: i64,
     ) -> Result<RelinkedSource, AppError> {
@@ -2287,11 +2288,21 @@ impl NotesStoragePort for StorageRepo {
             } else {
                 att_id
             };
-            tx.execute(
-                "UPDATE canvas_attachments SET local_uri = ?2, hlc_ts = ?3 WHERE id = ?1",
-                params![&target, new_uri, hlc_ts],
-            )
-            .map_err(|e| db_err("relink attachment", e))?;
+            if let Some((mime, size_bytes, blake3_hash)) = linked_meta {
+                tx.execute(
+                    "UPDATE canvas_attachments
+                     SET local_uri = ?2, mime = ?3, size_bytes = ?4, blake3_hash = ?5, hlc_ts = ?6
+                     WHERE id = ?1",
+                    params![&target, new_uri, mime, size_bytes, blake3_hash, hlc_ts],
+                )
+                .map_err(|e| db_err("relink attachment", e))?;
+            } else {
+                tx.execute(
+                    "UPDATE canvas_attachments SET local_uri = ?2, hlc_ts = ?3 WHERE id = ?1",
+                    params![&target, new_uri, hlc_ts],
+                )
+                .map_err(|e| db_err("relink attachment", e))?;
+            }
             bind_local_uri(&tx, "attachment", &target, device_id, new_uri, now_ms)?;
             blocks.insert(owner);
             pages.insert(page_id);
@@ -3185,6 +3196,27 @@ impl NotesStoragePort for StorageRepo {
         Ok(out)
     }
 
+    fn reap_abandoned_managed_attachments(
+        &self,
+        created_before_ms: i64,
+        hlc_ts: &str,
+    ) -> Result<usize, AppError> {
+        let conn = self.lock_writer();
+        conn.execute(
+            "UPDATE canvas_attachments
+             SET ref_count = 0, hlc_ts = ?2, deleted_at_hlc = ?2
+             WHERE storage_mode = 'managed'
+               AND deleted_at_hlc IS NULL
+               AND created_at < ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM canvas_block_attachments cba
+                   WHERE cba.attachment_id = canvas_attachments.id
+               )",
+            params![created_before_ms, hlc_ts],
+        )
+        .map_err(|e| db_err("reap abandoned managed attachments", e))
+    }
+
     fn relocate_uris(
         &self,
         device_id: &str,
@@ -3649,7 +3681,7 @@ mod tests {
         assert!(before.source_missing);
 
         let all = repo
-            .relink_source("d", OLD, NEW, None, "6:0:d", 300)
+            .relink_source("d", OLD, NEW, None, None, "6:0:d", 300)
             .unwrap();
         assert_eq!((all.page_ids.len(), all.blocks), (2, 2));
         let after = block("p1", "one");
@@ -3665,7 +3697,7 @@ mod tests {
         );
 
         let one = repo
-            .relink_source("d", NEW, THIRD, Some("two"), "7:0:d", 400)
+            .relink_source("d", NEW, THIRD, Some("two"), None, "7:0:d", 400)
             .unwrap();
         assert_eq!((one.page_ids, one.blocks), (vec!["p2".to_string()], 1));
         assert_eq!(block("p2", "two").source_uri.as_deref(), Some(THIRD));
@@ -3694,7 +3726,7 @@ mod tests {
         put(&repo, "p1", vec![clip("one"), clip("two")]);
 
         let done = repo
-            .relink_source("d", OLD, NEW, Some("one"), "6:0:d", 300)
+            .relink_source("d", OLD, NEW, Some("one"), None, "6:0:d", 300)
             .unwrap();
         assert_eq!(done.blocks, 1);
         let page = repo.load_page("p1", "d").unwrap();
@@ -3712,7 +3744,7 @@ mod tests {
 
         // Not shared any more: the same attachment is pointed elsewhere, not copied again.
         let own = by_id("one").attachment_ids.clone();
-        repo.relink_source("d", NEW, OLD, Some("one"), "7:0:d", 400)
+        repo.relink_source("d", NEW, OLD, Some("one"), None, "7:0:d", 400)
             .unwrap();
         let page = repo.load_page("p1", "d").unwrap();
         let one = page.blocks.iter().find(|b| b.id == "one").unwrap();
@@ -4835,6 +4867,118 @@ mod tests {
         assert_eq!(reloaded.edges.len(), 1);
         assert!(repo.list_trash().unwrap().items.is_empty());
         assert_eq!(repo.get_attachment("att-1").unwrap().unwrap().ref_count, 2);
+
+        drop(repo);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn relink_source_refreshes_linked_metadata_and_keeps_doc_ref_canonical_key() {
+        let (path, repo) = backlink_repo("relink_linked_meta");
+        const OLD_MEDIA: &str = "file:///C:/clips/old.mp4";
+        const NEW_MEDIA: &str = "file:///C:/clips/new.webm";
+        const OLD_DOC: &str = "file:///C:/docs/old.md";
+        const NEW_DOC: &str = "file:///C:/docs/new.md";
+        linked(&repo, "att-vid", OLD_MEDIA);
+        let mut vid = make_block(
+            "b-vid",
+            "p1",
+            "video",
+            r#"{"attachmentId":"att-vid","title":"clip"}"#,
+        );
+        vid.attachment_ids = vec!["att-vid".into()];
+        vid.source_uri = Some(OLD_MEDIA.into());
+
+        let mut doc = make_block(
+            "b-doc",
+            "p1",
+            "doc_ref",
+            r#"{"title":"doc","excerpt":"hi"}"#,
+        );
+        doc.source_uri = Some(OLD_DOC.into());
+        doc.canonical_key = Some("blake3:original-quote-key".into());
+        put(&repo, "p1", vec![vid, doc]);
+
+        repo.relink_source(
+            "d",
+            OLD_MEDIA,
+            NEW_MEDIA,
+            None,
+            Some(("video/webm", 4096, "linked-new-hash")),
+            "6:0:d",
+            300,
+        )
+        .unwrap();
+        let att = repo.get_attachment("att-vid").unwrap().unwrap();
+        assert_eq!(att.local_uri.as_deref(), Some(NEW_MEDIA));
+        assert_eq!(att.mime, "video/webm");
+        assert_eq!(att.size_bytes, 4096);
+        assert_eq!(att.blake3_hash, "linked-new-hash");
+
+        repo.relink_source(
+            "d",
+            OLD_DOC,
+            NEW_DOC,
+            None,
+            Some(("text/markdown", 123, "unused")),
+            "7:0:d",
+            400,
+        )
+        .unwrap();
+        let loaded = repo.load_page("p1", "d").unwrap();
+        let doc_after = loaded.blocks.iter().find(|b| b.id == "b-doc").unwrap();
+        assert_eq!(doc_after.source_uri.as_deref(), Some(NEW_DOC));
+        assert_eq!(
+            doc_after.canonical_key.as_deref(),
+            Some("blake3:original-quote-key")
+        );
+
+        drop(repo);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reap_abandoned_managed_attachments_only_touches_old_unreferenced_rows() {
+        let db_path = temp_db_path("reap_abandoned");
+        let repo = StorageRepo::open(&db_path).unwrap();
+        let nb = repo.create_notebook("nb", "N", "d", "1:0:d", 10).unwrap();
+        let sec = repo
+            .create_section("sec", &nb.id, "S", "d", "2:0:d", 10)
+            .unwrap();
+        let page = repo
+            .create_page("pg", &sec.id, "P", "d", "3:0:d", 10)
+            .unwrap();
+        let managed = |id: &str, hash: &str| CanvasAttachmentDto {
+            id: id.into(),
+            blake3_hash: hash.into(),
+            mime: "image/png".into(),
+            size_bytes: 10,
+            storage_mode: NotesAttachmentMode::Managed,
+            local_uri: None,
+            ref_count: 1,
+        };
+        repo.insert_attachment(&managed("old-abandoned", "h1"), "d", "4:0:d", 100)
+            .unwrap();
+        repo.insert_attachment(&managed("old-referenced", "h2"), "d", "5:0:d", 100)
+            .unwrap();
+        repo.insert_attachment(&managed("recent-unsaved", "h3"), "d", "6:0:d", 500)
+            .unwrap();
+        let mut blk = make_block(
+            "b1",
+            &page.id,
+            "image",
+            r#"{"attachmentId":"old-referenced"}"#,
+        );
+        blk.attachment_ids = vec!["old-referenced".into()];
+        put(&repo, &page.id, vec![blk]);
+
+        let reaped = repo
+            .reap_abandoned_managed_attachments(300, "7:0:d")
+            .unwrap();
+        assert_eq!(reaped, 1);
+        assert!(repo.get_attachment("old-abandoned").unwrap().is_none());
+        assert!(repo.get_attachment("old-referenced").unwrap().is_some());
+        assert!(repo.get_attachment("recent-unsaved").unwrap().is_some());
 
         drop(repo);
         let _ = std::fs::remove_file(&db_path);

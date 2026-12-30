@@ -553,19 +553,73 @@ pub(crate) async fn notes_ingest_attachment(
     .await
 }
 
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
+}
+
+fn sanitize_ovnote_filename(raw: Option<&str>) -> String {
+    let base = raw.unwrap_or("").trim();
+    let without_ext = if base.len() >= 7 && base[base.len() - 7..].eq_ignore_ascii_case(".ovnote") {
+        &base[..base.len() - 7]
+    } else {
+        base
+    };
+    let mut cleaned = String::with_capacity(without_ext.len().min(120));
+    let mut last_underscore = false;
+    let mut last_space = false;
+    for ch in without_ext.chars() {
+        let forbidden =
+            matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control();
+        if forbidden {
+            if !last_underscore && !last_space && !cleaned.is_empty() {
+                cleaned.push('_');
+                last_underscore = true;
+                last_space = false;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                last_space = true;
+                last_underscore = false;
+            }
+            continue;
+        }
+        cleaned.push(ch);
+        last_underscore = false;
+        last_space = false;
+    }
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+    let truncated: String = trimmed.chars().take(120).collect();
+    let final_stem = truncated.trim().trim_end_matches(['.', ' ']);
+    let safe_stem = if final_stem.is_empty() || final_stem == "." || final_stem == ".." {
+        "canvas".to_string()
+    } else {
+        let prefix = final_stem.split('.').next().unwrap_or(final_stem);
+        if is_windows_reserved_stem(prefix) {
+            match final_stem.find('.') {
+                Some(dot) => format!("{}_{}", &final_stem[..dot], &final_stem[dot..]),
+                None => format!("{final_stem}_"),
+            }
+        } else {
+            final_stem.to_string()
+        }
+    };
+    format!("{safe_stem}.ovnote")
+}
+
 #[tauri::command]
 pub(crate) async fn notes_pick_export_ovnote_uri(
     app: tauri::AppHandle,
     default_name: Option<String>,
 ) -> Result<Option<String>, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut file_name = default_name
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "canvas.ovnote".to_string());
-        if !file_name.to_ascii_lowercase().ends_with(".ovnote") {
-            file_name.push_str(".ovnote");
-        }
+        let file_name = sanitize_ovnote_filename(default_name.as_deref());
         let picked = app
             .dialog()
             .file()
@@ -627,4 +681,20 @@ pub(crate) async fn notes_export_markdown_dir(
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_ovnote_filename;
+
+    #[test]
+    fn sanitizes_ovnote_export_filenames() {
+        assert_eq!(
+            sanitize_ovnote_filename(Some("A/B:C?.ovnote")),
+            "A_B_C_.ovnote"
+        );
+        assert_eq!(sanitize_ovnote_filename(Some("CON.txt")), "CON_.txt.ovnote");
+        assert_eq!(sanitize_ovnote_filename(Some("   ")), "canvas.ovnote");
+        assert_eq!(sanitize_ovnote_filename(None), "canvas.ovnote");
+    }
 }

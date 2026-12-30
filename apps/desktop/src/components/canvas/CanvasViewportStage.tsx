@@ -352,6 +352,15 @@ export function CanvasViewportStage({
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [reloadedMedia, setReloadedMedia] = useState<ReadonlySet<string>>(() => new Set());
+  const [mediaRevByBlock, setMediaRevByBlock] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const bumpMediaRev = useCallback((blockIds: readonly string[]) => {
+    if (blockIds.length === 0) return;
+    setMediaRevByBlock((prev) => {
+      const next = new Map(prev);
+      for (const id of blockIds) next.set(id, (next.get(id) ?? 0) + 1);
+      return next;
+    });
+  }, []);
   // While the page is being exported every block is mounted, also those out of view.
   const [capturing, setCapturing] = useState(false);
   const sceneBusy = useRef(false);
@@ -440,6 +449,35 @@ export function CanvasViewportStage({
   edgesRef.current = edges;
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, []);
+  const commitBlocks = useCallback(
+    (updater: CanvasBlockDto[] | ((prev: CanvasBlockDto[]) => CanvasBlockDto[])) => {
+      const next = typeof updater === 'function' ? updater(blocksRef.current) : updater;
+      blocksRef.current = next;
+      setBlocks(next);
+      return next;
+    },
+    [],
+  );
+  const commitEdges = useCallback(
+    (updater: CanvasEdgeDto[] | ((prev: CanvasEdgeDto[]) => CanvasEdgeDto[])) => {
+      const next = typeof updater === 'function' ? updater(edgesRef.current) : updater;
+      edgesRef.current = next;
+      setEdges(next);
+      return next;
+    },
+    [],
+  );
   // The page effect fills the baseline. Never rebuild it while rendering a pan frame.
   const lastSavedRef = useRef<CanvasBaseline>({
     blocks: new Map(),
@@ -525,13 +563,15 @@ export function CanvasViewportStage({
       deleteEdgeIds.length === 0
     ) {
       dirtyRef.current = false;
-      setSaveState('saved');
-      setConflict(false);
+      if (mountedRef.current) {
+        setSaveState('saved');
+        setConflict(false);
+      }
       notifyDirtyGuardChanged();
       return true;
     }
 
-    setSaveState('saving');
+    if (mountedRef.current) setSaveState('saving');
     try {
       const write = async () => {
         const changingContent = upsertBlocks.some((b) => prev.blocks.has(b.id)) ||
@@ -561,48 +601,76 @@ export function CanvasViewportStage({
         edges: curEdgeMap,
         viewport: { ...curVp },
       };
-      setConflict(false);
       const clean = submitted === revision.current;
       dirtyRef.current = !clean;
-      if (clean) setSaveState('saved');
+      if (mountedRef.current) {
+        setConflict(false);
+        if (clean) setSaveState('saved');
+      }
       notifyDirtyGuardChanged();
       if (!isTauriRuntime()) {
         publishNotesPageChanged(pageId, viewId);
       }
-      return clean;
+      // Save succeeded even if a newer edit arrived while it was in flight.
+      return true;
     } catch (err) {
-      setSaveState('error');
-      if (isCanvasConflict(err)) setConflict(true);
+      if (mountedRef.current) {
+        setSaveState('error');
+        if (isCanvasConflict(err)) setConflict(true);
+      }
       return false;
     }
   }, [pageId, viewId]);
 
-  const flushSave = useCallback(async (): Promise<boolean> => {
-    if (inFlight.current) {
-      if (!(await inFlight.current)) return false;
-      // A later pan can finish while the previous patch awaits its acknowledgement.
+  const flushSave = useCallback(async (drainAll = true): Promise<boolean> => {
+    const needsMore = () => {
       const saved = lastSavedRef.current.viewport;
       const now = viewportRef.current;
-      if (saved.x === now.x && saved.y === now.y && saved.zoom === now.zoom) return true;
-      return flushSave();
-    }
-    const pending = saveSnapshot();
-    inFlight.current = pending;
-    try {
-      return await pending;
-    } finally {
-      inFlight.current = null;
-      if (dirtyRef.current && revision.current !== lastSubmitted.current && !saveTimerRef.current) {
-        saveTimerRef.current = window.setTimeout(() => void flushSave(), AUTOSAVE_DEBOUNCE_MS);
+      const vpDirty = saved.x !== now.x || saved.y !== now.y || saved.zoom !== now.zoom;
+      return (dirtyRef.current && revision.current !== lastSubmitted.current) || vpDirty;
+    };
+    const scheduleRetry = () => {
+      if (mountedRef.current && saveTimerRef.current === null) {
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null;
+          void flushSave(false);
+        }, AUTOSAVE_DEBOUNCE_MS);
+      }
+    };
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      if (inFlight.current) {
+        const ok = await inFlight.current;
+        if (!ok) return false;
+        if (!needsMore()) return true;
+        if (!drainAll) {
+          scheduleRetry();
+          return true;
+        }
+        continue;
+      }
+      const pending = saveSnapshot();
+      inFlight.current = pending;
+      let ok = false;
+      try {
+        ok = await pending;
+      } finally {
+        inFlight.current = null;
+      }
+      if (!ok) return false;
+      if (!needsMore()) return true;
+      if (!drainAll) {
+        scheduleRetry();
+        return true;
       }
     }
+    return !needsMore();
   }, [saveSnapshot]);
 
   const scheduleSave = useCallback(() => {
     revision.current++;
     if (!dirtyRef.current) {
       dirtyRef.current = true;
-      setSaveState('saving');
+      if (mountedRef.current) setSaveState('saving');
       notifyDirtyGuardChanged();
     }
     if (saveTimerRef.current !== null) {
@@ -610,7 +678,7 @@ export function CanvasViewportStage({
     }
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      void flushSave();
+      void flushSave(false);
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flushSave]);
 
@@ -621,7 +689,7 @@ export function CanvasViewportStage({
     }
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      void flushSave();
+      void flushSave(false);
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flushSave]);
 
@@ -644,18 +712,24 @@ export function CanvasViewportStage({
         edges: new Map(theirs.edges.map((e) => [e.id, e])),
         viewport: base.viewport,
       };
-      blocksRef.current = next.blocks;
-      edgesRef.current = next.edges;
       setEditingBlockId(null);
-      setBlocks(next.blocks);
-      setEdges(next.edges);
+      commitBlocks(next.blocks);
+      commitEdges(next.edges);
       setHistoryVersion((v) => v + 1);
+      // Wait out any stale failing save so flushSave does not abort on the old conflict.
+      if (inFlight.current) {
+        try {
+          await inFlight.current;
+        } catch {
+          // ignore stale in-flight error
+        }
+      }
       scheduleSave();
       await flushSave();
     } catch {
       setNoticeError(t('notes.save_failed'));
     }
-  }, [flushSave, pageId, scheduleSave, t]);
+  }, [commitBlocks, commitEdges, flushSave, pageId, scheduleSave, t]);
 
   const restoreFocusOnExit = useRef(false);
   useEffect(() => {
@@ -738,8 +812,7 @@ export function CanvasViewportStage({
         const pos = { wx: block.x, wy: block.y };
         ephemeralTextBlockIdRef.current = null;
         // A paste can push history before React commits the removal.
-        blocksRef.current = blocksRef.current.filter((b) => b.id !== id);
-        setBlocks((prev) => prev.filter((b) => b.id !== id));
+        commitBlocks((prev) => prev.filter((b) => b.id !== id));
         setSelectedBlockIds((prev) => {
           if (!prev.has(id)) return prev;
           const next = new Set(prev);
@@ -750,7 +823,7 @@ export function CanvasViewportStage({
       }
       return null;
     },
-    [],
+    [commitBlocks],
   );
   discardEphemeralBlockIfEmptyRef.current = discardEphemeralBlockIfEmpty;
 
@@ -781,12 +854,12 @@ export function CanvasViewportStage({
         updated_at: Date.now(),
       };
       ephemeralTextBlockIdRef.current = id;
-      setBlocks((prev) => [...prev, block]);
+      commitBlocks((prev) => [...prev, block]);
       setSelectedBlockIds(new Set([id]));
       setSelectedEdgeId(null);
       setEditingBlockId(id);
     },
-    [discardEphemeralBlockIfEmpty, pageId],
+    [commitBlocks, discardEphemeralBlockIfEmpty, pageId],
   );
 
   const capturePastePositionForMedia = useCallback((): { wx: number; wy: number } => {
@@ -854,15 +927,14 @@ export function CanvasViewportStage({
         updated_at: Date.now(),
       };
       // A pending page switch can flush in the same microtask, before React renders.
-      blocksRef.current = [...blocksRef.current, block];
-      setBlocks((prev) => [...prev, block]);
+      commitBlocks((prev) => [...prev, block]);
       setSelectedBlockIds(new Set([id]));
       setSelectedEdgeId(null);
       if (opts?.edit) setEditingBlockId(id);
       scheduleSave();
       return id;
     },
-    [pageId, pushHistory, resolveInsertPosition, scheduleSave],
+    [commitBlocks, pageId, pushHistory, resolveInsertPosition, scheduleSave],
   );
 
   const updateBlockPayload = useCallback(
@@ -923,11 +995,10 @@ export function CanvasViewportStage({
             : item,
         );
       // A page switch waiting for a pasted picture can save before React renders.
-      blocksRef.current = apply(blocksRef.current);
-      setBlocks(apply);
+      commitBlocks(apply);
       scheduleSave();
     },
-    [editingBlockId, pushHistory, scheduleSave],
+    [commitBlocks, editingBlockId, pushHistory, scheduleSave],
   );
 
   const appendInlineImage = useCallback(
@@ -962,56 +1033,52 @@ export function CanvasViewportStage({
   );
 
   const handleAutoHeight = useCallback((blockId: string, neededH: number) => {
-    setBlocks((prev) => {
-      const idx = prev.findIndex((b) => b.id === blockId);
-      if (idx < 0) return prev;
-      const cur = prev[idx]!;
-      const rounded = Math.max(44, Math.ceil(neededH));
-      if (Math.abs(rounded - cur.h) < 4) return prev;
-      const next = prev.slice();
-      next[idx] = { ...cur, h: rounded };
-      return next;
-    });
-  }, []);
+    const prev = blocksRef.current;
+    const idx = prev.findIndex((b) => b.id === blockId);
+    if (idx < 0) return;
+    const cur = prev[idx]!;
+    const rounded = Math.max(44, Math.ceil(neededH));
+    if (Math.abs(rounded - cur.h) < 4) return;
+    const next = prev.slice();
+    next[idx] = { ...cur, h: rounded };
+    commitBlocks(next);
+  }, [commitBlocks]);
 
   const handleNaturalImageSize = useCallback(
     (blockId: string, naturalW: number, naturalH: number) => {
-      let shouldSave = false;
-      setBlocks((prev) => {
-        const idx = prev.findIndex((b) => b.id === blockId);
-        if (idx < 0) return prev;
-        const cur = prev[idx]!;
-        const parsed = parseImagePayload(cur.payload_json);
-        if (!parsed) return prev;
-        const needsSnap = Boolean(parsed.autoSizePending);
-        if (
-          !needsSnap &&
-          parsed.naturalWidth === naturalW &&
-          parsed.naturalHeight === naturalH
-        ) {
-          return prev;
-        }
-        const nextPayload = {
-          ...parsed,
-          naturalWidth: naturalW,
-          naturalHeight: naturalH,
-          autoSizePending: false,
-        };
-        const box = needsSnap ? fitImageInitialBox(naturalW, naturalH) : { w: cur.w, h: cur.h };
-        if (needsSnap) shouldSave = true;
-        const next = prev.slice();
-        next[idx] = {
-          ...cur,
-          w: box.w,
-          h: box.h,
-          payload_json: withBlockLocked(JSON.stringify(nextPayload), isBlockLocked(cur.payload_json)),
-          ...(needsSnap ? { updated_at: Date.now() } : {}),
-        };
-        return next;
-      });
-      if (shouldSave) scheduleSave();
+      const prev = blocksRef.current;
+      const idx = prev.findIndex((b) => b.id === blockId);
+      if (idx < 0) return;
+      const cur = prev[idx]!;
+      const parsed = parseImagePayload(cur.payload_json);
+      if (!parsed) return;
+      const needsSnap = Boolean(parsed.autoSizePending);
+      if (
+        !needsSnap &&
+        parsed.naturalWidth === naturalW &&
+        parsed.naturalHeight === naturalH
+      ) {
+        return;
+      }
+      const nextPayload = {
+        ...parsed,
+        naturalWidth: naturalW,
+        naturalHeight: naturalH,
+        autoSizePending: false,
+      };
+      const box = needsSnap ? fitImageInitialBox(naturalW, naturalH) : { w: cur.w, h: cur.h };
+      const next = prev.slice();
+      next[idx] = {
+        ...cur,
+        w: box.w,
+        h: box.h,
+        payload_json: withBlockLocked(JSON.stringify(nextPayload), isBlockLocked(cur.payload_json)),
+        ...(needsSnap ? { updated_at: Date.now() } : {}),
+      };
+      commitBlocks(next);
+      if (needsSnap) scheduleSave();
     },
-    [scheduleSave],
+    [commitBlocks, scheduleSave],
   );
 
   // A page switch must include every pending read, even before the first block exists.
@@ -1171,20 +1238,29 @@ export function CanvasViewportStage({
             storageMode: attachment.storage_mode, sizeBytes: probe.size_bytes,
           }),
         };
+      } else if (target.block_type === 'file') {
+        next = {
+          ...next,
+          payload_json: patchJson(target.payload_json, {
+            sizeBytes: probe.size_bytes,
+          }),
+        };
       }
       pushHistory();
       const now = Date.now();
-      const apply = (list: CanvasBlockDto[]) =>
-        list.map((b) => (b.id === blockId ? { ...b, ...next, updated_at: now } : b));
-      blocksRef.current = apply(blocksRef.current);
-      setBlocks(apply);
+      commitBlocks((list) =>
+        list.map((b) => (b.id === blockId ? { ...b, ...next, updated_at: now } : b)),
+      );
+      if (target.block_type === 'audio' || target.block_type === 'video' || target.block_type === 'image') {
+        bumpMediaRev([blockId]);
+      }
       scheduleSave();
       setNoticeError(null);
       setNoticeInfo(t('notes.relink_done', { count: 1, name: probe.title }));
     } catch {
       setNoticeError(t('notes.relink_failed'));
     }
-  }, [pageId, pushHistory, scheduleSave, t]);
+  }, [bumpMediaRev, commitBlocks, pageId, pushHistory, scheduleSave, t]);
 
   const importFileUrisAtRef = useRef<(uris: string[], wx: number, wy: number) => Promise<void>>(async () => {});
   const handleImportPickedFiles = useCallback(async (dropPos?: { wx: number; wy: number }) => {
@@ -1221,8 +1297,7 @@ export function CanvasViewportStage({
         if (!stageAliveRef.current) return false;
         pushHistory();
         // Closing the view saves right after this, before React renders again.
-        blocksRef.current = [...blocksRef.current, block];
-        setBlocks((prev) => [...prev, block]);
+        commitBlocks((prev) => [...prev, block]);
         setSelectedBlockIds(new Set([block.id]));
         setSelectedEdgeId(null);
         scheduleSave();
@@ -1248,9 +1323,13 @@ export function CanvasViewportStage({
     const pending = pendingCanvasSaves.get(viewId);
     const restored = pending?.pageId === pageId ? pending : undefined;
     if (restored) pendingCanvasSaves.delete(viewId);
-    setBlocks(restored?.blocks ?? snap.blocks);
-    setEdges(restored?.edges ?? snap.edges);
-    setViewport(restored?.viewport ?? snap.viewport);
+    const initBlocks = restored?.blocks ?? snap.blocks;
+    const initEdges = restored?.edges ?? snap.edges;
+    const initViewport = restored?.viewport ?? snap.viewport;
+    commitBlocks(initBlocks);
+    commitEdges(initEdges);
+    viewportRef.current = initViewport;
+    setViewport(initViewport);
     setSelectedBlockIds(new Set());
     setSelectedEdgeId(null);
     setEditingBlockId(null);
@@ -1304,7 +1383,7 @@ export function CanvasViewportStage({
         void settled.then((ok) => { if (ok) release(); });
       }
     };
-  }, [pageId, flushSave, scheduleSave, viewId]);
+  }, [commitBlocks, commitEdges, pageId, flushSave, scheduleSave, viewId]);
 
   // Expose flushSave to parent workspace so page switches never lose pending debounced edits.
   useEffect(() => {
@@ -1320,54 +1399,98 @@ export function CanvasViewportStage({
   useEffect(() => {
     if (!externalMergeRef) return;
     const merge = (incoming: NotePageSnapshot) => {
-      if (incoming.page.id !== pageId || dirtyRef.current) return;
-      // Read now: the updaters below run after `lastSavedRef` has moved on.
+      if (incoming.page.id !== pageId) return;
       const baseline = lastSavedRef.current;
+      const prevBlocks = blocksRef.current;
+      const prevEdges = edgesRef.current;
+      const localBlockById = new Map(prevBlocks.map((b) => [b.id, b]));
+      const localEdgeById = new Map(prevEdges.map((e) => [e.id, e]));
+
+      if (dirtyRef.current) {
+        // Never drop newly arriving external excerpts/screenshots while local edits are unsaved.
+        const addedBlocks = incoming.blocks.filter(
+          (inc) => !baseline.blocks.has(inc.id) && !localBlockById.has(inc.id),
+        );
+        const addedEdges = incoming.edges.filter(
+          (inc) => !baseline.edges.has(inc.id) && !localEdgeById.has(inc.id),
+        );
+        if (addedBlocks.length === 0 && addedEdges.length === 0) return;
+        const nextBlocks = [...prevBlocks, ...addedBlocks];
+        const nextEdges = [...prevEdges, ...addedEdges];
+        const nextBaselineBlocks = new Map(baseline.blocks);
+        const nextBaselineEdges = new Map(baseline.edges);
+        for (const b of addedBlocks) nextBaselineBlocks.set(b.id, { ...b });
+        for (const e of addedEdges) nextBaselineEdges.set(e.id, { ...e });
+        const addedOnlyAfter = {
+          blocks: [...baseline.blocks.values(), ...addedBlocks],
+          edges: [...baseline.edges.values(), ...addedEdges],
+        };
+        historyRef.current.rebase(baseline, addedOnlyAfter);
+        lastSavedRef.current = {
+          blocks: nextBaselineBlocks,
+          edges: nextBaselineEdges,
+          viewport: { ...baseline.viewport },
+        };
+        commitBlocks(nextBlocks);
+        commitEdges(nextEdges);
+        return;
+      }
+
       historyRef.current.rebase(baseline, incoming);
       const incomingBlockIds = new Set(incoming.blocks.map((b) => b.id));
       const incomingEdgeIds = new Set(incoming.edges.map((e) => e.id));
-      setBlocks((prev) => {
-        const localById = new Map(prev.map((b) => [b.id, b]));
-        const next: CanvasBlockDto[] = [];
-        for (const inc of incoming.blocks) {
-          const local = localById.get(inc.id);
-          if (!local || inc.updated_at >= local.updated_at) next.push(inc);
-          else next.push(local);
-        }
-        // Keep any newly added local block not yet reflected in incoming snapshot.
-        for (const local of prev) {
-          if (!incomingBlockIds.has(local.id) && !baseline.blocks.has(local.id)) {
-            next.push(local);
+      const changedMediaIds: string[] = [];
+
+      const nextBlocks: CanvasBlockDto[] = [];
+      for (const inc of incoming.blocks) {
+        const local = localBlockById.get(inc.id);
+        if (!local || inc.updated_at >= local.updated_at) {
+          nextBlocks.push(inc);
+          if (
+            local &&
+            (inc.block_type === 'image' || inc.block_type === 'audio' || inc.block_type === 'video') &&
+            (inc.source_uri !== local.source_uri || inc.updated_at > local.updated_at)
+          ) {
+            changedMediaIds.push(inc.id);
           }
+        } else {
+          nextBlocks.push(local);
         }
-        return next;
-      });
-      setEdges((prev) => {
-        const localById = new Map(prev.map((e) => [e.id, e]));
-        const next: CanvasEdgeDto[] = [];
-        for (const inc of incoming.edges) {
-          const local = localById.get(inc.id);
-          if (!local || inc.updated_at >= local.updated_at) next.push(inc);
-          else next.push(local);
+      }
+      // Keep any newly added local block not yet reflected in incoming snapshot.
+      for (const local of prevBlocks) {
+        if (!incomingBlockIds.has(local.id) && !baseline.blocks.has(local.id)) {
+          nextBlocks.push(local);
         }
-        for (const local of prev) {
-          if (!incomingEdgeIds.has(local.id) && !baseline.edges.has(local.id)) {
-            next.push(local);
-          }
+      }
+
+      const nextEdges: CanvasEdgeDto[] = [];
+      for (const inc of incoming.edges) {
+        const local = localEdgeById.get(inc.id);
+        if (!local || inc.updated_at >= local.updated_at) nextEdges.push(inc);
+        else nextEdges.push(local);
+      }
+      for (const local of prevEdges) {
+        if (!incomingEdgeIds.has(local.id) && !baseline.edges.has(local.id)) {
+          nextEdges.push(local);
         }
-        return next;
-      });
+      }
+
+      // Sync refs AND baseline together so an immediate save cannot diff stale refs against new baseline.
       lastSavedRef.current = {
         blocks: new Map(incoming.blocks.map((b) => [b.id, { ...b }])),
         edges: new Map(incoming.edges.map((e) => [e.id, { ...e }])),
-        viewport: { ...lastSavedRef.current.viewport },
+        viewport: { ...baseline.viewport },
       };
+      commitBlocks(nextBlocks);
+      commitEdges(nextEdges);
+      if (changedMediaIds.length > 0) bumpMediaRev(changedMediaIds);
     };
     externalMergeRef.current = merge;
     return () => {
       if (externalMergeRef.current === merge) externalMergeRef.current = null;
     };
-  }, [externalMergeRef, pageId]);
+  }, [bumpMediaRev, commitBlocks, commitEdges, externalMergeRef, pageId]);
 
   useEffect(() => {
     return registerDirtyGuard({
@@ -1820,43 +1943,43 @@ export function CanvasViewportStage({
       }
     }
     const current = { blocks: effectiveBlocks, edges: edgesRef.current };
-    let prev = historyRef.current.undo(current);
-    if (prev && canvasSnapshotsEqual(prev, current)) {
-      prev = historyRef.current.undo(prev);
-    }
+    const prev = historyRef.current.undoDifferent(
+      current,
+      (a, b) => canvasSnapshotsEqual(a, b),
+    );
     if (!prev) {
       if (discardedEphem) {
         setEditingBlockId(null);
-        setBlocks(effectiveBlocks);
+        commitBlocks(effectiveBlocks);
         setSelectedBlockIds(new Set());
         setSelectedEdgeId(null);
       }
       return;
     }
     setEditingBlockId(null);
-    setBlocks(prev.blocks);
-    setEdges(prev.edges);
+    commitBlocks(prev.blocks);
+    commitEdges(prev.edges);
     setSelectedBlockIds(new Set());
     setSelectedEdgeId(null);
     setHistoryVersion((v) => v + 1);
     scheduleSave();
-  }, [canvasSnapshotsEqual, scheduleSave]);
+  }, [canvasSnapshotsEqual, commitBlocks, commitEdges, scheduleSave]);
 
   const runCanvasRedo = useCallback(() => {
     const current = { blocks: blocksRef.current, edges: edgesRef.current };
-    let next = historyRef.current.redo(current);
-    if (next && canvasSnapshotsEqual(next, current)) {
-      next = historyRef.current.redo(next);
-    }
+    const next = historyRef.current.redoDifferent(
+      current,
+      (a, b) => canvasSnapshotsEqual(a, b),
+    );
     if (!next) return;
     setEditingBlockId(null);
-    setBlocks(next.blocks);
-    setEdges(next.edges);
+    commitBlocks(next.blocks);
+    commitEdges(next.edges);
     setSelectedBlockIds(new Set());
     setSelectedEdgeId(null);
     setHistoryVersion((v) => v + 1);
     scheduleSave();
-  }, [canvasSnapshotsEqual, scheduleSave]);
+  }, [canvasSnapshotsEqual, commitBlocks, commitEdges, scheduleSave]);
 
   const handleUndo = useCallback(() => {
     if (editingBlockId && activeTextEditorRef.current?.undo()) {
@@ -1889,8 +2012,8 @@ export function CanvasViewportStage({
       );
       if (unlockedIds.size === 0) return;
       pushHistory();
-      setBlocks((prev) => prev.filter((b) => !unlockedIds.has(b.id)));
-      setEdges((prev) =>
+      commitBlocks((prev) => prev.filter((b) => !unlockedIds.has(b.id)));
+      commitEdges((prev) =>
         prev.filter((e) => !unlockedIds.has(e.from_block_id) && !unlockedIds.has(e.to_block_id)),
       );
       setSelectedBlockIds((prev) => {
@@ -1901,19 +2024,19 @@ export function CanvasViewportStage({
       if (editingBlockId && unlockedIds.has(editingBlockId)) setEditingBlockId(null);
       scheduleSave();
     },
-    [editingBlockId, pushHistory, scheduleSave],
+    [commitBlocks, commitEdges, editingBlockId, pushHistory, scheduleSave],
   );
 
   const deleteSelection = useCallback(() => {
     if (selectedEdgeId) {
       pushHistory();
-      setEdges((prev) => prev.filter((e) => e.id !== selectedEdgeId));
+      commitEdges((prev) => prev.filter((e) => e.id !== selectedEdgeId));
       setSelectedEdgeId(null);
       scheduleSave();
       return;
     }
     deleteBlocks(selectedBlockIds);
-  }, [deleteBlocks, pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
+  }, [commitEdges, deleteBlocks, pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
 
   const zoomAt = useCallback(
     (target: number | ((current: number) => number), anchorSx?: number, anchorSy?: number) => {
@@ -2040,7 +2163,7 @@ export function CanvasViewportStage({
         }
       }
       pushHistory();
-      setBlocks((prev) =>
+      commitBlocks((prev) =>
         prev.map((b) => {
           const p = nextPos.get(b.id);
           return p ? { ...b, x: p.x, y: p.y, updated_at: now } : b;
@@ -2048,7 +2171,7 @@ export function CanvasViewportStage({
       );
       scheduleSave();
     },
-    [movableIds, pushHistory, scheduleSave, selectedBlockIds],
+    [commitBlocks, movableIds, pushHistory, scheduleSave, selectedBlockIds],
   );
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -2154,7 +2277,7 @@ export function CanvasViewportStage({
       }
       setSpaceGuide({ y: drag.startWorldY, dy: dyWorld });
       const now = Date.now();
-      setBlocks((prev) =>
+      commitBlocks((prev) =>
         prev.map((b) => {
           const orig = drag.origPositions?.get(b.id);
           return orig ? { ...b, y: orig.y + dyWorld, updated_at: now } : b;
@@ -2197,8 +2320,8 @@ export function CanvasViewportStage({
         if (clip && from) {
           const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
           const copy = instantiateClip(clip, pageId, { wx: from.x, wy: from.y }, maxZ + 1);
-          blocksRef.current = [...blocksRef.current, ...copy.blocks];
-          setEdges((prev) => [...prev, ...copy.edges]);
+          commitBlocks((prev) => [...prev, ...copy.blocks]);
+          commitEdges((prev) => [...prev, ...copy.edges]);
           drag.blockIds = copy.blocks.map((b) => b.id);
           drag.origPositions = new Map(
             copy.blocks.map((b) => [b.id, { x: b.x, y: b.y, w: b.w, h: b.h }]),
@@ -2268,7 +2391,7 @@ export function CanvasViewportStage({
         grid: e.ctrlKey ? 0 : SNAP_GRID,
         aspect,
       });
-      setBlocks((prev) =>
+      commitBlocks((prev) =>
         prev.map((b) => (b.id === targetId ? { ...b, ...next, updated_at: Date.now() } : b)),
       );
       return;
@@ -2380,7 +2503,7 @@ export function CanvasViewportStage({
         if (target && fixed && target.id !== fixed.id && farEnough) {
           const side = nearestPortSide({ x: cur.wx, y: cur.wy }, target);
           pushHistory();
-          setEdges((prev) =>
+          commitEdges((prev) =>
             prev.map((ed) =>
               ed.id === edgeId
                 ? {
@@ -2414,7 +2537,7 @@ export function CanvasViewportStage({
           h,
           edit: true,
         });
-        setEdges((prev) => [
+        commitEdges((prev) => [
           ...prev,
           {
             id: makeId('edg'),
@@ -2455,7 +2578,7 @@ export function CanvasViewportStage({
           label: null,
           updated_at: Date.now(),
         };
-        setEdges((prev) => [...prev, edge]);
+        commitEdges((prev) => [...prev, edge]);
         setSelectedEdgeId(edge.id);
         scheduleSave();
       }
@@ -2559,7 +2682,7 @@ export function CanvasViewportStage({
     if (next.size === 0) return;
     pushHistory();
     const now = Date.now();
-    setBlocks((prev) =>
+    commitBlocks((prev) =>
       prev.map((b) =>
         next.has(b.id) ? { ...b, payload_json: next.get(b.id)!, updated_at: now } : b,
       ),
@@ -2632,7 +2755,7 @@ export function CanvasViewportStage({
           const base = toFront ? Math.max(0, ...zs) + 1 : Math.min(0, ...zs) - targets.length;
           const nextZ = new Map(targets.map((b, i) => [b.id, base + i]));
           pushHistory();
-          setBlocks((prev) =>
+          commitBlocks((prev) =>
             prev.map((b) => (nextZ.has(b.id) ? { ...b, z_index: nextZ.get(b.id)! } : b)),
           );
           scheduleSave();
@@ -2708,7 +2831,7 @@ export function CanvasViewportStage({
           objectOnly: true,
           run: () => {
             pushHistory();
-            setBlocks((prev) =>
+            commitBlocks((prev) =>
               prev.map((b) =>
                 targetIds.has(b.id)
                   ? {
@@ -2761,7 +2884,7 @@ export function CanvasViewportStage({
         const curveGroup = { id: 'edge-curve', label: t('notes.ctx_edge_curve') };
         const setCurve = (curve: EdgeCurveKind) => {
           pushHistory();
-          setEdges((prev) =>
+          commitEdges((prev) =>
             prev.map((ed) =>
               ed.id === edge.id ? { ...ed, style_json: patchJson(ed.style_json, { curve }) } : ed,
             ),
@@ -2778,7 +2901,7 @@ export function CanvasViewportStage({
             objectOnly: true,
             run: () => {
               pushHistory();
-              setEdges((prev) => prev.filter((ed) => ed.id !== edge.id));
+              commitEdges((prev) => prev.filter((ed) => ed.id !== edge.id));
               setSelectedEdgeId(null);
               scheduleSave();
             },
@@ -3002,7 +3125,7 @@ export function CanvasViewportStage({
           if (!nextSource || nextSource === b.source_uri) return b;
           return { ...b, source_uri: nextSource, source_missing: false };
         };
-        setBlocks((prev) => prev.map(rewriteBlock));
+        commitBlocks((prev) => prev.map(rewriteBlock));
         historyRef.current.mapBlocks(rewriteBlock);
         const nextSaved = new Map<string, CanvasBlockDto>();
         for (const [id, b] of lastSavedRef.current.blocks) {
@@ -3017,13 +3140,13 @@ export function CanvasViewportStage({
           b.source_uri && !hasManagedCopy(b) && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir)
             ? { ...b, source_missing: true }
             : b;
-        setBlocks((prev) => prev.map(markMissing));
+        commitBlocks((prev) => prev.map(markMissing));
         historyRef.current.mapBlocks(markMissing);
         const baseline = lastSavedRef.current.blocks;
         for (const [id, block] of baseline) baseline.set(id, markMissing(block));
       }
     });
-  }, []);
+  }, [commitBlocks]);
 
   const importFileUrisAt = useCallback(
     async (uris: string[], wx: number, wy: number) => {
@@ -3297,7 +3420,7 @@ export function CanvasViewportStage({
       const moving = movableIds(selectedBlockIds);
       if (moving.size === 0) return;
       pushHistory();
-      setBlocks((prev) =>
+      commitBlocks((prev) =>
         prev.map((b) =>
           moving.has(b.id)
             ? { ...b, x: b.x + dx, y: b.y + dy, updated_at: Date.now() }
@@ -3439,7 +3562,7 @@ export function CanvasViewportStage({
       ? patchJson(selectedEdge.style_json, style)
       : selectedEdge.style_json;
     const nextLabel = label !== undefined ? label : selectedEdge.label;
-    setEdges((prev) =>
+    commitEdges((prev) =>
       prev.map((e) =>
         e.id === selectedEdge.id
           ? { ...e, style_json: nextStyle, label: nextLabel, updated_at: Date.now() }
@@ -3904,7 +4027,7 @@ export function CanvasViewportStage({
           </button>
         )}
         <div
-          key={reloadedMedia.has(block.id) ? 'content-reloaded' : 'content'}
+          key={`${block.source_uri ?? ''}:${mediaRevByBlock.get(block.id) ?? 0}:${reloadedMedia.has(block.id) ? '1' : '0'}`}
           className={
             isTextBlock
               ? 'flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl'

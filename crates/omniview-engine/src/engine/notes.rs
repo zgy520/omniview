@@ -157,7 +157,8 @@ impl NotesCasPort for VfsNotesCasAdapter {
                 if n == 0 {
                     return Ok(AssetRangeOutcome::Unsatisfiable { total });
                 }
-                (total.saturating_sub(n), total - 1)
+                let bounded = n.min(MAX_SINGLE_RANGE_BYTES as u64);
+                (total.saturating_sub(bounded), total - 1)
             }
         };
         let requested_len = end - start + 1;
@@ -649,5 +650,43 @@ impl OmniViewEngine {
 
     pub fn notes_gc_unreferenced_attachments(&self) -> Result<u64, AppError> {
         self.notes_port()?.gc_unreferenced_attachments()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_vfs::LocalFsProvider;
+
+    #[test]
+    fn suffix_range_larger_than_cap_keeps_file_tail() {
+        let dir = std::env::temp_dir().join(format!("ov-suffix-range-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.bin");
+        let total = MAX_SINGLE_RANGE_BYTES + 2 * 1024 * 1024;
+        let mut bytes = vec![0u8; total];
+        bytes[total - 1] = 0xAB;
+        bytes[total - MAX_SINGLE_RANGE_BYTES] = 0xCD;
+        std::fs::write(&file, &bytes).unwrap();
+
+        let mut router = VfsRouter::new();
+        router.register(Box::new(LocalFsProvider::new()));
+        let adapter = VfsNotesCasAdapter::new(Arc::new(router));
+        let uri = omniview_vfs::uri_from_local_path(&file).unwrap();
+        let out = adapter
+            .read_range(&uri, ByteRangeSpec::Suffix(total as u64))
+            .unwrap();
+        match out {
+            AssetRangeOutcome::Satisfied(payload) => {
+                assert_eq!(payload.start, (total - MAX_SINGLE_RANGE_BYTES) as u64);
+                assert_eq!(payload.end, (total - 1) as u64);
+                assert_eq!(payload.bytes.len(), MAX_SINGLE_RANGE_BYTES);
+                assert_eq!(payload.bytes[0], 0xCD);
+                assert_eq!(*payload.bytes.last().unwrap(), 0xAB);
+            }
+            other => panic!("expected satisfied range, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

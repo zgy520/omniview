@@ -21,7 +21,8 @@ use omniview_core::{
     NotesStoragePort, NotesTrashSnapshot, NotesTreeSnapshot, ResourceUri,
     MAX_CANVAS_MANAGED_ATTACHMENT_BYTES, MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -36,7 +37,7 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn validate_title(raw: &str) -> Result<String, AppError> {
+pub(crate) fn validate_title(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > MAX_NOTE_TITLE_CHARS
@@ -47,7 +48,7 @@ fn validate_title(raw: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
-fn validate_viewport(vp: &CanvasViewport) -> Result<(), AppError> {
+pub(crate) fn validate_viewport(vp: &CanvasViewport) -> Result<(), AppError> {
     if !vp.x.is_finite()
         || !vp.y.is_finite()
         || !vp.zoom.is_finite()
@@ -58,7 +59,10 @@ fn validate_viewport(vp: &CanvasViewport) -> Result<(), AppError> {
     Ok(())
 }
 
-fn validate_block(block: &CanvasBlockDto, expected_page_id: &str) -> Result<(), AppError> {
+pub(crate) fn validate_block(
+    block: &CanvasBlockDto,
+    expected_page_id: &str,
+) -> Result<(), AppError> {
     if block.id.trim().is_empty()
         || block.page_id != expected_page_id
         || block.block_type.trim().is_empty()
@@ -94,7 +98,7 @@ fn validate_block(block: &CanvasBlockDto, expected_page_id: &str) -> Result<(), 
     Ok(())
 }
 
-fn validate_edge(edge: &CanvasEdgeDto, expected_page_id: &str) -> Result<(), AppError> {
+pub(crate) fn validate_edge(edge: &CanvasEdgeDto, expected_page_id: &str) -> Result<(), AppError> {
     if edge.id.trim().is_empty()
         || edge.page_id != expected_page_id
         || edge.from_block_id.trim().is_empty()
@@ -135,7 +139,87 @@ pub struct NotesService {
     default_page: Mutex<()>,
     /// Tracks originating pages for newly ingested attachments so pre-save drafts load immediately
     /// (even when two pages ingest identical deduplicated bytes) while blocking cross-page IDOR.
-    origin_pages_by_att: Mutex<HashMap<String, HashSet<String>>>,
+    origin_pages_by_att: Mutex<OriginRegistry>,
+    /// Start timestamp of this service session; lazy GC only reaps abandoned rows older than this.
+    session_started_at_ms: i64,
+    session_gc_done: AtomicBool,
+}
+
+const MAX_ORIGIN_ENTRIES: usize = 2048;
+
+#[derive(Default)]
+struct OriginRegistry {
+    by_att: HashMap<String, HashSet<String>>,
+    order: VecDeque<String>,
+}
+
+impl OriginRegistry {
+    fn insert(&mut self, att_id: &str, page_id: &str) {
+        if let Some(pages) = self.by_att.get_mut(att_id) {
+            pages.insert(page_id.to_string());
+            return;
+        }
+        while self.by_att.len() >= MAX_ORIGIN_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.by_att.remove(&oldest);
+        }
+        let mut pages = HashSet::new();
+        pages.insert(page_id.to_string());
+        self.by_att.insert(att_id.to_string(), pages);
+        self.order.push_back(att_id.to_string());
+    }
+
+    fn contains(&self, att_id: &str, page_id: &str) -> bool {
+        self.by_att
+            .get(att_id)
+            .is_some_and(|pages| pages.contains(page_id))
+    }
+
+    fn remove_page_atts(&mut self, page_id: &str, att_ids: &BTreeSet<String>) {
+        for att_id in att_ids {
+            let remove_key = match self.by_att.get_mut(att_id) {
+                Some(pages) => {
+                    pages.remove(page_id);
+                    pages.is_empty()
+                }
+                None => false,
+            };
+            if remove_key {
+                self.by_att.remove(att_id);
+            }
+        }
+    }
+
+    fn active_att_ids(&self) -> BTreeSet<String> {
+        self.by_att.keys().cloned().collect()
+    }
+}
+
+fn collect_persisted_att_ids(blocks: &[CanvasBlockDto]) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for block in blocks {
+        for id in &block.attachment_ids {
+            if !id.is_empty() {
+                ids.insert(id.clone());
+            }
+        }
+        if block.block_type == "text" {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&block.payload_json) {
+                if let Some(text) = val.get("text").and_then(serde_json::Value::as_str) {
+                    for rest in text.split("](ov-att://").skip(1) {
+                        if let Some((att_id, _)) = rest.split_once(')') {
+                            if !att_id.is_empty() {
+                                ids.insert(att_id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
 }
 
 impl NotesService {
@@ -154,29 +238,57 @@ impl NotesService {
             clock,
             cas_gc_lock: Mutex::new(()),
             default_page: Mutex::new(()),
-            origin_pages_by_att: Mutex::new(HashMap::new()),
+            origin_pages_by_att: Mutex::new(OriginRegistry::default()),
+            session_started_at_ms: now_unix_ms(),
+            session_gc_done: AtomicBool::new(false),
         }
     }
 
     fn record_att_origin(&self, att_id: &str, page_id: &str) {
-        let mut map = self
-            .origin_pages_by_att
+        self.origin_pages_by_att
             .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if map.len() > 2048 {
-            map.clear();
-        }
-        map.entry(att_id.to_string())
-            .or_default()
-            .insert(page_id.to_string());
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(att_id, page_id);
     }
 
     fn has_origin_page(&self, att_id: &str, page_id: &str) -> bool {
         self.origin_pages_by_att
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get(att_id)
-            .is_some_and(|pages| pages.contains(page_id))
+            .contains(att_id, page_id)
+    }
+
+    fn active_origin_att_ids(&self) -> BTreeSet<String> {
+        self.origin_pages_by_att
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .active_att_ids()
+    }
+
+    fn clear_origin_for_page_atts(&self, page_id: &str, att_ids: &BTreeSet<String>) {
+        self.origin_pages_by_att
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove_page_atts(page_id, att_ids);
+    }
+
+    fn maybe_run_session_gc(&self) {
+        if self.session_gc_done.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let hlc_ts = self.next_hlc();
+        let _ = self
+            .storage
+            .reap_abandoned_managed_attachments(self.session_started_at_ms, &hlc_ts);
+        let protected = self.active_origin_att_ids();
+        let _ = cas::gc_unreferenced_managed(
+            self.storage.as_ref(),
+            self.cas.as_ref(),
+            &self.app_data_uri,
+            None,
+            Some(&protected),
+        );
     }
 
     fn next_hlc(&self) -> String {
@@ -249,6 +361,7 @@ impl NotesService {
 
 impl NotesPort for NotesService {
     fn list_tree(&self) -> Result<NotesTreeSnapshot, AppError> {
+        self.maybe_run_session_gc();
         self.storage.list_tree()
     }
 
@@ -445,12 +558,14 @@ impl NotesPort for NotesService {
         // Holds off new attachments, so one with the same content is not removed underneath.
         let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
         let erased = self.storage.empty_trash(&self.next_hlc(), now_unix_ms())?;
+        let protected = self.active_origin_att_ids();
         // The content is gone already. A file that cannot be removed now is retried next time.
         let files_removed = cas::gc_unreferenced_managed(
             self.storage.as_ref(),
             self.cas.as_ref(),
             &self.app_data_uri,
             Some(&erased.attachment_ids),
+            Some(&protected),
         )
         .unwrap_or(0);
         Ok(NotesEmptyTrashResult {
@@ -598,11 +713,20 @@ impl NotesPort for NotesService {
                 return Ok((unchanged, Vec::new()));
             }
         }
+        let new_mime = cas::infer_mime_from_name(&cas::uri_basename(&new_uri));
+        let linked_meta = self.cas.stat_size(&new_uri).ok().map(|sz| {
+            let safe_size = sz.min(i64::MAX as u64) as i64;
+            let hash = blake3::hash(format!("linked:{}:{safe_size}", new_uri.as_str()).as_bytes())
+                .to_hex()
+                .to_string();
+            (new_mime, safe_size, hash)
+        });
         let done = self.storage.relink_source(
             &self.device_id,
             old_uri.as_str(),
             new_uri.as_str(),
             block_id,
+            linked_meta.as_ref().map(|(m, s, h)| (*m, *s, h.as_str())),
             &self.next_hlc(),
             now_unix_ms(),
         )?;
@@ -643,8 +767,25 @@ impl NotesPort for NotesService {
         for edge in &args.upsert_edges {
             validate_edge(edge, &args.page_id)?;
         }
+        let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let hlc_ts = self.next_hlc();
         self.storage
-            .apply_page_patch(&args, &self.device_id, &self.next_hlc(), now_unix_ms())
+            .apply_page_patch(&args, &self.device_id, &hlc_ts, now_unix_ms())?;
+        let persisted_atts = collect_persisted_att_ids(&args.upsert_blocks);
+        if !persisted_atts.is_empty() {
+            self.clear_origin_for_page_atts(&args.page_id, &persisted_atts);
+        }
+        // Keep deduplicated attachments alive while another page still holds an unsaved draft.
+        let pending_origins = self.active_origin_att_ids();
+        if !pending_origins.is_empty() {
+            let keep_hlc = self.next_hlc();
+            for att_id in pending_origins {
+                if self.storage.get_attachment(&att_id)?.is_none() {
+                    let _ = self.storage.increment_attachment_ref(&att_id, &keep_hlc);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn append_doc_ref(
@@ -851,10 +992,11 @@ impl NotesPort for NotesService {
                 Ok(res)
             }
             NotesAttachmentMode::Managed => {
-                let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
+                // Read outside `cas_gc_lock` so slow SMB/disk I/O does not stall saves or GC.
                 let bytes = self
                     .cas
                     .read_full(&uri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES)?;
+                let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
                 let hlc_ts = self.next_hlc();
                 let ctx = cas::CasContext {
                     storage: self.storage.as_ref(),
@@ -918,11 +1060,13 @@ impl NotesPort for NotesService {
 
     fn gc_unreferenced_attachments(&self) -> Result<u64, AppError> {
         let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let protected = self.active_origin_att_ids();
         cas::gc_unreferenced_managed(
             self.storage.as_ref(),
             self.cas.as_ref(),
             &self.app_data_uri,
             None,
+            Some(&protected),
         )
     }
 
@@ -966,6 +1110,7 @@ impl NotesPort for NotesService {
     }
 
     fn export_ovnote(&self, args: NotesExportOvnoteArgs) -> Result<NotesExportResult, AppError> {
+        let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
         let ctx = export::ExportContext {
             storage: self.storage.as_ref(),
             cas: self.cas.as_ref(),
@@ -3839,5 +3984,475 @@ mod tests {
             .find(|b| b.block_type == "image")
             .unwrap();
         assert!(imp_img.source_missing);
+    }
+
+    #[test]
+    fn cas_dedup_pre_save_attachment_survives_other_page_delete_and_gc() {
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let clock = Arc::new(HlcClock::new("dev-1".to_string()));
+        let svc = NotesService::new(
+            backend.clone(),
+            backend.clone(),
+            app_data.clone(),
+            "dev-1".to_string(),
+            clock,
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs {
+                title: "Main".into(),
+            })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id.clone(),
+                title: "Sec".into(),
+            })
+            .unwrap();
+        let p1 = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "P1".into(),
+            })
+            .unwrap();
+        let p2 = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "P2".into(),
+            })
+            .unwrap();
+
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+        let att1 = svc
+            .ingest_managed_attachment(&p1.id, "image/png", &png)
+            .unwrap();
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: p1.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![CanvasBlockDto {
+                id: "b1".into(),
+                page_id: p1.id.clone(),
+                block_type: "image".into(),
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 100.0,
+                z_index: 1,
+                payload_json: serde_json::json!({ "attachmentId": att1.attachment.id }).to_string(),
+                attachment_ids: vec![att1.attachment.id.clone()],
+                file_id: None,
+                canonical_key: None,
+                source_uri: None,
+                anchor_json: None,
+                source_missing: false,
+                fallback_text: None,
+                schema_version: 1,
+                updated_at: 1,
+            }],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            expected_deletes: None,
+            source_view_id: None,
+        })
+        .unwrap();
+
+        // Page 2 ingests identical bytes (dedup returns same attachment id) BEFORE saving.
+        let att2 = svc
+            .ingest_managed_attachment(&p2.id, "image/png", &png)
+            .unwrap();
+        assert_eq!(att2.attachment.id, att1.attachment.id);
+
+        // Page 1 deletes its block and saves. Page 2's unsaved draft must still read & keep the CAS file.
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: p1.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![],
+            delete_block_ids: vec!["b1".into()],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            expected_deletes: None,
+            source_view_id: None,
+        })
+        .unwrap();
+
+        assert!(svc
+            .read_attachment_asset(&p2.id, &att2.attachment.id)
+            .is_ok());
+        assert_eq!(svc.gc_unreferenced_attachments().unwrap(), 0);
+        let blob = cas::cas_object_uri(&app_data, &att1.attachment.blake3_hash, "image/png")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert!(backend.0.lock().unwrap().cas_files.contains_key(&blob));
+    }
+
+    #[test]
+    fn import_ovnote_accepts_dir_entries_validates_fields_and_skips_unreferenced_atts() {
+        use std::io::{Cursor, Read, Write};
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let clock = Arc::new(HlcClock::new("dev-1".to_string()));
+        let svc = NotesService::new(
+            backend.clone(),
+            backend.clone(),
+            app_data.clone(),
+            "dev-1".to_string(),
+            clock,
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs {
+                title: "Src".into(),
+            })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id.clone(),
+                title: "S".into(),
+            })
+            .unwrap();
+        let page = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "P".into(),
+            })
+            .unwrap();
+        let att = svc
+            .ingest_managed_attachment(
+                &page.id,
+                "image/png",
+                b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+            )
+            .unwrap();
+        let src_zip_uri = "file:///D:/exports/src.ovnote";
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![CanvasBlockDto {
+                id: "b-img".into(),
+                page_id: page.id.clone(),
+                block_type: "image".into(),
+                x: 0.0,
+                y: 0.0,
+                w: 80.0,
+                h: 80.0,
+                z_index: 1,
+                payload_json: serde_json::json!({ "attachmentId": att.attachment.id }).to_string(),
+                attachment_ids: vec![att.attachment.id.clone()],
+                file_id: None,
+                canonical_key: None,
+                source_uri: None,
+                anchor_json: None,
+                source_missing: false,
+                fallback_text: None,
+                schema_version: 1,
+                updated_at: 1,
+            }],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            expected_deletes: None,
+            source_view_id: None,
+        })
+        .unwrap();
+        svc.export_ovnote(NotesExportOvnoteArgs {
+            scope: omniview_core::NotesExportScope::Notebook,
+            target_id: nb.id.clone(),
+            output_uri: src_zip_uri.into(),
+        })
+        .unwrap();
+        let base_bytes = backend
+            .read_full(&ResourceUri::parse(src_zip_uri).unwrap(), 1024 * 1024)
+            .unwrap();
+
+        let rebuild = |mutate: &dyn Fn(&str, Vec<u8>) -> Vec<u8>, add_dirs: bool| {
+            let mut zin = zip::ZipArchive::new(Cursor::new(base_bytes.clone())).unwrap();
+            let mut out = Cursor::new(Vec::new());
+            {
+                let mut zout = zip::ZipWriter::new(&mut out);
+                let opts = zip::write::SimpleFileOptions::default();
+                if add_dirs {
+                    zout.add_directory("pages/", opts).unwrap();
+                    zout.add_directory("assets/", opts).unwrap();
+                }
+                for idx in 0..zin.len() {
+                    let mut entry = zin.by_index(idx).unwrap();
+                    let name = entry.name().to_string();
+                    let mut data = Vec::new();
+                    entry.read_to_end(&mut data).unwrap();
+                    let data = mutate(&name, data);
+                    zout.start_file(name, opts).unwrap();
+                    zout.write_all(&data).unwrap();
+                }
+                zout.finish().unwrap();
+            }
+            out.into_inner()
+        };
+
+        // 1. Standard ZIP with directory entries succeeds.
+        let dir_zip_uri = "file:///D:/exports/with_dirs.ovnote";
+        backend
+            .write_atomic(
+                &ResourceUri::parse(dir_zip_uri).unwrap(),
+                &rebuild(&|_, d| d, true),
+            )
+            .unwrap();
+        let ok = svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: dir_zip_uri.into(),
+            })
+            .unwrap();
+        assert_eq!(ok.pages_imported, 1);
+        assert_eq!(ok.managed_assets_imported, 1);
+
+        // 2. Unreferenced manifest attachment is skipped cleanly.
+        let unref_zip_uri = "file:///D:/exports/unref_att.ovnote";
+        let unref_bytes = rebuild(
+            &|name, data| {
+                if name.starts_with("pages/") {
+                    let mut val: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    val["blocks"] = serde_json::json!([]);
+                    serde_json::to_vec(&val).unwrap()
+                } else {
+                    data
+                }
+            },
+            false,
+        );
+        backend
+            .write_atomic(&ResourceUri::parse(unref_zip_uri).unwrap(), &unref_bytes)
+            .unwrap();
+        let unref = svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: unref_zip_uri.into(),
+            })
+            .unwrap();
+        assert_eq!(unref.managed_assets_imported, 0);
+
+        // 3. Invalid title (ERASED_TITLE "\u{1}") and zero-width geometry are rejected.
+        let bad_title_uri = "file:///D:/exports/bad_title.ovnote";
+        let bad_title = rebuild(
+            &|name, data| {
+                if name == "manifest.json" {
+                    let mut val: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    val["tree"]["notebooks"][0]["title"] = serde_json::json!("\u{1}");
+                    serde_json::to_vec(&val).unwrap()
+                } else {
+                    data
+                }
+            },
+            false,
+        );
+        backend
+            .write_atomic(&ResourceUri::parse(bad_title_uri).unwrap(), &bad_title)
+            .unwrap();
+        assert!(svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: bad_title_uri.into(),
+            })
+            .is_err());
+
+        let bad_geom_uri = "file:///D:/exports/bad_geom.ovnote";
+        let bad_geom = rebuild(
+            &|name, data| {
+                if name.starts_with("pages/") {
+                    let mut val: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    val["blocks"][0]["w"] = serde_json::json!(0.0);
+                    serde_json::to_vec(&val).unwrap()
+                } else {
+                    data
+                }
+            },
+            false,
+        );
+        backend
+            .write_atomic(&ResourceUri::parse(bad_geom_uri).unwrap(), &bad_geom)
+            .unwrap();
+        assert!(svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: bad_geom_uri.into(),
+            })
+            .is_err());
+
+        let bad_vp_uri = "file:///D:/exports/bad_vp.ovnote";
+        let bad_vp = rebuild(
+            &|name, data| {
+                if name.starts_with("pages/") {
+                    let mut val: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    val["viewport"]["zoom"] = serde_json::json!(99.0);
+                    serde_json::to_vec(&val).unwrap()
+                } else {
+                    data
+                }
+            },
+            false,
+        );
+        backend
+            .write_atomic(&ResourceUri::parse(bad_vp_uri).unwrap(), &bad_vp)
+            .unwrap();
+        assert!(svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: bad_vp_uri.into(),
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn lazy_session_gc_runs_once_on_list_tree_and_protects_live_trashed_and_origin_atts() {
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let clock = Arc::new(HlcClock::new("dev-1".to_string()));
+        let svc = NotesService::new(
+            backend.clone(),
+            backend.clone(),
+            app_data.clone(),
+            "dev-1".to_string(),
+            clock,
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs { title: "GC".into() })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id.clone(),
+                title: "S".into(),
+            })
+            .unwrap();
+        let live_page = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "Live".into(),
+            })
+            .unwrap();
+        let trashed_page = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "Trash".into(),
+            })
+            .unwrap();
+
+        let live_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRlive";
+        let trash_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRtrash";
+        let orphan_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRorphan";
+        let inflight_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRinflight";
+
+        let live_att = svc
+            .ingest_managed_attachment(&live_page.id, "image/png", live_bytes)
+            .unwrap();
+        let trash_att = svc
+            .ingest_managed_attachment(&trashed_page.id, "image/png", trash_bytes)
+            .unwrap();
+        let orphan_att = svc
+            .ingest_managed_attachment(&live_page.id, "image/png", orphan_bytes)
+            .unwrap();
+        let inflight_att = svc
+            .ingest_managed_attachment(&live_page.id, "image/png", inflight_bytes)
+            .unwrap();
+
+        // Persist live & trashed attachments on blocks; trash `trashed_page`.
+        let img_block = |id: &str, page_id: &str, att_id: &str| CanvasBlockDto {
+            id: id.into(),
+            page_id: page_id.into(),
+            block_type: "image".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+            z_index: 1,
+            payload_json: serde_json::json!({ "attachmentId": att_id }).to_string(),
+            attachment_ids: vec![att_id.into()],
+            file_id: None,
+            canonical_key: None,
+            source_uri: None,
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: 1,
+        };
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: live_page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![img_block("b-live", &live_page.id, &live_att.attachment.id)],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            expected_deletes: None,
+            source_view_id: None,
+        })
+        .unwrap();
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: trashed_page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![img_block(
+                "b-trash",
+                &trashed_page.id,
+                &trash_att.attachment.id,
+            )],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            expected_deletes: None,
+            source_view_id: None,
+        })
+        .unwrap();
+        svc.delete_page(NotesDeletePageArgs {
+            page_id: trashed_page.id.clone(),
+        })
+        .unwrap();
+
+        // Mark `orphan_att` as a prior-session orphan (ref_count = 0, not in origin registry),
+        // and simulate `inflight_att` having ref_count = 0 while still tracked in `origin_pages_by_att`.
+        {
+            let mut st = backend.0.lock().unwrap();
+            st.attachments
+                .get_mut(&orphan_att.attachment.id)
+                .unwrap()
+                .ref_count = 0;
+            st.attachments
+                .get_mut(&inflight_att.attachment.id)
+                .unwrap()
+                .ref_count = 0;
+        }
+        svc.clear_origin_for_page_atts(
+            &live_page.id,
+            &BTreeSet::from([orphan_att.attachment.id.clone()]),
+        );
+
+        let uri_for = |hash: &str| {
+            cas::cas_object_uri(&app_data, hash, "image/png")
+                .unwrap()
+                .as_str()
+                .to_string()
+        };
+        let live_uri = uri_for(&live_att.attachment.blake3_hash);
+        let trash_uri = uri_for(&trash_att.attachment.blake3_hash);
+        let orphan_uri = uri_for(&orphan_att.attachment.blake3_hash);
+        let inflight_uri = uri_for(&inflight_att.attachment.blake3_hash);
+
+        // First `list_tree()` triggers lazy session GC once.
+        let _ = svc.list_tree().unwrap();
+        {
+            let files = &backend.0.lock().unwrap().cas_files;
+            assert!(files.contains_key(&live_uri));
+            assert!(files.contains_key(&trash_uri));
+            assert!(files.contains_key(&inflight_uri));
+            assert!(!files.contains_key(&orphan_uri));
+        }
+
+        // Re-creating the orphan blob and calling `list_tree()` again must NOT run session GC a second time.
+        backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .insert(orphan_uri.clone(), orphan_bytes.to_vec());
+        let _ = svc.list_tree().unwrap();
+        assert!(backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .contains_key(&orphan_uri));
     }
 }

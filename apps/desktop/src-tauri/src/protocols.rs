@@ -67,6 +67,7 @@ fn asset_cache_control(path: &str, query: Option<&str>) -> &'static str {
         || trimmed.contains("/md-source/")
         || trimmed.contains("/csv-window/")
         || trimmed.contains("/diff-window/")
+        || trimmed.starts_with("/notes/")
         || !has_session_nonce(query)
     {
         "no-store"
@@ -207,21 +208,20 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
                 return;
             }
         }
-        // Unranged GET on a large Linked asset (>64 MiB): stream a bounded initial 206 slice
-        // instead of failing or loading the entire file into memory.
+        // Unranged GET on a large Linked asset (>64 MiB): refuse with 413 instead of returning
+        // an unsolicited 206 Partial Content (RFC 9110 §15.3.7). Ranged requests stream via 206 above.
         if let Some(Ok(head)) = engine.stat_asset_uri(&path, query.as_deref()) {
             if head.total_bytes > MAX_CANVAS_MANAGED_ATTACHMENT_BYTES as u64 {
-                if let Some(res) = engine.read_asset_uri_range(
-                    &path,
-                    query.as_deref(),
-                    ByteRangeSpec::From {
-                        start: 0,
-                        end: None,
-                    },
-                ) {
-                    responder.respond(build_asset_range_response(res, cache_control));
-                    return;
-                }
+                let resp = Response::builder()
+                    .status(413)
+                    .header("Accept-Ranges", "bytes")
+                    .header("Content-Length", "0")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .header("Cache-Control", "no-store")
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| Response::new(Vec::new()));
+                responder.respond(resp);
+                return;
             }
         }
         let resp = match engine.read_asset_uri(&path, query.as_deref()) {
@@ -686,6 +686,10 @@ mod tests {
                 "/pdf/1/page/0",
                 Some("scale=4.17&purpose=region-copy&s=nonce1")
             ),
+            "no-store"
+        );
+        assert_eq!(
+            asset_cache_control("/notes/p1/att/a1", Some("s=nonce1")),
             "no-store"
         );
     }

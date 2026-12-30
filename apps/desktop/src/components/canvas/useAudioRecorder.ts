@@ -15,6 +15,9 @@ export interface UseAudioRecorderResult {
   discard: () => void;
 }
 
+const MAX_RECORDING_BYTES = 60 * 1024 * 1024;
+const STOP_FALLBACK_MS = 3000;
+
 /**
  * Zero-dependency browser-native `MediaRecorder` hook (ADR-025).
  * Microphone access is requested ONLY on explicit user click (`start()`).
@@ -31,13 +34,24 @@ export function useAudioRecorder(
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<number | null>(null);
+  const stopFallbackTimerRef = useRef<number | null>(null);
   const startingRef = useRef(false);
+  const startTokenRef = useRef(0);
   const discardedRef = useRef(false);
   const deliveredRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  const settleActiveRef = useRef<(safe: boolean) => void>(() => {});
   const onRecordedRef = useRef(onRecorded);
   onRecordedRef.current = onRecorded;
 
+  const clearStopFallback = useCallback(() => {
+    if (stopFallbackTimerRef.current !== null) {
+      window.clearTimeout(stopFallbackTimerRef.current);
+      stopFallbackTimerRef.current = null;
+    }
+  }, []);
+
   const releaseTracks = useCallback(() => {
+    clearStopFallback();
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
@@ -50,7 +64,7 @@ export function useAudioRecorder(
       }
     }
     recorderRef.current = null;
-  }, []);
+  }, [clearStopFallback]);
 
   const unmountedRef = useRef(false);
 
@@ -58,16 +72,30 @@ export function useAudioRecorder(
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      startTokenRef.current += 1;
+      startingRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      const rec = recorderRef.current;
+      if (rec && rec.state !== 'inactive') {
         try {
-          recorderRef.current.stop();
+          rec.stop();
+          // Let `onstop`/`onerror` release tracks after final chunks flush; fall back if silent.
+          clearStopFallback();
+          stopFallbackTimerRef.current = window.setTimeout(() => {
+            releaseTracks();
+            settleActiveRef.current(false);
+          }, STOP_FALLBACK_MS);
+          return;
         } catch {
-          // ignore unmount race
+          // fall through to immediate cleanup
         }
       }
       releaseTracks();
     };
-  }, [releaseTracks]);
+  }, [clearStopFallback, releaseTracks]);
 
   const start = useCallback(async () => {
     if (startingRef.current || recorderRef.current) return;
@@ -81,16 +109,18 @@ export function useAudioRecorder(
       setError('unsupported');
       return;
     }
+    const token = ++startTokenRef.current;
     startingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (unmountedRef.current) {
-        // The page was left while the permission prompt was open: do not keep listening.
+      if (unmountedRef.current || token !== startTokenRef.current) {
+        // The page was left or recording was cancelled while permission was pending.
         for (const track of stream.getTracks()) track.stop();
         return;
       }
       streamRef.current = stream;
       const chunks: Blob[] = [];
+      let totalBytes = 0;
       const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
       const mimeType =
         typeof MediaRecorder.isTypeSupported === 'function'
@@ -101,11 +131,29 @@ export function useAudioRecorder(
         : new MediaRecorder(stream);
       recorderRef.current = recorder;
       discardedRef.current = false;
+      let settled = false;
       let settle: (safe: boolean) => void = () => {};
+      const settleOnce = (safe: boolean) => {
+        if (!settled) {
+          settled = true;
+          settle(safe);
+        }
+      };
+      settleActiveRef.current = settleOnce;
       deliveredRef.current = new Promise((resolve) => { settle = resolve; });
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        if (ev.data && ev.data.size > 0) {
+          chunks.push(ev.data);
+          totalBytes += ev.data.size;
+          if (totalBytes >= MAX_RECORDING_BYTES && recorder.state !== 'inactive') {
+            try {
+              recorder.stop();
+            } catch {
+              // ignore concurrent stop
+            }
+          }
+        }
       };
       recorder.onstop = () => {
         releaseTracks();
@@ -116,25 +164,29 @@ export function useAudioRecorder(
         const finalMime = recorder.mimeType || mimeType || 'audio/webm';
         const blob = new Blob(chunks, { type: finalMime });
         if (discardedRef.current || blob.size === 0) {
-          settle(true);
+          settleOnce(true);
           return;
         }
         blob
           .arrayBuffer()
           .then((buf) => onRecordedRef.current(new Uint8Array(buf), finalMime))
-          .then(settle)
+          .then(settleOnce)
           .catch(() => {
             if (!unmountedRef.current) setError('failed');
-            settle(false);
+            settleOnce(false);
           });
       };
       recorder.onerror = () => {
         releaseTracks();
-        setRecording(false);
-        setError('failed');
+        if (!unmountedRef.current) {
+          setRecording(false);
+          setElapsedSec(0);
+          setError('failed');
+        }
+        settleOnce(false);
       };
 
-      recorder.start();
+      recorder.start(1000);
       setRecording(true);
       setElapsedSec(0);
       timerRef.current = window.setInterval(() => {
@@ -142,19 +194,27 @@ export function useAudioRecorder(
       }, 1000);
     } catch (err) {
       releaseTracks();
-      setRecording(false);
-      const name = err instanceof Error ? err.name : '';
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        setError('permission_denied');
-      } else {
-        setError('failed');
+      if (!unmountedRef.current) {
+        setRecording(false);
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setError('permission_denied');
+        } else {
+          setError('failed');
+        }
       }
     } finally {
-      startingRef.current = false;
+      if (token === startTokenRef.current) {
+        startingRef.current = false;
+      }
     }
   }, [releaseTracks]);
 
   const stop = useCallback(() => {
+    if (startingRef.current && !recorderRef.current) {
+      startTokenRef.current += 1;
+      startingRef.current = false;
+    }
     const rec = recorderRef.current;
     if (rec && rec.state !== 'inactive') {
       rec.stop();
@@ -171,6 +231,10 @@ export function useAudioRecorder(
 
   const discard = useCallback(() => {
     discardedRef.current = true;
+    if (startingRef.current && !recorderRef.current) {
+      startTokenRef.current += 1;
+      startingRef.current = false;
+    }
     stop();
   }, [stop]);
 

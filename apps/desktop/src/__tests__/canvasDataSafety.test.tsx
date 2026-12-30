@@ -9,6 +9,8 @@ import { mergeConflict } from '../components/canvas/canvasConflict';
 import { blockContentEqual } from '../components/canvas/canvasGeometry';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { notesClient } from '../services/notesClient';
+import { systemClient } from '../services/systemClient';
+import { deliverRecording } from '../components/canvas/recordingDelivery';
 import { publishNotesPageChanged } from '../services/notesBridge';
 import { publishResourceMutated } from '../services/resourceMutationBus';
 import { confirmCloseViews, hasDirtyViews, setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
@@ -19,8 +21,19 @@ vi.mock('../services/notesClient', () => ({
     loadPage: vi.fn(),
     savePagePatch: vi.fn(),
     ingestAttachment: vi.fn(),
+    probeFileUri: vi.fn(),
   },
 }));
+vi.mock('../services/systemClient', async () => {
+  const actual = await vi.importActual<typeof import('../services/systemClient')>('../services/systemClient');
+  return {
+    ...actual,
+    systemClient: {
+      ...actual.systemClient,
+      pickFileUri: vi.fn(),
+    },
+  };
+});
 
 const page = (id: string): NotePageSummary => ({ id, section_id: 's', title: id, sort_order: 0, updated_at: 1 });
 
@@ -463,5 +476,148 @@ describe('recordings', () => {
     await act(async () => allow());
     expect(stopTrack).toHaveBeenCalledOnce();
     expect(notesClient.ingestAttachment).not.toHaveBeenCalled();
+  });
+
+  it('settles finish() on MediaRecorder.onerror without hanging close confirmation', async () => {
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported() { return true; }
+      state = 'inactive';
+      mimeType = 'audio/webm';
+      ondataavailable?: (e: { data: Blob }) => void;
+      onstop?: () => void;
+      onerror?: () => void;
+      start() { this.state = 'recording'; }
+      stop() {
+        this.state = 'inactive';
+        queueMicrotask(() => {
+          this.onerror?.();
+        });
+      }
+    });
+    await startRecording('rec-err');
+    setDirtyPromptResolver(async () => 'save');
+    await act(async () => {
+      expect(await confirmCloseViews(['rec-err'], 'tab')).toBe(false);
+    });
+    expect(stopTrack).toHaveBeenCalled();
+  });
+
+  it('does not trap dirty guard forever when recording exceeds 64 MiB limit', async () => {
+    const oversized = new Uint8Array(64 * 1024 * 1024 + 1);
+    const ok = await deliverRecording({
+      pageId: 'pg-1',
+      pageTitle: 'pg-1',
+      title: 'huge.webm',
+      bytes: oversized,
+      mime: 'audio/webm',
+      x: 0,
+      y: 0,
+      zIndex: 1,
+      insert: () => false,
+    });
+    expect(ok).toBe(false);
+    expect(hasDirtyViews('all')).toBe(false);
+  });
+});
+
+describe('package A save, merge, history, and relink safety', () => {
+  it('drains concurrent edit made during an in-flight save so page switch succeeds', async () => {
+    let releaseFirst!: () => void;
+    let calls = 0;
+    vi.mocked(notesClient.savePagePatch).mockImplementation(async (patch) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      for (const b of patch.upsertBlocks) {
+        stored.set(b.id, { ...b });
+      }
+      for (const id of patch.deleteBlockIds) stored.delete(id);
+    });
+
+    await openCanvas('concurrent-save');
+    fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    editor.textContent = 'first';
+    fireEvent.input(editor);
+    save();
+    await waitFor(() => expect(calls).toBe(1));
+
+    // Edit #2 arrives while save #1 is still in flight, then user immediately switches page.
+    editor.textContent = 'second';
+    fireEvent.input(editor);
+    fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+    await act(async () => { releaseFirst(); });
+
+    await waitFor(() => expect(notesClient.loadPage).toHaveBeenCalledWith('pg-2'));
+    const saved = [...stored.values()][0]!;
+    expect((JSON.parse(saved.payload_json) as { text: string }).text).toBe('second');
+  });
+
+  it('merges newly arriving external excerpt while local edits are dirty without losing either', async () => {
+    await openCanvas('dirty-external-merge');
+    fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    editor.textContent = 'local draft';
+    fireEvent.input(editor);
+
+    stored.set('excerpt-new', block('excerpt-new', { x: 420 }));
+    act(() => publishNotesPageChanged('pg-1', 'other-view'));
+
+    await waitFor(() => expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(2));
+    expect(screen.getByTestId('notes-canvas-stage')).toHaveTextContent('local draft');
+    expect(screen.getByTestId('notes-canvas-stage')).toHaveTextContent('excerpt-new');
+  });
+
+  it('discards no-op undo entries without polluting redo stack', () => {
+    const history = new CanvasHistoryStack();
+    const s0 = { blocks: [block('a', { x: 0 })], edges: [] as CanvasEdgeDto[] };
+    const s1 = { blocks: [block('a', { x: 40 })], edges: [] as CanvasEdgeDto[] };
+    const eq = (a: typeof s0, b: typeof s0) =>
+      a.blocks.length === b.blocks.length &&
+      a.blocks.every((blk, i) => blockContentEqual(blk, b.blocks[i]!)) &&
+      a.edges.length === b.edges.length;
+    history.push(s0);
+    history.push(s1);
+    const undone = history.undoDifferent(s1, eq)!;
+    expect(undone.blocks[0]!.x).toBe(0);
+    const redone = history.redoDifferent(undone, eq)!;
+    expect(redone.blocks[0]!.x).toBe(40);
+    expect(history.redoDifferent(redone, eq)).toBeNull();
+  });
+
+  it('persists rapid Delete + Ctrl+S immediately before React commit', async () => {
+    stored.set('a', block('a'));
+    await openCanvas('rapid-delete-save');
+    const target = await screen.findByTestId('canvas-block-text');
+    fireEvent.mouseDown(target, { button: 0, clientX: 20, clientY: 20 });
+    fireEvent.mouseUp(window, { clientX: 20, clientY: 20 });
+    // Exit edit mode so Delete targets the selected block.
+    fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'Escape' });
+    fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'Delete' });
+    save();
+    await waitFor(() => expect(stored.size).toBe(0));
+  });
+
+  it('updates file card sizeBytes when linking an imported card without source_uri', async () => {
+    stored.set('f1', block('f1', {
+      block_type: 'file',
+      source_uri: null,
+      source_missing: true,
+      payload_json: JSON.stringify({ title: 'report.pdf', sizeBytes: 12 }),
+    }));
+    vi.mocked(systemClient.pickFileUri).mockResolvedValueOnce('file:///D:/docs/report.pdf');
+    vi.mocked(notesClient.probeFileUri).mockResolvedValueOnce({
+      uri: 'file:///D:/docs/report.pdf',
+      title: 'report.pdf',
+      mime: 'application/pdf',
+      size_bytes: 2048,
+    });
+    await openCanvas('link-card-size');
+    fireEvent.click(await screen.findByTestId('canvas-relink-btn'));
+    await waitFor(() => {
+      const payload = JSON.parse(stored.get('f1')?.payload_json ?? '{}') as { sizeBytes?: number };
+      expect(payload.sizeBytes).toBe(2048);
+    });
   });
 });

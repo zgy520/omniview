@@ -118,11 +118,41 @@ export class CanvasHistoryStack {
     return cloneScene(prev);
   }
 
+  /** Pops past snapshots until one differs from `current`, discarding no-op entries without polluting `future`. */
+  undoDifferent(
+    current: CanvasSceneState,
+    equal: (a: CanvasSceneState, b: CanvasSceneState) => boolean,
+  ): CanvasSceneState | null {
+    while (this.past.length > 0) {
+      const candidate = this.past.pop()!;
+      if (!equal(candidate, current)) {
+        this.future.push(cloneScene(current, this.future.at(-1) ?? candidate));
+        return cloneScene(candidate);
+      }
+    }
+    return null;
+  }
+
   redo(current: CanvasSceneState): CanvasSceneState | null {
     const next = this.future.pop();
     if (!next) return null;
     this.past.push(cloneScene(current, this.past.at(-1) ?? next));
     return cloneScene(next);
+  }
+
+  /** Pops future snapshots until one differs from `current`, discarding no-op entries without polluting `past`. */
+  redoDifferent(
+    current: CanvasSceneState,
+    equal: (a: CanvasSceneState, b: CanvasSceneState) => boolean,
+  ): CanvasSceneState | null {
+    while (this.future.length > 0) {
+      const candidate = this.future.pop()!;
+      if (!equal(candidate, current)) {
+        this.past.push(cloneScene(current, this.past.at(-1) ?? candidate));
+        return cloneScene(candidate);
+      }
+    }
+    return null;
   }
 
   get canUndo(): boolean {

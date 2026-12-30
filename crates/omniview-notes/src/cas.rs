@@ -454,11 +454,14 @@ pub fn stat_asset_with_origin(
 /// under a MIME alias that maps to the same file extension, e.g. `audio/webm` vs `video/webm`).
 /// `only` limits the sweep: a block just deleted from an open page can still be undone, so
 /// emptying the trash must not touch its attachment.
+/// `protected_ids` protects newly ingested pre-save attachments whose originating pages have
+/// not committed their block references yet.
 pub fn gc_unreferenced_managed(
     storage: &dyn NotesStoragePort,
     cas: &dyn NotesCasPort,
     app_data_uri: &ResourceUri,
     only: Option<&BTreeSet<String>>,
+    protected_ids: Option<&BTreeSet<String>>,
 ) -> Result<u64, AppError> {
     let mut protected_uris = BTreeSet::new();
     for live in storage.list_live_managed_attachments()? {
@@ -472,20 +475,28 @@ pub fn gc_unreferenced_managed(
     let orphans = storage.list_orphan_managed_attachments()?;
     let mut candidate_uris = BTreeSet::new();
     for att in orphans {
-        if att.storage_mode != NotesAttachmentMode::Managed
-            || only.is_some_and(|ids| !ids.contains(&att.id))
-        {
+        if att.storage_mode != NotesAttachmentMode::Managed {
+            continue;
+        }
+        if protected_ids.is_some_and(|ids| ids.contains(&att.id)) {
+            if let Ok(uri) = cas_object_uri(app_data_uri, &att.blake3_hash, &att.mime) {
+                protected_uris.insert(uri.as_str().to_string());
+            }
+            continue;
+        }
+        if only.is_some_and(|ids| !ids.contains(&att.id)) {
             continue;
         }
         if let Ok(uri) = cas_object_uri(app_data_uri, &att.blake3_hash, &att.mime) {
             let key = uri.as_str().to_string();
-            if !protected_uris.contains(&key) {
-                candidate_uris.insert(key);
-            }
+            candidate_uris.insert(key);
         }
     }
     let mut removed = 0u64;
     for raw in candidate_uris {
+        if protected_uris.contains(&raw) {
+            continue;
+        }
         let Ok(uri) = ResourceUri::parse(&raw) else {
             continue;
         };

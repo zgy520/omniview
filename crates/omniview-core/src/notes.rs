@@ -825,13 +825,16 @@ pub trait NotesStoragePort: Send + Sync {
         Ok(Vec::new())
     }
     /// Points the cards at `old_uri`, or only the given one, to `new_uri`. Quotes, positions
-    /// and the content key of what was quoted stay as they are.
+    /// and the content key of what was quoted stay as they are. When `linked_meta` is given
+    /// (`(mime, size_bytes, blake3_hash)`), relinked `linked` attachments refresh their metadata.
+    #[allow(clippy::too_many_arguments)]
     fn relink_source(
         &self,
         _device_id: &str,
         _old_uri: &str,
         _new_uri: &str,
         _block_id: Option<&str>,
+        _linked_meta: Option<(&str, i64, &str)>,
         _hlc_ts: &str,
         _now_ms: i64,
     ) -> Result<RelinkedSource, AppError> {
@@ -868,6 +871,16 @@ pub trait NotesStoragePort: Send + Sync {
     }
     /// Managed attachments nothing uses any more. Never contains one a trashed page still needs.
     fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError>;
+    /// Marks managed attachments created before `created_before_ms` that were never linked to
+    /// any block (e.g., abandoned pre-save drafts from a prior session) as soft-deleted so GC
+    /// can reclaim their CAS files.
+    fn reap_abandoned_managed_attachments(
+        &self,
+        _created_before_ms: i64,
+        _hlc_ts: &str,
+    ) -> Result<usize, AppError> {
+        Ok(0)
+    }
     fn relocate_uris(
         &self,
         device_id: &str,

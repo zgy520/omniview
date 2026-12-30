@@ -19,6 +19,15 @@ export interface FinishedRecording {
 }
 
 const undelivered = new Map<string, Set<() => Promise<boolean>>>();
+const MAX_MANAGED_BYTES = 64 * 1024 * 1024;
+
+function isPermanentRecordingError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    msg.includes('attachment_exceeds_managed_limit') ||
+    msg.includes('empty_attachment_payload')
+  );
+}
 
 /**
  * Stores a finished recording on the page it was made on, even if the user has moved on.
@@ -26,6 +35,10 @@ const undelivered = new Map<string, Set<() => Promise<boolean>>>();
  * it, and opening the page again retries.
  */
 export async function deliverRecording(rec: FinishedRecording): Promise<boolean> {
+  if (rec.bytes.byteLength === 0 || rec.bytes.byteLength > MAX_MANAGED_BYTES) {
+    emitNotesToast({ kind: 'error', messageKey: 'notes.record_failed' });
+    return false;
+  }
   const id = makeId('blk');
   let stored: NotesIngestAttachmentResult | null = null;
   let running: Promise<boolean> | null = null;
@@ -75,8 +88,11 @@ export async function deliverRecording(rec: FinishedRecording): Promise<boolean>
       }
       release();
       return true;
-    } catch {
+    } catch (err) {
       emitNotesToast({ kind: 'error', messageKey: 'notes.record_failed' });
+      if (isPermanentRecordingError(err)) {
+        release();
+      }
       return false;
     }
   };

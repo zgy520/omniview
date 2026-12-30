@@ -156,7 +156,10 @@ pub fn sanitize_export_name(raw: &str) -> String {
     }
     let prefix = final_stem.split('.').next().unwrap_or(final_stem);
     if is_windows_reserved_stem(prefix) {
-        return format!("{final_stem}_");
+        return match final_stem.find('.') {
+            Some(dot) => format!("{}_{}", &final_stem[..dot], &final_stem[dot..]),
+            None => format!("{final_stem}_"),
+        };
     }
     final_stem.to_string()
 }
@@ -1133,7 +1136,13 @@ pub fn import_ovnote(
         let entry = archive
             .by_index(idx)
             .map_err(|e| AppError::internal(format!("ovnote index {idx}: {e}")))?;
-        if !is_safe_archive_path(entry.name()) {
+        let name = entry.name();
+        let check_path = if entry.is_dir() {
+            name.trim_end_matches('/')
+        } else {
+            name
+        };
+        if !is_safe_archive_path(check_path) {
             return Err(AppError::internal("ovnote_unsafe_archive_path"));
         }
     }
@@ -1154,11 +1163,20 @@ pub fn import_ovnote(
         return Err(AppError::internal("ovnote_unsupported_version"));
     }
 
-    // Phase 1 (Pre-flight validation): decode & verify every page snapshot and
-    // every managed attachment's BLAKE3 hash + MIME magic BEFORE writing any rows
-    // to SQLite, so corrupt or tampered `.ovnote` archives leave zero partial data.
+    // Phase 1 (Pre-flight validation): decode & verify every title, page snapshot, geometry,
+    // and managed attachment's BLAKE3 hash + MIME magic BEFORE writing any rows to SQLite,
+    // so corrupt or tampered `.ovnote` archives leave zero partial data.
+    let nb_title = match manifest.tree.notebooks.first() {
+        Some(n) if !n.title.trim().is_empty() => crate::validate_title(&n.title)?,
+        _ => "Imported".to_string(),
+    };
+    for sec in &manifest.tree.sections {
+        crate::validate_title(&sec.title)?;
+    }
+
     let mut validated_pages: Vec<(String, NotePageSnapshot)> =
         Vec::with_capacity(manifest.pages.len());
+    let mut referenced_att_ids: BTreeSet<String> = BTreeSet::new();
     for page_entry in &manifest.pages {
         let page_bytes = read_zip_entry_bounded(
             &mut archive,
@@ -1169,18 +1187,44 @@ pub fn import_ovnote(
         let mut snap: NotePageSnapshot = serde_json::from_slice(&page_bytes)
             .map(upgraded)
             .map_err(|e| AppError::internal(format!("ovnote parse page: {e}")))?;
+        if snap.page.id != page_entry.id {
+            return Err(AppError::internal("ovnote_page_id_mismatch"));
+        }
+        snap.page.title = crate::validate_title(&snap.page.title)?;
+        crate::validate_viewport(&snap.viewport)?;
         // Opening a page looks its sources up, and an archive must not choose what is visited.
         // Ours name no addresses since ADR-026; older or hand-made ones may.
         snap.blocks
             .iter_mut()
             .for_each(doc_ref::strip_local_addresses);
-        for block in snap.blocks.iter().filter(|b| b.block_type == "doc_ref") {
-            if let Some(ref anchor) = block.anchor_json {
-                doc_ref::validate_anchor_json(anchor)?;
+        for block in &snap.blocks {
+            crate::validate_block(block, &snap.page.id)?;
+            for id in &block.attachment_ids {
+                if !id.is_empty() {
+                    referenced_att_ids.insert(id.clone());
+                }
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(&block.payload_json) {
+                if let Some(id) = val.get("attachmentId").and_then(Value::as_str) {
+                    if !id.is_empty() {
+                        referenced_att_ids.insert(id.to_string());
+                    }
+                }
+                if block.block_type == "text" {
+                    if let Some(txt) = val.get("text").and_then(Value::as_str) {
+                        for rest in txt.split("](ov-att://").skip(1) {
+                            if let Some((id, _)) = rest.split_once(')') {
+                                if !id.is_empty() {
+                                    referenced_att_ids.insert(id.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        if snap.page.id != page_entry.id {
-            return Err(AppError::internal("ovnote_page_id_mismatch"));
+        for edge in &snap.edges {
+            crate::validate_edge(edge, &snap.page.id)?;
         }
         validated_pages.push((page_entry.section_id.clone(), snap));
     }
@@ -1194,6 +1238,9 @@ pub fn import_ovnote(
     for att in &manifest.attachments {
         match att.storage_mode {
             NotesAttachmentMode::Managed => {
+                if !referenced_att_ids.contains(&att.id) {
+                    continue;
+                }
                 let archive_path = att
                     .archive_path
                     .as_deref()
@@ -1226,13 +1273,6 @@ pub fn import_ovnote(
 
     // Phase 2 (Commit): all entries are verified valid — materialize notebook, sections, pages & CAS.
     let now = now_unix_ms();
-    let nb_title = manifest
-        .tree
-        .notebooks
-        .first()
-        .map(|n| n.title.clone())
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| "Imported".to_string());
     let new_nb_id = Uuid::now_v7().to_string();
     ctx.storage
         .create_notebook(&new_nb_id, &nb_title, ctx.device_id, &hlc_fn(), now)?;
@@ -1643,5 +1683,12 @@ mod tests {
             ),
             "a [x] big shot.png b cap c ![n](assets/near.png) d"
         );
+    }
+
+    #[test]
+    fn sanitize_export_name_handles_reserved_stems_with_dots() {
+        assert_eq!(sanitize_export_name("CON"), "CON_");
+        assert_eq!(sanitize_export_name("CON.txt"), "CON_.txt");
+        assert_eq!(sanitize_export_name("NUL.md"), "NUL_.md");
     }
 }

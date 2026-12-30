@@ -215,9 +215,14 @@ export function buildExplorerThumbUrl(snapshotId: number, itemIndex: number): st
  * P2-07 notes media/image asset route supporting HTTP 206 Byte-Range streaming
  * for managed BLAKE3 CAS objects and linked local audio/video files.
  */
-export function buildNotesAssetUrl(pageId: string, attId: string): string {
+export function buildNotesAssetUrl(
+  pageId: string,
+  attId: string,
+  bust?: string | number,
+): string {
   const origin = isWindowsWebViewOrigin()
     ? 'http://omniview-asset.localhost'
     : 'omniview-asset://localhost';
-  return `${origin}/notes/${encodeURIComponent(pageId)}/att/${encodeURIComponent(attId)}?s=${ASSET_SESSION_NONCE}`;
+  const suffix = bust !== undefined ? `&v=${encodeURIComponent(String(bust))}` : '';
+  return `${origin}/notes/${encodeURIComponent(pageId)}/att/${encodeURIComponent(attId)}?s=${ASSET_SESSION_NONCE}${suffix}`;
 }

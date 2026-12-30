@@ -8,6 +8,34 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
+- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)已完成实施与自动化自测，待 Windows 人工 QA（未提交/未发布）。
+
+<a id="phase2-notes-package-a"></a>
+### P2-53 · 记事本数据安全与稳定性修复 · 包 A（2026-12-30，自测通过，待 Windows 人工 QA）
+
+用户批准实施包 A（A1–A7），未改依赖、迁移、IPC 契约或纯查看路径。[人工复验](manual-qa.md#phase2-notes-package-a)。
+
+| 子项 | 修复内容 | 涉及层 |
+| --- | --- | --- |
+| A1 · 并发保存与卸载定时 | `saveSnapshot` 写入成功即返回 `true`（即使在途期间 `revision` 递增），`flushSave(drainAll)` 自动续传新版本且卸载不再留定时器；`resolveConflict` 等待陈旧在途保存结束再写入 | `CanvasViewportStage.tsx` |
+| A2 · 外部合并丢块竞态 | `externalMergeRef` 同步更新 `blocksRef`/`edgesRef` 与 `lastSavedRef`；本地有未保存编辑时仍合并新抵达的外部摘录/截图，不覆盖本地草稿 | `CanvasViewportStage.tsx` |
+| A3 · Ref 同步与撤销栈 | 全量迁移 `setBlocks`/`setEdges` 至同步写 ref 的 `commitBlocks`/`commitEdges`（含页重置同步 `viewportRef`）；新增 `undoDifferent`/`redoDifferent` 丢弃空操作快照且不污染反向栈 | `CanvasViewportStage.tsx`、`canvasHistory.ts` |
+| A4 · 录音挂死与切页丢音 | `useAudioRecorder` 增加 `startTokenRef` 取消竞态、`1s` `timeslice`、`60 MiB` 自动收尾、卸载延迟释放音轨（`3s` 兜底）及 `onerror` 时 `settleOnce(false)`；`deliverRecording` 超过 `64 MiB` 或永久错误立即释放脏守卫 | `useAudioRecorder.ts`、`recordingDelivery.ts` |
+| A5 · CAS 去重竞态与惰性 GC | `origin_pages_by_att` 改 FIFO 有界登记（上限 2048）；`save_page_patch` 在 `cas_gc_lock` 内保护未保存跨页去重附件并传入 `gc_unreferenced_managed`；`ingest_file_uri` 移出慢读持锁；首次 `list_tree` 惰性执行一次会话级 GC 回收上一会话遗弃的未绑定受管附件 | `omniview-core`、`omniview-storage`、`omniview-notes` |
+| A6 · 外链媒体协议与重关联 | `/notes/*` 统一 `Cache-Control: no-store`；无 `Range` 请求 `>64 MiB` 资产改返 `413`（避免非请求 `206`）；`ByteRangeSpec::Suffix` 超 8 MiB 改从末尾截窗；`relink_source` 刷新外链媒体 `mime`/`size_bytes`/`blake3_hash` 且保留 `doc_ref` `canonical_key`；前端 `buildNotesAssetUrl` 支持 `bust`，`linkCardToFile` 更新文件卡片 `sizeBytes` 并刷新媒体版本 | `protocols.rs`、`omniview-engine`、`omniview-core`、`omniview-storage`、`omniview-notes`、`assets.ts`、`CanvasViewportStage.tsx` |
+| A7 · `.ovnote` 校验与命名 | `export_ovnote` 持 `cas_gc_lock`；`import_ovnote` 放行标准 ZIP 目录项、预检所有标题/视口/块/边（拒绝 `"\u{1}"` 与非法几何）并跳过未引用附件；`sanitize_export_name` 与 `sanitize_ovnote_filename` 修复带扩展名 Windows 保留名（如 `CON.txt` → `CON_.txt`） | `omniview-notes`、`commands/notes.rs` |
+
+- **自决细节**：录音软上限取 `60 MiB`（为后端 `64 MiB` 受管限制留容器封装余量）；卸载时未收到 `onstop` 的兜底释放超时取 `3s`；`flushSave(drainAll)` 最多连续排空 16 轮以防异常重入死循环；会话级 GC 仅在首次 `list_tree` 且 `created_at < session_started_at_ms` 时触发，确保不误删当前会话未保存草稿及可撤销删块。
+- **契约与依赖**：无新增 Rust/npm 依赖、无数据库迁移、无 IPC 命令/DTO 签名变更。
+- **ADR-010** 01/04/05/10/11/14/16/17：保存/合并/撤销归画布视图，附件生命周期/导入校验归笔记领域，流式响应语义归桌面协议层；不增加冷启动与纯只读查看路径开销。
+- **实测结果**：
+  - `cargo fmt --check` 通过。
+  - `cargo clippy --offline --locked -p omniview-core -p omniview-storage -p omniview-notes -p omniview-engine -p omniview-desktop --all-targets -- -D warnings` 通过。
+  - `cargo test --offline --locked -p omniview-storage -p omniview-notes -p omniview-engine -j 2`：`omniview-engine` **97 通过 / 0 失败**、`omniview-notes` **31 通过 / 0 失败**、`omniview-storage` **49 通过 / 0 失败**（0 忽略）。
+  - `cargo test --offline --locked -p omniview-desktop --lib protocols`：**11 通过 / 0 失败**；`--lib notes`：**2 通过 / 0 失败**。
+  - `pnpm.cmd --dir apps/desktop typecheck` 通过；`python tests/scripts/check_architecture.py` 通过（0 违规）。
+  - 前端 Vitest（5 文件）：**63/63 通过**（修正 `canvasDataSafety.test.tsx` 新测试类型标注后单跑 **28/28 通过**）。
+- **未运行项与剩余风险**：未运行全仓 Rust/浏览器 E2E、Release 安装包体积测量、真实麦克风录制与 Windows 原生 WebView2 复验；`master` 工作区保留未提交改动，待用户决定提交及安排包 B/C。
 
 <a id="phase2-stability-1"></a>
 ### P2-52 · 架构复审后的稳定性修复 · 第 1 包（2026-12-30，自测与 AI 实机复验通过，待用户签收）
