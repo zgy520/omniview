@@ -37,6 +37,7 @@ import { defaultWindowHandoffGuard } from '../utils/windowHandoff';
 import { resolveViewCapabilities } from '../viewers/viewRegistry';
 
 export interface UseTabCloseAndWindowLifecycleOptions {
+  sessionDraftIds: () => ReadonlySet<string>;
   windowId: string;
   isSecondaryWindow: boolean;
   sessionHydratedRef: MutableRefObject<boolean>;
@@ -80,6 +81,7 @@ export interface UseTabCloseAndWindowLifecycleOptions {
 }
 
 export function useTabCloseAndWindowLifecycle({
+  sessionDraftIds,
   windowId,
   isSecondaryWindow,
   sessionHydratedRef,
@@ -119,13 +121,14 @@ export function useTabCloseAndWindowLifecycle({
     (viewId: string) => {
       const tab = useAppStore.getState().directoryTabs.find((d) => d.viewId === viewId);
       if (!tab || tab.pinned) return;
+      if (!sessionHydratedRef.current) closedBeforeHydrationUrisRef.current.add(tab.uri);
       closeDirectoryTab(viewId);
       clearExplorerSessions(viewId, ({ snapshotId }) => {
         void explorerClient.snapshotClose(snapshotId).catch(() => {});
       });
       clearLoadedFiles(viewId);
     },
-    [closeDirectoryTab],
+    [closeDirectoryTab, closedBeforeHydrationUrisRef, sessionHydratedRef],
   );
 
   /**
@@ -150,7 +153,7 @@ export function useTabCloseAndWindowLifecycle({
           return false;
         }
       }
-      if (!sessionHydratedRef.current && !isPreviewTab(target) && docId > 0) {
+      if (!sessionHydratedRef.current && !isPreviewTab(target)) {
         closedBeforeHydrationUrisRef.current.add(target.uri);
       }
       if (docId > 0) {
@@ -301,6 +304,9 @@ export function useTabCloseAndWindowLifecycle({
         if (fromNativeEvent) await engineClient.trayDeferQuit().catch(() => {});
         if (getEditorPrefs().preserveDraftsOnExit) {
           recoveredViews = await flushAllDirtyEditorRecoveries();
+        } else {
+          const drafts = sessionDraftIds();
+          if (drafts.size) recoveredViews = await flushAllDirtyEditorRecoveries(drafts);
         }
         const decision = await confirmCloseViewsDetailed('all', 'quit', recoveredViews?.());
         if (!decision.proceed) return cancelQuit();
@@ -329,7 +335,7 @@ export function useTabCloseAndWindowLifecycle({
         restoreDiscarded();
       });
     },
-    [closingWindowRef, saveStateBeforeLeaving],
+    [sessionDraftIds, closingWindowRef, saveStateBeforeLeaving],
   );
   handleAppQuitRef.current = handleAppQuit;
 

@@ -46,6 +46,8 @@ function mapTextEncodingToEditor(enc?: string): EditorEncoding | null {
 }
 
 export interface UseEditorDraftLifecycleOptions {
+  isSecondaryWindow: boolean;
+  sessionHydratedRef: MutableRefObject<boolean>;
   openTab: (
     doc: DocOpenResponse,
     options?: { activate?: boolean; allowDuplicate?: boolean; viewId?: string },
@@ -71,6 +73,8 @@ function sameNormalizedDocUri(a: string, b: string): boolean {
 }
 
 export function useEditorDraftLifecycle({
+  isSecondaryWindow,
+  sessionHydratedRef,
   openTab,
   replaceTab,
   setLastError,
@@ -125,8 +129,14 @@ export function useEditorDraftLifecycle({
 
   useEffect(() => {
     const prefsReady = hydratePhase2Prefs();
+    if (isSecondaryWindow) return;
     let cancelled = false;
-    const timer = window.setTimeout(() => {
+    const listRemaining = () => {
+      // Session recovery claims its drafts first. The engine excludes live IDs.
+      if (!sessionHydratedRef.current) {
+        timer = window.setTimeout(listRemaining, 150);
+        return;
+      }
       void prefsReady
         .then(() => editorClient.listRecoveries())
         .then(async (items) => {
@@ -140,12 +150,13 @@ export function useEditorDraftLifecycle({
           }
         })
         .catch(() => {});
-    }, 1500);
+    };
+    let timer = window.setTimeout(listRemaining, 1500);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, []);
+  }, [isSecondaryWindow, sessionHydratedRef]);
 
   const dismissRecovery = useCallback(async (draftId: string) => {
     if (recoveryPending.current) return;
@@ -287,7 +298,7 @@ export function useEditorDraftLifecycle({
   );
 
   const handleNewDraft = useCallback(
-    async (recovery?: EditorRecoveryItem) => {
+    async (recovery?: EditorRecoveryItem, sessionExpired?: () => boolean) => {
       if (recovery) {
         if (recoveryPending.current) return;
         recoveryPending.current = true;
@@ -297,6 +308,10 @@ export function useEditorDraftLifecycle({
         const snap = await editorClient.createDraft(recovery
           ? { recoveryDraftId: recovery.draft_id }
           : { title: t('editor.untitled'), initialText: '', encoding: 'utf8', lineEnding: 'lf' });
+        if (sessionExpired && (sessionExpired() || snap.uri || !snap.content.length)) {
+          await editorClient.closeDraft(snap.draft_id).catch(() => {});
+          return;
+        }
         if (recovery) {
           // Keep the on-disk .wal until the user saves or explicitly discards it.
           setRecoveries((prev) => prev.filter((item) => item.draft_id !== recovery.draft_id));
@@ -359,7 +374,7 @@ export function useEditorDraftLifecycle({
             initialDirty: Boolean(recovery),
           },
         }));
-        openTab(draftTab, { activate: true, allowDuplicate: true });
+        openTab(draftTab, { activate: !sessionExpired, allowDuplicate: true });
         const draftViewId =
           useAppStore.getState().viewBindings[draftDocId]?.viewId ?? `doc-${draftDocId}`;
         initEditorSessionCache({
@@ -398,6 +413,16 @@ export function useEditorDraftLifecycle({
     [openTab, replaceTab, setLastError, t],
   );
   handleNewDraftRef.current = handleNewDraft;
+
+  const restoreSessionDrafts = useCallback(async (uris: string[], expired: () => boolean) => {
+    const items = await editorClient.listRecoveries().catch(() => []);
+    const byUri = new Map(items.map(item => [`draft://${item.draft_id}`, item]));
+    for (const uri of new Set(uris)) {
+      if (expired()) return;
+      const item = byUri.get(uri);
+      if (item) await handleNewDraft(item, expired);
+    }
+  }, [handleNewDraft]);
 
   const handleOpenUriForEdit = useCallback(
     async (uri: string, line?: number, opts?: { forceReload?: boolean }) => {
@@ -568,6 +593,7 @@ export function useEditorDraftLifecycle({
     editorJumpRequests,
     recoveries,
     recoveryBusy,
+    restoreSessionDrafts,
     dismissRecovery,
     handleRequestEdit,
     handleExitEditMode,

@@ -161,7 +161,7 @@
 | 平台适配 | 将常用位置、可用卷、原生选目录、地址补全与「复制系统路径到剪贴板」规划为 `PlatformHost`（或子 trait）的可选能力抽象，不把 Windows 盘符假设硬编码进核心或前端路径栏。复用已有对话框能力，系统路径与超长路径（> 260 字符）兼容处理均只在原生适配边界完成，通过本地 VFS 转规范 URI；地址补全与复制路径均不得将裸路径放入 React 状态、IPC、SQLite 或日志。 |
 | 无头核心 | [VFS 契约](../crates/omniview-core/src/document.rs) 负责枚举和身份，[本地适配器](../crates/omniview-vfs/src/local_fs.rs) 负责实际读取。引擎协调请求、排序、取消和预算。网格缩略图（EXP-13）须经受当前目录快照约束的不透明零拷贝资产路由返回（不依赖 `doc_id`，禁止在协议 URL 中放任意 `file://` 路径）；图片优先 EXIF 嵌图，PDF 仅低 DPI 首页低优先级解码。 |
 
-**EXP-02 快照语义**。在 [App.tsx](../apps/desktop/src/App.tsx) 过滤目录与内部预览，由 [WindowRegistry](../apps/desktop/src-tauri/src/window_registry.rs) 按窗口合并。区分「本窗没有文档贡献」与「本窗主动清空文档」，不能按剩余标签类型推断意图。
+**P2-66 更新**。上表与下表的 EXP-02 规则为首版记录。现行[会话快照](architecture.md#history-contract)单独保存目录地址、顺序和固定状态，纯目录窗口也可恢复，内部预览仍排除。仅恢复前台目录时加载列表，其他目录切入时再加载。首次空窗不提交，主动关闭最后一个可恢复页签才提交空集合。
 
 | 事件 | 保存规则 |
 | --- | --- |

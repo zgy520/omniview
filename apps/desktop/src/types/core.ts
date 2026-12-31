@@ -18,11 +18,12 @@ export type DocOpenResponse = Omit<DocOpenWireResponse, 'view_state'> & {
   preview?: boolean;
 };
 
-export interface WorkspaceSessionState {
+export type WorkspaceSessionState = {
   open_uris: string[];
   active_uri: string | null;
   pinned_uris?: string[];
-}
+  directory_tabs?: { uri: string; index: number; pinned: boolean }[];
+};
 
 export type {
   AdSlotConfig,

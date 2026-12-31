@@ -42,6 +42,15 @@ describe('document commands through the real client, engine and SQLite', () => {
       .rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
     await expect(docClient.workspaceSave({ restoreEpoch: 1, seq: 2, snapshot: { open_uris: ['D:/private.txt'] } }))
       .rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    const invalidFolders: Record<string, string>[] = [
+      { uri: 'https://example.org/' }, { uri: 'file:///D:/missing-slash' },
+      { uri: 'file:///D:/', authorization: 'private' },
+    ];
+    for (const folder of invalidFolders) {
+      await expect(docClient.workspaceSave({ restoreEpoch: 1, seq: 2, snapshot: {
+        ...snapshot, directory_tabs: [{ index: 0, pinned: false, ...folder }],
+      } })).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+    }
     expect(await docClient.workspaceSave({ restoreEpoch: 1, seq: 2, snapshot })).toBe(true);
     expect(await docClient.workspaceSave({ restoreEpoch: 1, seq: 1, snapshot: { open_uris: [], active_uri: null } })).toBe(false);
     expect(await read()).toEqual(snapshot);

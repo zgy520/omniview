@@ -1575,7 +1575,7 @@
     "title": "Einstellungen",
     "history_privacy_title": "Verlauf & Datenschutz",
     "record_recent_toggle": "Zuletzt geöffnete Dateien aufzeichnen",
-    "restore_session_toggle": "Offene Tabs der letzten Sitzung wiederherstellen",
+    "restore_session_toggle": "Beim Start offene Tabs einschließlich Ordnern, Zeichenflächen und unbenannten Entwürfen wiederherstellen",
     "appearance_title": "Darstellung & Sprache",
     "explorer_preview_title": "Explorer-Leertasten-Schnellvorschau (opt-in)",
     "explorer_preview_desc": "Standardmäßig deaktiviert. Öffnet bei aktiviertem Zustand mit der Leertaste im Windows-Explorer eine schreibgeschützte Vorschau, ohne Umbenennen oder Texteingabe zu stören.",
@@ -1591,7 +1591,7 @@
     "editor_trim_ws_on_save": "Nachgestellte Leerzeichen beim Speichern entfernen",
     "editor_ensure_final_newline": "Abschließenden Zeilenumbruch beim Speichern sicherstellen",
     "editor_default_open_edit": "Bearbeitbare Textdateien direkt im Bearbeitungsmodus öffnen (≤ 2 MB, ohne Protokolle)",
-    "editor_preserve_drafts_on_exit": "Ungespeicherte Entwürfe beim Beenden behalten und beim nächsten Start wiederherstellen",
+    "editor_preserve_drafts_on_exit": "Alle ungespeicherten Textänderungen beim Beenden behalten und beim Start wiederherstellen, auch ohne Tab-Wiederherstellung",
     "editor_live_format_default": "Formatierte Live-Ansicht für Text und Markdown standardmäßig aktivieren"
   },
   "about": {

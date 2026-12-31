@@ -302,7 +302,7 @@ export type ViewRef =
   | { kind: 'document'; docId: number }
   | { kind: 'directory'; viewId: string };
 
-/** The last formal document is retained for workspace saves, not for dispatch. */
+/** Route commands and save focus using the foreground pane. */
 export function focusedView(state: Pick<AppState,
   'focusedPane' | 'activeDocId' | 'activeDirectoryViewId' | 'secondaryDocId' | 'secondaryDirectoryViewId'
 >): ViewRef | null {
@@ -316,10 +316,9 @@ export function focusedView(state: Pick<AppState,
 
 export interface AppState {
   tabs: DocOpenResponse[];
-  /** Session-only directory views never enter the persisted document snapshot. */
+  /** Directory tabs have their own snapshot entries, without document IDs. */
   directoryTabs: DirectoryTab[];
-  /** Active directory view; while set, `activeDocId` keeps the last formal
-   *  document focus for snapshot semantics. */
+  /** While a directory is active, activeDocId keeps the previous document. */
   activeDirectoryViewId: string | null;
   /** Open order across documents and directories. */
   viewOrder: ViewRef[];

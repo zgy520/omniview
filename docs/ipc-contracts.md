@@ -48,7 +48,7 @@
 | `doc_open` | `uri` 与 `history: {recentEpoch, restoreEpoch?}` 必传，恢复请求携带恢复代次；响应 `identity_verified` 表示本次打开已确认身份，不能从历史哈希推断；客户端显式归一化对象阅读状态 |
 | `doc_get_identity` | `{docId}` → `{doc_id, file_id, canonical_key}` 或未确认时的 `null`。仅查活会话；绑定后补取与 `hash_computed` 按[同一规则](architecture.md#identity-contract)提交。 |
 | `history_get` / `history_apply` | 无参读取 / 按两个期望代次提交清空或单项开关操作，返回 `HistoryState`，详见[历史命令](architecture.md#history-contract) |
-| `workspace_save` | `restoreEpoch`、`seq`、`snapshot` 必传；返回是否提交。三个历史键禁止经 `prefs_set` 写入。 |
+| `workspace_save` | `restoreEpoch`、`seq`、`snapshot` 必传，返回是否提交。[本机会话](architecture.md#history-contract)可带 `directory_tabs`，每项只含规范目录 `uri`、`index` 和 `pinned`。画布与草稿仅传 URI。三个历史键禁止经 `prefs_set` 写入。 |
 | `doc_close` | camelCase docId；wire 返回 null，客户端返回 void；重复关闭幂等 |
 | `doc_begin_reading_epoch` | 不带参数；每个工作区分配者首次保存时申请一次，返回持久递增的本设备写入代次 |
 | `doc_save_reading_state` | `order: { writeEpoch, actionSeq }`、`zoomScale` 必传；anchor/viewState 可省略或 null，整份替换；关闭后迟到保存须沿用原顺序 |

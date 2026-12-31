@@ -746,6 +746,79 @@ export const phase2 = [
     },
   },
   {
+    name: 'phase2-workspace-restart',
+    checks: ['P2-66:1'],
+    async run(ui, app) {
+      await mkdir(join(app.dir, 'scratch-folder'));
+      await writeFile(join(app.dir, 'scratch-folder', 'inside.txt'), 'inside');
+      await ui.hit('home-open-notes-btn');
+      await ui.wait("visible(id('notes-canvas-stage'))");
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("visible(id('canvas-block-textarea'))");
+      await ui.type('canvas marker');
+      await ui.key('Escape');
+      await ui.ctrl('s');
+      await ui.wait("text(id('canvas-save-status')).includes('Saved')");
+      await ui.open('unicode');
+      await ui.wait("visible(tab('unicode.txt'))");
+      app.pick('pick_directory_uri', app.fixture('scratch-folder/'));
+      await ui.click("q('[role=menubar] [role=menuitem]')");
+      await ui.button('Open Folder');
+      await ui.wait("!!row('inside.txt')");
+      await ui.right("tab('scratch-folder')");
+      await ui.hit('directory-tab-menu-pin');
+      await ui.ctrl('n');
+      await ui.click("q('.cm-line')");
+      await ui.type('draft 你好🙂');
+      await ui.wait("visible(id('titlebar-dirty-dot'))");
+      await ui.restart();
+      await ui.expect('active unsaved draft survives an immediate quit',
+        "q('.cm-content')?.textContent === 'draft 你好🙂' && visible(id('titlebar-dirty-dot'))");
+      await ui.expect('four tabs survive, folder stays pinned',
+        "all('[role=tab]').length === 4 && tab('scratch-folder')?.closest('[data-pinned]')?.dataset.pinned === 'true' && !!tab('unicode.txt')");
+      await ui.click("tab('scratch-folder')");
+      await ui.expect('the restored folder loads', "!!row('inside.txt')");
+      await ui.click("tab('Canvas')");
+      await ui.wait("text(id('notes-canvas-stage')).includes('canvas marker')");
+      await ui.restart();
+      await ui.expect('the selected canvas and the same page survive a second restart',
+        "text(id('notes-canvas-stage')).includes('canvas marker') && all('[role=tab]').length === 4");
+      await ui.click("tab('untitled.txt')");
+      await ui.expect('background draft still contains the text', "q('.cm-content')?.textContent === 'draft 你好🙂'");
+    },
+  },
+  {
+    name: 'phase2-workspace-privacy',
+    checks: ['P2-66:3'],
+    async run(ui, app) {
+      await mkdir(join(app.dir, 'privacy-folder'));
+      await ui.folder('privacy-folder/');
+      await ui.ctrl(',');
+      await ui.hit('settings-category-privacy');
+      await ui.hit('settings-clear-recent-btn');
+      await ui.key('Escape');
+      await ui.restart();
+      await ui.expect('quit does not republish a cleared folder', "!q('[role=tab]') && visible(id('home-open-notes-btn'))");
+      await ui.hit('home-open-notes-btn');
+      await ui.wait("visible(id('notes-canvas-stage'))");
+      await ui.ctrl(',');
+      await ui.hit('settings-category-privacy');
+      await ui.hit('restore-session-toggle');
+      await ui.wait("id('restore-session-toggle')?.checked === false");
+      await ui.key('Escape');
+      await ui.restart();
+      await ui.expect('disabled restore leaves canvas closed', "!q('[role=tab]') && visible(id('home-open-notes-btn'))");
+      await ui.ctrl('n');
+      await ui.click("q('.cm-line')");
+      await ui.type('keep me');
+      await ui.click("q('#root [role=menubar] [role=menuitem]')");
+      await ui.hit('file-menu-quit-btn');
+      await ui.expect('disabled restore keeps the quit guard', "visible(id('dirty-close-dialog'))");
+      await ui.hit('dirty-close-cancel');
+      await ui.expect('cancel keeps the draft editable', "q('.cm-content')?.textContent === 'keep me'");
+    },
+  },
+  {
     name: 'phase2-launch-over-canvas',
     checks: ['BOOT-02:6'],
     async run(ui, app) {

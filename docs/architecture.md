@@ -869,7 +869,13 @@ pub struct AppError {
 
 **现行契约**（`38674c5`）：桌面 `AppState` 持有共享引擎。一个主工作区通过 `activeDocId` 选择一个主要查看器；PDF、EPUB 的文档内对照由查看器自行管理。`doc_set_active` 只报告一个活动会话或空值。`doc_close` 按整个会话取消任务并清理会话资源，不能用它单独撤销一个视图的工作。请求编号与关闭语义见 [§3.1](#engine-dispatch)，主窗口退出及托盘见 §3.2。
 
-现行 `workspace_session` 偏好保存 `open_uris`（有序 `ResourceUri` 列表）、`active_uri`（可空）及可选 `pinned_uris`。启动优先打开显式传入的文件；恢复时最多取 24 个不同 URI，其余未立即打开的有效候选按需唤醒。`restore_session` 和 `record_recent_files` 分别控制启动恢复与最近记录。清空最近记录与已保存会话不关闭现有标签。文件默认进度来自 §4.2 的 `reading_states`，主键为 `(file_id, device_id)`。普通重开优先本设备，其他设备只在本机无记录时作回退；设备间不比较动作序号。工作区内的各自现场不随文件身份归并。
+本机 `workspace_session` 保存 `open_uris`（有序 `ResourceUri` 列表）、`active_uri`（当前栏的 URI，可空）、可选 `pinned_uris` 和可选 `directory_tabs`。启动优先打开显式传入的目标。仅前台文件需要立即打开，其余文件按需唤醒。
+
+- P2-66 的 `directory_tabs` 每项只含 `uri`（规范目录地址）、`index`（混合页签中的零基位置）和 `pinned`（布尔值）。旧记录缺省为空。目录不占文档 ID，不保存目录内容、授权、筛选或锁根状态。
+- `open_uris` 中的 `note://` 由画布重建，`draft://` 仅引用未另存的编辑器恢复日志。退出时只对成功写入且版本仍匹配的草稿免除确认。重启时由编辑器校验日志，有内容才打开，仍标为未保存。缺失或损坏不创建空稿。工作区不接收正文。
+- `restore_session` 和 `record_recent_files` 分别控制启动恢复与最近记录。清历史不会关闭现有标签或删除草稿日志。编辑器独立开启 `preserveDraftsOnExit` 时，还会保留和恢复其他未保存编辑，不受页签恢复开关限制。
+
+文件默认进度来自 §4.2 的 `reading_states`，主键为 `(file_id, device_id)`。普通重开优先本设备，其他设备只在本机无记录时作回退；设备间不比较动作序号。工作区内的各自现场不随文件身份归并。
 
 **目标约束（Accepted）**：见 [ADR-008 工作区与文档会话](adr/008-workspace-and-document-session-model.md)。下列约束用于评审后续变更，尚未替换上述运行时契约。
 

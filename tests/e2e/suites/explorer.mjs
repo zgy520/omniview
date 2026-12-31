@@ -353,7 +353,7 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-tabs', checks: ['EXP-02:2','EXP-05:2','EXP-04:2'],
+    name: 'directory-tabs', checks: ['EXP-02:2','EXP-05:2','EXP-04:2','P2-66:2'],
     async run(ui, app) {
       const { right, click, expect, ctrl, key, type, double, restart } = ui;
       await library(ui,app);
@@ -367,7 +367,17 @@ export const explorer = [
       await expect('opened from pinned directory', `text(id('log-line-1')).includes('Blue cedar')`);
       await ctrl('w'); await expect('last document closes leaving just a folder', `visible(tab('library')) && !tab('chapter2.txt')`);
       await restart();
-      await expect('closed last document does not return', `visible(q('main h1')) && !q('[role=tab]')`);
+      await expect('only the pinned folder returns, not the closed document',
+        `all('[role=tab]').length===1 && tab('library')?.parentElement.dataset.pinned==='true' && visible(row('Shelf')) && !tab('chapter2.txt')`);
+      await right(`tab('library')`); await ui.button('Unpin folder tab');
+      await double(`row('Shelf')`); await ui.wait(`!!row('buried-note.txt')`);
+      await ctrl('n'); await ui.wait("visible(id('lightweight-text-editor'))");
+      await restart();
+      await expect('current subfolder returns without the empty draft',
+        `all('[role=tab]').length===1 && visible(tab('Shelf')) && visible(row('buried-note.txt'))`);
+      await ui.button('Close folder tab');
+      await restart();
+      await expect('explicitly closing the last folder returns to Home', `visible(q('main h1')) && !q('[role=tab]')`);
     },
   },
   {

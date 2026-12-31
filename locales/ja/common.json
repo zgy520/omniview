@@ -1575,7 +1575,7 @@
     "title": "設定",
     "history_privacy_title": "履歴とプライバシー",
     "record_recent_toggle": "最近使ったファイルを記録する",
-    "restore_session_toggle": "起動時に前回のタブを復元する",
+    "restore_session_toggle": "起動時にフォルダー、キャンバス、無題の下書きを含む前回のタブを復元する",
     "appearance_title": "外観と言語",
     "explorer_preview_title": "エクスプローラーのスペースキー即時プレビュー（既定オフ）",
     "explorer_preview_desc": "既定ではオフです。有効時、エクスプローラーで対応ファイルを1件選択して Space キーを押すと読み取り専用プレビューを表示します。名前変更や入力には干渉しません。",
@@ -1591,7 +1591,7 @@
     "editor_trim_ws_on_save": "保存時に行末の空白を削除",
     "editor_ensure_final_newline": "保存時にファイル末尾へ改行を追加",
     "editor_default_open_edit": "テキストファイルを既定で編集モードで開く（2 MB 以下・ログ除く）",
-    "editor_preserve_drafts_on_exit": "終了時に未保存の下書きを保持し次回起動時に復元",
+    "editor_preserve_drafts_on_exit": "タブの復元がオフでも、未保存のテキスト編集をすべて終了時に保持し、次回起動時に復元する",
     "editor_live_format_default": "プレーンテキストと Markdown でライブ書式表示を既定にする"
   },
   "about": {

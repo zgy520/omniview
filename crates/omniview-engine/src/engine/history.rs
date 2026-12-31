@@ -13,6 +13,16 @@ struct WorkspaceSnapshot {
     active_uri: Option<ResourceUri>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pinned_uris: Option<Vec<ResourceUri>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    directory_tabs: Vec<DirectoryTab>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct DirectoryTab {
+    uri: ResourceUri,
+    index: u32,
+    pinned: bool,
 }
 
 // Single-engine commit fence. Acquire only around storage work, never while
@@ -152,6 +162,11 @@ impl OmniViewEngine {
         }
         let snapshot: WorkspaceSnapshot = serde_json::from_value(args.snapshot)
             .map_err(|_| AppError::internal("invalid_workspace_snapshot"))?;
+        for tab in &snapshot.directory_tabs {
+            if tab.uri.canonical_directory().as_ref().ok() != Some(&tab.uri) {
+                return Err(AppError::internal("invalid_workspace_snapshot"));
+            }
+        }
         let snapshot = serde_json::to_value(snapshot)
             .map_err(|_| AppError::internal("invalid_workspace_snapshot"))?;
         let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());

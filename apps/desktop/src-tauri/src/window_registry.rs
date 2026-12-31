@@ -30,6 +30,16 @@ struct Workspace {
     active_uri: Option<ResourceUri>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pinned_uris: Vec<ResourceUri>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    directory_tabs: Vec<DirectoryTab>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectoryTab {
+    uri: ResourceUri,
+    index: u32,
+    pinned: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -49,28 +59,21 @@ struct WindowEntry {
 }
 
 /// Merges per-window URI lists keeping, per URI, the maximum occurrence
-/// count from any single list. Copies are grouped at the URI's first
-/// appearance across the lists, so ordering is stable.
+/// count from any single list. Keep the main window's order, including
+/// non-adjacent copies, so directory slots still point between the same tabs.
 fn merge_max_counts<'a>(lists: impl Iterator<Item = &'a [ResourceUri]>) -> Vec<ResourceUri> {
-    let mut order: Vec<&ResourceUri> = Vec::new();
+    let mut merged = Vec::new();
     let mut max_counts: HashMap<&ResourceUri, usize> = HashMap::new();
     for list in lists {
         let mut counts: HashMap<&ResourceUri, usize> = HashMap::new();
         for uri in list {
-            if !max_counts.contains_key(uri) && !counts.contains_key(uri) {
-                order.push(uri);
+            let count = counts.entry(uri).or_default();
+            *count += 1;
+            let max = max_counts.entry(uri).or_default();
+            if *count > *max {
+                merged.push(uri.clone());
+                *max = *count;
             }
-            *counts.entry(uri).or_insert(0) += 1;
-        }
-        for (uri, count) in counts {
-            let max = max_counts.entry(uri).or_insert(0);
-            *max = (*max).max(count);
-        }
-    }
-    let mut merged = Vec::new();
-    for uri in order {
-        for _ in 0..max_counts[uri] {
-            merged.push(uri.clone());
         }
     }
     merged
@@ -204,8 +207,27 @@ impl WindowRegistry {
             }
         })
         .collect();
-        for (_, entry) in entries {
+        // Directory slots are local to each window. Preserve the main window's
+        // slots and append additional folders from detached windows.
+        let mut folder_slots = HashMap::<(&ResourceUri, usize), usize>::new();
+        for (window_index, (_, entry)) in entries.into_iter().enumerate() {
             let Some(w) = &entry.workspace else { continue };
+            let mut counts = HashMap::<&ResourceUri, usize>::new();
+            for tab in &w.directory_tabs {
+                let count = counts.entry(&tab.uri).or_default();
+                *count += 1;
+                let key = (&tab.uri, *count);
+                if let Some(&slot) = folder_slots.get(&key) {
+                    merged.directory_tabs[slot].pinned |= tab.pinned;
+                    continue;
+                }
+                folder_slots.insert(key, merged.directory_tabs.len());
+                let mut saved = tab.clone();
+                if window_index > 0 {
+                    saved.index = (merged.open_uris.len() + merged.directory_tabs.len()) as u32;
+                }
+                merged.directory_tabs.push(saved);
+            }
             if entry.last_active_seq > latest && w.active_uri.is_some() {
                 latest = entry.last_active_seq;
                 merged.active_uri.clone_from(&w.active_uri);
@@ -728,8 +750,7 @@ mod tests {
         assert_eq!(merged.snapshot["open_uris"], serde_json::json!([a]));
         assert_eq!(merged.snapshot["pinned_uris"], serde_json::json!([a]));
 
-        // Counts merge by maximum per URI (2+1 -> 2), pinned likewise, with
-        // copies grouped at each URI's first appearance.
+        // Counts merge by maximum per URI (2+1 -> 2), pinned likewise.
         let mut reg = WindowRegistry::new();
         reg.register_window("win-1");
         reg.save_window("win-1", save(&[a, b, b], &[b, b]))

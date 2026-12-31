@@ -1575,7 +1575,7 @@
     "title": "Settings",
     "history_privacy_title": "History & Privacy",
     "record_recent_toggle": "Record recently opened files",
-    "restore_session_toggle": "Restore open tabs from previous session",
+    "restore_session_toggle": "Restore open tabs at startup, including folders, canvases and untitled drafts",
     "appearance_title": "Appearance & Language",
     "explorer_preview_title": "Explorer spacebar quick preview (opt-in)",
     "explorer_preview_desc": "Off by default. When enabled, pressing Space on a single supported file in Windows Explorer opens a lightweight read-only preview without affecting renaming or text input.",
@@ -1591,7 +1591,7 @@
     "editor_trim_ws_on_save": "Trim trailing whitespace on save",
     "editor_ensure_final_newline": "Ensure final newline on save",
     "editor_default_open_edit": "Open editable text files directly in edit mode (≤ 2 MB, excluding logs)",
-    "editor_preserve_drafts_on_exit": "Keep unsaved drafts on exit and restore on next launch",
+    "editor_preserve_drafts_on_exit": "Keep all unsaved text edits on exit and restore them at startup, even with tab restore off",
     "editor_live_format_default": "Enable live formatted view for plain text & Markdown"
   },
   "about": {

@@ -22,7 +22,7 @@ import {
 } from '../components/explorer/directoryUri';
 import {
   shouldSubmitWorkspaceSnapshot,
-  workspaceSnapshotKey,
+  workspaceSnapshot,
 } from '../components/explorer/workspaceSnapshot';
 import { OpenTabsBar } from '../components/OpenTabsBar';
 import { initI18nWithManifest } from '../i18n';
@@ -95,18 +95,21 @@ describe('EXP-02 directory routing and URI helpers', () => {
 });
 
 describe('EXP-02 §4.1 snapshot semantics', () => {
-  it('directory-only window does not submit; closing last document does', () => {
-    expect(shouldSubmitWorkspaceSnapshot({ openUris: [], everHadDocument: false })).toBe(false);
-    expect(shouldSubmitWorkspaceSnapshot({ openUris: [], everHadDocument: true })).toBe(true);
-    expect(
-      shouldSubmitWorkspaceSnapshot({ openUris: ['file:///a.txt'], everHadDocument: false }),
-    ).toBe(true);
+  it('only submits an empty snapshot after holding a restorable tab', () => {
+    const empty = { open_uris: [], active_uri: null };
+    expect(shouldSubmitWorkspaceSnapshot(empty, false)).toBe(false);
+    expect(shouldSubmitWorkspaceSnapshot(empty, true)).toBe(true);
+    expect(shouldSubmitWorkspaceSnapshot({ ...empty, open_uris: ['file:///a.txt'] }, false)).toBe(true);
   });
 
-  it('snapshot key ignores directory state', () => {
-    const key = workspaceSnapshotKey(['file:///a.txt'], 'file:///a.txt', []);
-    expect(key).toBe(workspaceSnapshotKey(['file:///a.txt'], 'file:///a.txt', []));
-    expect(key).not.toContain('docs');
+  it('a folder-only window submits its location without an engine document or lock', () => {
+    const uri = 'file:///D:/docs/';
+    const snapshot = workspaceSnapshot({ ...useAppStore.getInitialState(),
+      directoryTabs: [{ viewId: 'd', uri, pinned: true, lockedRootUri: 'file:///D:/' }],
+      activeDirectoryViewId: 'd',
+    });
+    expect(snapshot).toEqual({ open_uris: [], active_uri: uri, directory_tabs: [{ uri, index: 0, pinned: true }] });
+    expect(shouldSubmitWorkspaceSnapshot(snapshot, false)).toBe(true);
   });
 });
 

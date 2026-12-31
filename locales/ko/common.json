@@ -1575,7 +1575,7 @@
     "title": "설정",
     "history_privacy_title": "기록 및 개인 정보",
     "record_recent_toggle": "최근 열어본 파일 기록",
-    "restore_session_toggle": "시작 시 이전 세션 탭 복원",
+    "restore_session_toggle": "시작 시 폴더, 캔버스, 제목 없는 초안을 포함한 이전 탭 복원",
     "appearance_title": "모양 및 언어",
     "explorer_preview_title": "탐색기 스페이스바 빠른 미리보기(기본 꺼짐)",
     "explorer_preview_desc": "기본적으로 꺼져 있습니다. 켜면 Windows 탐색기에서 지원되는 파일 1개를 선택하고 Space를 눌러 읽기 전용으로 미리 볼 수 있으며 이름 바꾸기나 입력을 방해하지 않습니다.",
@@ -1591,7 +1591,7 @@
     "editor_trim_ws_on_save": "저장 시 줄 끝 공백 자동 제거",
     "editor_ensure_final_newline": "저장 시 파일 끝 줄바꿈 자동 추가",
     "editor_default_open_edit": "텍스트 파일을 기본적으로 편집 모드로 열기(2 MB 이하, 로그 제외)",
-    "editor_preserve_drafts_on_exit": "종료 시 저장되지 않은 초안을 유지하고 다음 실행 시 복원",
+    "editor_preserve_drafts_on_exit": "탭 복원 설정과 관계없이 종료 시 저장하지 않은 모든 텍스트 변경 사항을 보관하고 다음 실행 시 복원",
     "editor_live_format_default": "일반 텍스트 및 Markdown에서 실시간 서식 보기를 기본으로 사용"
   },
   "about": {

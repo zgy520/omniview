@@ -4,7 +4,7 @@ import { applyLocaleToDocument, defaultManifest } from '../i18n';
 import { clearExplorerSessions } from '../components/explorer/sessionCache';
 import { clearLoadedFiles } from '../components/explorer/loadedFiles';
 import { pruneRecent, updateQuickAccess } from '../components/explorer/quickAccess';
-import { shouldSubmitWorkspaceSnapshot } from '../components/explorer/workspaceSnapshot';
+import { shouldSubmitWorkspaceSnapshot, workspaceSnapshot } from '../components/explorer/workspaceSnapshot';
 import { engineClient } from '../services/engineClient';
 import { explorerClient } from '../services/explorerClient';
 import { isTauriRuntime } from '../services/transport';
@@ -20,7 +20,6 @@ import { normalizeAppError } from '../utils/appError';
 import { isEphemeralUri } from '../utils/clipboardPreview';
 import { isPreviewTab } from '../utils/explorerPreview';
 import { syncHomeFavorites, type FavoriteChange, type HomeFavoriteEntry } from '../utils/favorites';
-import { resolveViewCapabilities } from '../viewers/viewRegistry';
 
 export interface UseShellHistoryAndPrefsOptions {
   favorites: HomeFavoriteEntry[];
@@ -96,17 +95,24 @@ export function useShellHistoryAndPrefs({
   /** Session key at the moment history was cleared; persisting that exact
    *  session again would resurrect what the user just cleared. */
   const clearedSessionKeyRef = useRef<string | null>(null);
-  /** §4.1: a directory-only window must not submit an empty document set. */
-  const everHadDocumentRef = useRef<boolean>(false);
+  const everHadTabsRef = useRef(false);
 
   const currentWorkspaceKey = useCallback(() => {
-    const { tabs, activeDocId, pinnedUris } = useAppStore.getState();
-    return JSON.stringify([
-      tabs.map((tab) => tab.uri),
-      tabs.find((tab) => tab.doc_id === activeDocId)?.uri ?? null,
-      pinnedUris,
-    ]);
+    return JSON.stringify(workspaceSnapshot(useAppStore.getState()));
   }, []);
+
+  // Only a draft actually included in the next session can skip the quit
+  // prompt after its current revision has been written to recovery storage.
+  const sessionDraftIds = useCallback(() => {
+    const ids = new Set<string>();
+    if (!restoreSessionRef.current || !sessionHydratedRef.current) return ids;
+    const snapshot = workspaceSnapshot(useAppStore.getState());
+    if (clearedSessionKeyRef.current === JSON.stringify(snapshot)) return ids;
+    for (const uri of snapshot.open_uris) {
+      if (uri.startsWith('draft://')) ids.add(uri.slice('draft://'.length));
+    }
+    return ids;
+  }, [sessionHydratedRef]);
 
   const suppressLateEdit = useCallback(
     (policy: Promise<HistoryState>) => {
@@ -133,29 +139,10 @@ export function useShellHistoryAndPrefs({
 
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
-    const state = useAppStore.getState();
-    const shouldPersistTab = (tb: (typeof state.tabs)[number]) =>
-      resolveViewCapabilities(tb).persistInSession;
-    const open_uris = state.tabs.filter(shouldPersistTab).map((tb) => tb.uri);
-    const activeTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
-    const active_uri = activeTab && shouldPersistTab(activeTab) ? activeTab.uri : null;
-    // One entry per pinned instance (WS-04); non-persistent views excluded.
-    const pinned_uris = state.tabs
-      .filter((tb) => state.pinnedDocIds.includes(tb.doc_id) && shouldPersistTab(tb))
-      .map((tb) => tb.uri);
-    if (open_uris.length > 0) everHadDocumentRef.current = true;
-    if (
-      !shouldSubmitWorkspaceSnapshot({
-        openUris: open_uris,
-        everHadDocument: everHadDocumentRef.current,
-      })
-    ) {
-      return;
-    }
-    const payload = { open_uris, active_uri, ...(pinned_uris.length > 0 ? { pinned_uris } : {}) };
-    if (clearedSessionKeyRef.current === JSON.stringify([open_uris, active_uri, pinned_uris])) {
-      return;
-    }
+    const payload = workspaceSnapshot(useAppStore.getState());
+    if (!shouldSubmitWorkspaceSnapshot(payload, everHadTabsRef.current)) return;
+    everHadTabsRef.current = true;
+    if (clearedSessionKeyRef.current === JSON.stringify(payload)) return;
     clearedSessionKeyRef.current = null;
     await history.save(payload);
   }, [history, sessionHydratedRef]);
@@ -248,7 +235,7 @@ export function useShellHistoryAndPrefs({
       }
       if (!result.committed) {
         if (change.kind === 'clear_all' && restoration === restoreGeneration.current) {
-          if (state.tabs.length || !sessionHydratedRef.current) clearedSessionKeyRef.current = previousKey;
+          if (state.tabs.length || state.directoryTabs.length || !sessionHydratedRef.current) clearedSessionKeyRef.current = previousKey;
         }
         if (
           generation === historyGeneration.current &&
@@ -463,6 +450,7 @@ export function useShellHistoryAndPrefs({
     restoreGeneration,
     clearedSessionKeyRef,
     currentWorkspaceKey,
+    sessionDraftIds,
     suppressLateEdit,
     publishHistory,
     persistWorkspaceSession,

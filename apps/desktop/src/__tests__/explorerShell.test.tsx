@@ -6,6 +6,8 @@ import { clearExplorerSessions } from '../components/explorer/sessionCache';
 import type { ExplorerItem } from '../generated/core';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient as client } from '../services/engineClient';
+import { editorClient } from '../services/editorClient';
+import { clearAllEditorSessionCaches, getEditorSessionCache } from '../services/editorSessionCache';
 import { explorerClient } from '../services/explorerClient';
 import { createDormantTabPlaceholder, normalizedViewOrder, useAppStore } from '../store/appStore';
 
@@ -83,6 +85,76 @@ async function compare(a: string, b: string) {
 
 const openUri = (docId: number | null) => state().tabs.find((tab) => tab.doc_id === docId)?.uri;
 const folderUri = (viewId: string | null) => state().directoryTabs.find((tab) => tab.viewId === viewId)?.uri;
+
+describe('P2-66 mixed workspace restart', () => {
+  const file = uriOf('notes.txt');
+  const note = 'note://019bab16-d9d6-7000-8000-000000000001';
+  const draft = 'draft://scratch';
+
+  function startup(snapshot: object) {
+    vi.mocked(client.prefsGet).mockImplementation(async key => key === 'workspace_session' ? snapshot as never : null);
+    return vi.spyOn(client, 'workspaceSave').mockResolvedValue(true);
+  }
+
+  it('restores two instances of a canvas alongside an active file and pinned folder', async () => {
+    const snapshot = { open_uris: [note, file, note], active_uri: file, pinned_uris: [note],
+      directory_tabs: [{ uri: ROOT, index: 1, pinned: true }] };
+    const save = startup(snapshot);
+    await mount();
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ snapshot })));
+    expect(openUri(state().activeDocId)).toBe(file);
+    expect(state().tabs.map(tab => tab.viewer_kind)).toEqual(['canvas_page', 'probe', 'canvas_page']);
+    expect(new Set(state().tabs.map(tab => tab.doc_id)).size).toBe(3);
+    expect(bar()[1]).toBe(state().directoryTabs[0].viewId);
+    expect(client.docOpen).toHaveBeenCalledTimes(1);
+    expect(explorerClient.snapshotOpen).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current folder in front and restores only referenced untitled drafts from WAL', async () => {
+    const snapshot = { open_uris: [file, draft, note], active_uri: ROOT,
+      directory_tabs: [{ uri: ROOT, index: 1, pinned: false }] };
+    const save = startup({ ...snapshot, open_uris: [...snapshot.open_uris, 'draft://missing'] });
+    vi.spyOn(editorClient, 'listRecoveries').mockResolvedValue(['unrelated', 'scratch'].map(draft_id =>
+      ({ draft_id, title: 'untitled', updated_at_ms: 1, preview: 'private' })));
+    vi.spyOn(editorClient, 'createDraft').mockResolvedValue({
+      draft_id: 'scratch', title: 'untitled', uri: null, content: 'private', encoding: 'utf8',
+      line_ending: 'lf', mixed_line_endings: false, size_bytes: 7, baseline: null, initial_line: null,
+    });
+    let quit!: () => void;
+    vi.spyOn(client, 'onQuitRequested').mockImplementation(async cb => { quit = cb; return () => {}; });
+    vi.spyOn(client, 'windowClose').mockResolvedValue();
+    vi.spyOn(editorClient, 'writeRecovery').mockResolvedValue();
+    try {
+      await mount();
+      await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ snapshot })));
+      expect(folderUri(state().activeDirectoryViewId)).toBe(ROOT);
+      expect(editorClient.createDraft).toHaveBeenCalledExactlyOnceWith({ recoveryDraftId: 'scratch' });
+      expect(getEditorSessionCache('scratch')).toMatchObject({ content: 'private', dirty: true });
+      expect(client.docOpen).not.toHaveBeenCalled();
+      act(quit);
+      await waitFor(() => expect(client.windowClose).toHaveBeenCalled());
+      expect(editorClient.writeRecovery).toHaveBeenCalledWith(expect.objectContaining({ draftId: 'scratch', content: 'private' }));
+      expect(JSON.stringify(save.mock.calls)).not.toContain('private');
+    } finally {
+      clearAllEditorSessionCaches();
+    }
+  });
+
+  it('saves folder navigation and an explicit last close, even without documents', async () => {
+    const save = startup({ open_uris: [], active_uri: ROOT, directory_tabs: [{ uri: ROOT, index: 0, pinned: false }] });
+    await mount();
+    await waitFor(() => expect(folderUri(state().activeDirectoryViewId)).toBe(ROOT));
+    const id = state().activeDirectoryViewId!;
+    act(() => state().navigateDirectoryTab(id, uriOf('alpha')));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ snapshot: {
+      open_uris: [], active_uri: uriOf('alpha'), directory_tabs: [{ uri: uriOf('alpha'), index: 0, pinned: false }],
+    } })));
+    act(() => state().closeDirectoryTab(id));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+      snapshot: { open_uris: [], active_uri: null },
+    })));
+  });
+});
 
 describe('EXP-59 comparing two selected items', () => {
   it('puts two images that were not open yet side by side, in the order they were picked', async () => {

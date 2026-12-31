@@ -1984,6 +1984,28 @@ mod tests {
             actual,
             json!({"open_uris":[a,b],"active_uri":b,"pinned_uris":[a,b]})
         );
+        let folder = "file:///D:/notes/";
+        let note = "note://019bab16-d9d6-7000-8000-000000000001";
+        let draft = "draft://019bab16-d9d6-7000-8000-000000000002";
+        let mixed = json!({
+            "open_uris":[note,a,draft,note], "active_uri":folder, "pinned_uris":[note],
+            "directory_tabs":[{"uri":folder,"index":1,"pinned":true}]
+        });
+        let mut registry = WindowRegistry::new();
+        let saved = registry
+            .save_window(
+                "main",
+                WorkspaceSaveArgs {
+                    restore_epoch: reopened.history_get().unwrap().restore_epoch,
+                    seq: 1,
+                    snapshot: mixed.clone(),
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(reopened.workspace_save(saved).unwrap());
+        drop(reopened);
+        assert_eq!(start().prefs_get("workspace_session").unwrap(), Some(mixed));
     }
 
     /// The collation of the operating system reaches the table sort through the host port.

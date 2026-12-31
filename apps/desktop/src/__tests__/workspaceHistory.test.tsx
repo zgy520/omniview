@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient as client } from '../services/engineClient';
+import { editorClient } from '../services/editorClient';
 import { setLocalWindowId } from '../utils/windowHandoff';
 import { createWorkspaceHistory } from '../services/workspaceHistory';
 import { createDormantTabPlaceholder, useAppStore } from '../store/appStore';
@@ -85,13 +86,34 @@ it('does not republish the cleared workspace on quit', async () => {
   vi.spyOn(client, 'onQuitRequested').mockImplementation(async callback => { quit = callback; return () => {}; });
   vi.spyOn(client, 'windowClose').mockResolvedValue();
   useAppStore.setState({ tabs: [doc], activeDocId: doc.doc_id });
+  state().openDirectoryTab('file:///samples/', { activate: false });
   await mount();
-  await waitFor(() => expect(client.workspaceSave).toHaveBeenCalled());
+  await waitFor(() => expect(client.workspaceSave).toHaveBeenCalledWith(expect.objectContaining({
+    snapshot: { ...existing, directory_tabs: [{ uri: 'file:///samples/', index: 1, pinned: false }] },
+  })));
   fireEvent.click(screen.getByTestId('settings-clear-recent-btn'));
   await waitFor(() => expect(client.historyApply).toHaveBeenCalled());
   vi.mocked(client.workspaceSave).mockClear();
   act(() => quit());
   await waitFor(() => expect(client.windowClose).toHaveBeenCalled());
+  expect(client.workspaceSave).not.toHaveBeenCalled();
+});
+
+it('does not claim a draft or reopen a folder or canvas with session restore disabled', async () => {
+  vi.mocked(client.historyGet).mockResolvedValue({ ...initial, restore_session: false });
+  vi.mocked(client.prefsGet).mockImplementation(async key => key === 'workspace_session' ? {
+    open_uris: ['draft://scratch', 'note://workspace'], active_uri: 'draft://scratch',
+    directory_tabs: [{ uri: 'file:///samples/', index: 1, pinned: true }],
+  } : null);
+  vi.spyOn(editorClient, 'listRecoveries').mockResolvedValue([
+    { draft_id: 'scratch', updated_at_ms: 1, title: 'untitled', preview: 'unsaved' },
+  ]);
+  const claim = vi.spyOn(editorClient, 'createDraft');
+  await mount();
+  await waitFor(() => expect(client.docListRecent).toHaveBeenCalled());
+  expect(state().tabs).toEqual([]);
+  expect(state().directoryTabs).toEqual([]);
+  expect(claim).not.toHaveBeenCalled();
   expect(client.workspaceSave).not.toHaveBeenCalled();
 });
 

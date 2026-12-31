@@ -12,6 +12,18 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）、[包 C 性能](#phase2-canvas-performance)（`4bc3cf59`）与[包 B 视口与操作手感](#phase2-canvas-handling)（`687980b3`）、[包 D 细节打磨](#phase2-canvas-details)（`10b91fd1`）均已实施并自测，待 Windows 人工 QA。触屏操作经用户确认暂不实施。
 - 笔记文字块：[结构化存储与编辑内核](#phase2-note-documents)已实施并自测，待 Windows 人工 QA。旧文字块按用户决定不转换。
 
+<a id="phase2-workspace-restart"></a>
+### P2-66 · 文件夹、未保存草稿与画布跨重启恢复（2026-12-31，自测通过，待 Windows 人工 QA）
+
+用户确认目录参与本机会话，有内容的 Ctrl+N 草稿自动恢复。[工作区契约](architecture.md#history-contract)与[人工复验](manual-qa.md#phase2-workspace-restart)已更新。
+
+- 目录原本仅在本次运行有效。现按混合页签位置保存目录 URI、固定状态，恢复当前栏，保留显式启动目标优先级。画布原先独立插入且按 URI 去重，现保留各实例和顺序。未单独复现旧版单画布必丢。
+- 开启页签恢复后，未另存草稿通过编辑器现有日志恢复。退出时按写入回执与版本核对，失败仍走确认。空白新稿和预览不恢复。已有磁盘文件的退出确认和独立保留选项不变。七语设置说明已同步。
+- ADR-010 01/04/07/08/10/15/17。工作区只管引用，目录按需读取，编辑器与画布各管正文。沿用本机历史开关和清除代次，无新增依赖、命令或 SQLite 迁移。未实测安装包、原生冷启动或空载 RSS。
+- `pnpm --dir apps/desktop test --silent --reporter=dot` 双端 IPC 检查通过，184 文件 1905/1905（含工作树同期画布测试）。`pnpm --dir apps/desktop typecheck`、`cargo fmt --all -- --check`、`cargo clippy -p omniview-desktop -p omniview-engine --all-targets --features ipc-contract -- -D warnings`、`python tests/scripts/check_architecture.py` 通过。
+- `cargo test -p omniview-desktop --features ipc-contract` 122 通过，7 项按原标注忽略（真实桌面、回收站、手动基准），含混合快照 SQLite 重启。 `cargo test -p omniview-engine -p omniview-editor-text` 122 通过。
+- `node tests/e2e/run.mjs phase2-workspace-restart phase2-launch-over-canvas phase2-editor-recovery-background phase2-editor-recovery-frame directory-privacy directory-tabs workspace-restore launch-over-restore detach-success phase2-workspace-privacy` 连跑两轮 20/20。首轮与全量 Vitest 并行时页面交互最慢 718.3 ms，单独重跑中位 164.8 ms、最慢 270.9 ms。早期混合用例误查内部按钮的固定标记，改查页签容器后两轮均通过。
+
 <a id="phase2-note-documents"></a>
 ### P2-65 · 文字块结构化存储与编辑内核（2026-12-31，自测通过，待 Windows 人工 QA）
 

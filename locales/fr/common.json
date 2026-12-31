@@ -1575,7 +1575,7 @@
     "title": "Paramètres",
     "history_privacy_title": "Historique et confidentialité",
     "record_recent_toggle": "Enregistrer les fichiers récents",
-    "restore_session_toggle": "Restaurer les onglets de la session précédente",
+    "restore_session_toggle": "Restaurer les onglets au démarrage, y compris les dossiers, les canevas et les brouillons sans titre",
     "appearance_title": "Apparence et langue",
     "explorer_preview_title": "Aperçu rapide Espace dans l’Explorateur (désactivé par défaut)",
     "explorer_preview_desc": "Désactivé par défaut. Une fois activé, Espace sur un fichier pris en charge dans l’Explorateur Windows ouvre un aperçu léger en lecture seule sans gêner le renommage ni la saisie.",
@@ -1591,7 +1591,7 @@
     "editor_trim_ws_on_save": "Supprimer les espaces de fin de ligne à l’enregistrement",
     "editor_ensure_final_newline": "Ajouter un saut de ligne final à l’enregistrement",
     "editor_default_open_edit": "Ouvrir directement les fichiers texte modifiables en mode édition (≤ 2 Mo, hors journaux)",
-    "editor_preserve_drafts_on_exit": "Conserver les brouillons non enregistrés à la fermeture et les restaurer au lancement suivant",
+    "editor_preserve_drafts_on_exit": "Conserver et restaurer toutes les modifications de texte non enregistrées, même si la restauration des onglets est désactivée",
     "editor_live_format_default": "Activer l’affichage formaté en direct par défaut pour le texte et Markdown"
   },
   "about": {

@@ -157,7 +157,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const wakeErrors = useAppStore((s) => s.wakeErrors);
   const zenMode = useAppStore((s) => s.zenMode);
   const alwaysOnTop = useAppStore((s) => s.alwaysOnTop);
-  const pinnedUris = useAppStore((s) => s.pinnedUris);
   const pinnedDocIds = useAppStore((s) => s.pinnedDocIds);
   const closedTabs = useAppStore((s) => s.closedTabs);
   const trayHibernated = useAppStore((s) => s.trayHibernated);
@@ -427,6 +426,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     editorJumpRequests,
     recoveries,
     recoveryBusy,
+    restoreSessionDrafts,
     dismissRecovery,
     handleRequestEdit,
     handleExitEditMode,
@@ -436,6 +436,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     handleSavedEditUri,
     cleanupEditSessionOnClose,
   } = useEditorDraftLifecycle({
+    isSecondaryWindow,
+    sessionHydratedRef,
     openTab,
     replaceTab,
     setLastError,
@@ -504,6 +506,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   returnToFolderRef.current = openActions.handleReturnToFolder;
 
   const closeActions = useTabCloseAndWindowLifecycle({
+    sessionDraftIds: historyAndPrefs.sessionDraftIds,
     windowId: windowLaunchCtx.windowId,
     isSecondaryWindow,
     sessionHydratedRef,
@@ -554,14 +557,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     windowId: windowLaunchCtx.windowId,
     handoffToken: windowLaunchCtx.handoffToken,
     isSecondaryWindow,
-    tabs,
+    restoreSessionDrafts,
     tabsLength: tabs.length,
-    activeDocId,
     primaryDocId,
     secondaryDocId,
     focusedDocId,
-    pinnedUris,
-    pinnedDocIds,
     themePreference,
     i18n,
     t,

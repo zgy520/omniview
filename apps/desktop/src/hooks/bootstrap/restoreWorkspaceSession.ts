@@ -4,17 +4,24 @@ import { engineClient } from '../../services/engineClient';
 import {
   allocateDormantDocId,
   createDormantTabPlaceholder,
+  focusedView,
+  normalizedViewOrder,
   useAppStore,
+  type ViewRef,
 } from '../../store/appStore';
 import type { DocOpenResponse } from '../../types/engine';
+import type { WorkspaceSessionState } from '../../types/core';
 import { isEphemeralUri } from '../../utils/clipboardPreview';
+import { isDirectoryUri } from '../../utils/directoryUri';
 import { attemptSessionCandidates } from '../../utils/startup';
+import { allocateViewId } from '../../utils/viewIdentity';
 import { allocateSyntheticDocId, getViewDescriptorForUri } from '../../viewers/viewRegistry';
 import { markDocOpenReady } from '../documentOpen/docOpenReady';
 
 export interface RestoreWorkspaceSessionContext {
   policy: HistoryState;
   savedSession: unknown;
+  restoreSessionDrafts: (uris: string[], expired: () => boolean) => Promise<void>;
   launchOpened: boolean;
   restoreExpired: () => boolean;
   closedBeforeHydrationUrisRef: MutableRefObject<Set<string>>;
@@ -23,6 +30,42 @@ export interface RestoreWorkspaceSessionContext {
   appendDormantTabs: ReturnType<typeof useAppStore.getState>['appendDormantTabs'];
   restoreSessionTabs: ReturnType<typeof useAppStore.getState>['restoreSessionTabs'];
   setPinnedUris: (uris: string[]) => void;
+}
+
+type SavedFolder = NonNullable<WorkspaceSessionState['directory_tabs']>[number];
+
+// Each saved occurrence consumes at most one live instance. This also covers
+// a launch folder that is already open, without allocating a document for it.
+function restoreMixedOrder(uris: string[], directories: SavedFolder[], activeUri: string | null) {
+  const current = useAppStore.getState();
+  const queue = new Map<string, DocOpenResponse[]>();
+  for (const tab of current.tabs) {
+    const matches = queue.get(tab.uri) ?? [];
+    matches.push(tab);
+    queue.set(tab.uri, matches);
+  }
+  const tabs: DocOpenResponse[] = [];
+  for (const uri of uris) {
+    const tab = queue.get(uri)?.shift();
+    if (tab) tabs.push(tab);
+  }
+  const included = new Set(tabs.map(tab => tab.doc_id));
+  tabs.push(...current.tabs.filter(tab => !included.has(tab.doc_id)));
+  const viewOrder: ViewRef[] = tabs.map(tab => ({ kind: 'document', docId: tab.doc_id }));
+  const directoryTabs = [...current.directoryTabs];
+  const used = new Set<string>();
+  let activeFolder: string | undefined;
+  for (const { uri, index, pinned } of directories) {
+    const slot = current.directoryTabs.findIndex(tab => tab.uri === uri && !used.has(tab.viewId));
+    const viewId = slot < 0 ? `dir-${allocateViewId()}` : current.directoryTabs[slot].viewId;
+    if (slot < 0) directoryTabs.push({ uri, viewId, pinned });
+    else if (pinned) directoryTabs[slot] = { ...directoryTabs[slot], pinned };
+    used.add(viewId);
+    viewOrder.splice(index, 0, { kind: 'directory', viewId });
+    if (uri === activeUri) activeFolder ??= viewId;
+  }
+  useAppStore.setState({ tabs, directoryTabs, viewOrder: normalizedViewOrder({ directoryTabs, tabs, viewOrder }) });
+  return activeFolder;
 }
 
 /**
@@ -56,17 +99,18 @@ export async function restoreWorkspaceSession(
     uri: string;
     descriptor: NonNullable<ReturnType<typeof getViewDescriptorForUri>>;
   }> = [];
-  const seenSyntheticUris = new Set<string>();
+  const draftUris: string[] = [];
+  const directories = (Array.isArray(sessionObj?.directory_tabs) ? sessionObj.directory_tabs : [])
+    .filter((tab): tab is SavedFolder =>
+      typeof tab?.uri === 'string' && isDirectoryUri(tab.uri) &&
+      Number.isSafeInteger(tab.index) && tab.index >= 0 && typeof tab.pinned === 'boolean');
   for (const raw of rawOpenUris) {
     if (typeof raw !== 'string' || raw.length === 0) continue;
     const desc = getViewDescriptorForUri(raw);
     if (desc && !desc.capabilities.hasDiskFile) {
-      if (
-        desc.capabilities.persistInSession &&
-        desc.createRestoredTab &&
-        !seenSyntheticUris.has(raw)
-      ) {
-        seenSyntheticUris.add(raw);
+      if (desc.kind === 'editor_draft') {
+        draftUris.push(raw);
+      } else if (desc.capabilities.persistInSession && desc.createRestoredTab) {
         restoreSyntheticEntries.push({ uri: raw, descriptor: desc });
       }
       continue;
@@ -75,18 +119,10 @@ export async function restoreWorkspaceSession(
     restoreUris.push(raw);
   }
 
-  for (const { uri: synUri, descriptor } of restoreSyntheticEntries) {
-    if (ctx.closedBeforeHydrationUrisRef.current.has(synUri)) continue;
-    const synDocId = allocateSyntheticDocId();
-    ctx.openTab(descriptor.createRestoredTab!({ uri: synUri, docId: synDocId, t: ctx.t }), {
-      activate: !ctx.launchOpened && activeSessionUri === synUri,
-      allowDuplicate: true,
-    });
-    if (rawPinnedUris.includes(synUri)) {
-      useAppStore.getState().togglePinTab(synDocId);
-    }
-  }
-
+  const activeNonFile = directories.some(dir => dir.uri === activeSessionUri) ||
+    restoreSyntheticEntries.some(entry => entry.uri === activeSessionUri) ||
+    draftUris.some(uri => uri === activeSessionUri);
+  const mayFocus = !ctx.launchOpened && !focusedView(useAppStore.getState());
   const canonicalByUri = new Map<string, string>();
   if (restoreUris.length > 0) {
     // An already-open instance (e.g. the launch file) covers exactly
@@ -104,11 +140,12 @@ export async function restoreWorkspaceSession(
       else missingUris.push(uri);
     }
 
-    if (ctx.launchOpened || missingUris.length === 0) {
+    if (ctx.launchOpened || activeNonFile || missingUris.length === 0) {
       const dormantTabs = missingUris.map((uri) =>
         createDormantTabPlaceholder(uri, allocateDormantDocId()),
       );
-      if (dormantTabs.length > 0) ctx.appendDormantTabs(dormantTabs);
+      if (dormantTabs.length > 0) ctx.appendDormantTabs(dormantTabs,
+        activeNonFile && mayFocus ? { activateDocId: null } : undefined);
     } else {
       const candidates: string[] = [];
       if (activeSessionUri && missingUris.includes(activeSessionUri)) {
@@ -227,11 +264,46 @@ export async function restoreWorkspaceSession(
     }
   }
 
+  if (ctx.restoreExpired()) return;
+  if (directories.length || restoreSyntheticEntries.length || draftUris.length) {
+    const closed = ctx.closedBeforeHydrationUrisRef.current;
+    const restoreFocus = mayFocus && !focusedView(useAppStore.getState());
+    if (draftUris.length) await ctx.restoreSessionDrafts(draftUris.filter(uri => !closed.has(uri)), ctx.restoreExpired);
+    if (ctx.restoreExpired()) return;
+    const state = useAppStore.getState();
+    const foreground = focusedView(state);
+    const firstDraft = state.tabs.find(tab => draftUris.includes(tab.uri));
+    const keepFocus = foreground && (foreground.kind !== 'document' || foreground.docId !== firstDraft?.doc_id);
+    const covered = new Map<string, number>();
+    for (const tab of state.tabs) covered.set(tab.uri, (covered.get(tab.uri) ?? 0) + 1);
+    for (const { uri, descriptor } of restoreSyntheticEntries) {
+      if (ctx.closedBeforeHydrationUrisRef.current.has(uri)) continue;
+      const count = covered.get(uri) ?? 0;
+      if (count > 0) {
+        covered.set(uri, count - 1);
+        continue;
+      }
+      ctx.openTab(descriptor.createRestoredTab!({ uri, docId: allocateSyntheticDocId(), t: ctx.t }),
+        { activate: false, allowDuplicate: true });
+    }
+    const activeFolder = restoreMixedOrder(
+      rawOpenUris.map(uri => canonicalByUri.get(uri) ?? uri),
+      directories.filter(dir => !closed.has(dir.uri)), activeSessionUri,
+    );
+    if (restoreFocus && !keepFocus) {
+      const current = useAppStore.getState();
+      const active = current.tabs.find(tab => tab.uri === activeSessionUri) ?? current.tabs[0];
+      if (activeFolder) state.selectDirectoryTab(activeFolder);
+      else if (active) state.selectTab(active.doc_id);
+      else if (current.directoryTabs[0]) state.selectDirectoryTab(current.directoryTabs[0].viewId);
+    }
+  }
+
   // Apply the saved pins after both launch and restored tabs exist. Never pin a missing file.
   if (!ctx.restoreExpired() && rawPinnedUris.length > 0) {
     const state = useAppStore.getState();
     const savedPins = rawPinnedUris
-      .filter((uri) => restoreUris.includes(uri))
+      .filter((uri) => rawOpenUris.includes(uri))
       .map((uri) => canonicalByUri.get(uri) ?? uri);
     const mergedCount = new Map<string, number>();
     for (const uri of savedPins) {

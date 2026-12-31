@@ -11,7 +11,7 @@ import {
   type ShellErrorInput,
   type ThemePreference,
 } from '../store/appStore';
-import type { DocOpenResponse, GlobalHotkeyStatus } from '../types/engine';
+import type { GlobalHotkeyStatus } from '../types/engine';
 import type { ShortcutOverrides } from '../utils/customShortcuts';
 import type { HomeFavoriteEntry } from '../utils/favorites';
 import { markBootStage } from '../utils/perfTrace';
@@ -35,14 +35,11 @@ export interface UseAppBootstrapOptions {
   windowId: string;
   handoffToken: string | null;
   isSecondaryWindow: boolean;
-  tabs: DocOpenResponse[];
+  restoreSessionDrafts: (uris: string[], expired: () => boolean) => Promise<void>;
   tabsLength: number;
-  activeDocId: number | null;
   primaryDocId: number | null;
   secondaryDocId: number | null;
   focusedDocId: number | null;
-  pinnedUris: string[];
-  pinnedDocIds: number[];
   themePreference: ThemePreference;
   i18n: { language: string; changeLanguage: (locale: string) => Promise<unknown> };
   t: (key: string) => string;
@@ -108,14 +105,11 @@ export function useAppBootstrap({
   windowId,
   handoffToken,
   isSecondaryWindow,
-  tabs,
+  restoreSessionDrafts,
   tabsLength,
-  activeDocId,
   primaryDocId,
   secondaryDocId,
   focusedDocId,
-  pinnedUris,
-  pinnedDocIds,
   themePreference,
   i18n,
   t,
@@ -251,6 +245,7 @@ export function useAppBootstrap({
         await restoreWorkspaceSession({
           policy,
           savedSession,
+          restoreSessionDrafts,
           launchOpened,
           restoreExpired,
           closedBeforeHydrationUrisRef,
@@ -267,7 +262,7 @@ export function useAppBootstrap({
         markBootStage('session_ready');
         closedBeforeHydrationUrisRef.current.clear();
         // Tabs opened before hydration still need their session persisted.
-        if (!restoreExpired() || useAppStore.getState().tabs.length) {
+        if (!restoreExpired() || useAppStore.getState().tabs.length || useAppStore.getState().directoryTabs.length) {
           void persistWorkspaceSession().catch(() => {});
         } else {
           // A failed clear can still leave a valid saved workspace on disk.
@@ -304,14 +299,8 @@ export function useAppBootstrap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // What the next start restores: the open files, pinned URIs, and the active one. Reloading a file
-  // (a new doc id for the same URI) or a viewer saving its position changes none of them.
-  const sessionKey = JSON.stringify([
-    tabs.map((tb) => tb.uri),
-    tabs.find((tb) => tb.doc_id === activeDocId)?.uri ?? null,
-    pinnedUris,
-    pinnedDocIds,
-  ]);
+  // Use exactly the same projection as save and clear, including folders and dirty drafts.
+  const sessionKey = currentWorkspaceKey();
   useEffect(() => {
     if (!sessionHydratedRef.current || closingWindowRef.current) return;
     void persistWorkspaceSession().catch(() => {});

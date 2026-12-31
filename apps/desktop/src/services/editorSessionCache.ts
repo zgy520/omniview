@@ -320,8 +320,9 @@ export function getDirtyEditorViewIds(): string[] {
 
 // Recheck receipts after every async quit step. A view ID alone can be reused,
 // and a successful WAL write only covers the revision sent to the engine.
-export async function flushAllDirtyEditorRecoveries(): Promise<() => ReadonlySet<string>> {
-  const dirtyEntries = Array.from(sessions.values()).filter((entry) => entry.dirty);
+export async function flushAllDirtyEditorRecoveries(untitledIds?: ReadonlySet<string>): Promise<() => ReadonlySet<string>> {
+  const dirtyEntries = Array.from(sessions.values()).filter((entry) =>
+    entry.dirty && (!untitledIds || (!entry.uri && untitledIds.has(entry.draftId))));
   const receipts: Array<() => string | null> = [];
   await Promise.all(
     dirtyEntries.map(async (entry) => {

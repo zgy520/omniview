@@ -1575,7 +1575,7 @@
     "title": "设置",
     "history_privacy_title": "历史记录与隐私",
     "record_recent_toggle": "记录最近打开的文件历史",
-    "restore_session_toggle": "启动时自动恢复上次未关闭的标签页",
+    "restore_session_toggle": "启动时恢复上次打开的页签，包括文件夹、画布和未另存的文本草稿",
     "appearance_title": "外观与语言",
     "explorer_preview_title": "资源管理器空格快速预览（默认关闭）",
     "explorer_preview_desc": "默认关闭。启用后，在 Windows 资源管理器中选中单个受支持文件并按空格键可轻量只读预览，不干扰重命名或文本输入。",
@@ -1591,7 +1591,7 @@
     "editor_trim_ws_on_save": "保存时自动去除行尾空白",
     "editor_ensure_final_newline": "保存时自动补全末尾换行",
     "editor_default_open_edit": "纯文本文件默认直接进入编辑模式（≤ 2 MB，不含日志）",
-    "editor_preserve_drafts_on_exit": "退出时自动保留未保存草稿并在下次启动恢复",
+    "editor_preserve_drafts_on_exit": "退出时保留所有未保存的文本编辑，重启时自动恢复（独立于页签恢复）",
     "editor_live_format_default": "为纯文本与 Markdown 默认启用实时格式视图"
   },
   "about": {

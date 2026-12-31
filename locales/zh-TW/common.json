@@ -1575,7 +1575,7 @@
     "title": "設定",
     "history_privacy_title": "歷史記錄與隱私",
     "record_recent_toggle": "記錄最近開啟的檔案歷史",
-    "restore_session_toggle": "啟動時還原上次未關閉的分頁",
+    "restore_session_toggle": "啟動時還原上次開啟的分頁，包括資料夾、畫布和未另存的文字草稿",
     "appearance_title": "外觀與語言",
     "explorer_preview_title": "檔案總管空白鍵快速預覽（預設關閉）",
     "explorer_preview_desc": "預設關閉。啟用後，在 Windows 檔案總管選取單一支援檔案並按空白鍵可輕量唯讀預覽，不干擾重新命名或文字輸入。",
@@ -1591,7 +1591,7 @@
     "editor_trim_ws_on_save": "儲存時自動移除行尾空白",
     "editor_ensure_final_newline": "儲存時自動補齊結尾換行",
     "editor_default_open_edit": "純文字檔案預設直接進入編輯模式（≤ 2 MB，不含日誌）",
-    "editor_preserve_drafts_on_exit": "結束時自動保留未儲存草稿並於下次啟動還原",
+    "editor_preserve_drafts_on_exit": "結束時保留所有未儲存的文字編輯，下次啟動時自動還原（獨立於分頁還原）",
     "editor_live_format_default": "為純文字與 Markdown 預設啟用即時格式檢視"
   },
   "about": {
