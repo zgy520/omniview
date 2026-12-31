@@ -849,6 +849,158 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-view-follows',
+    checks: ['P2-63:1', 'P2-63:2', 'P2-63:3', 'P2-63:4'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      const wheel = (deltaY, modifiers = 0) => app.send('Input.dispatchMouseEvent',
+        { type: 'mouseWheel', ...at(500, 300), deltaX: 0, deltaY, modifiers });
+      const settle = () => ui.read('new Promise(done => setTimeout(done, 250))');
+      const enter = async () => {
+        const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+        await app.send('Input.dispatchKeyEvent', { ...key, type: 'keyDown', text: '\r' });
+        await app.send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+      };
+      const caret = `(() => { const s = getSelection(), r = document.createRange(); r.setStart(s.focusNode, s.focusOffset); r.collapse(true);
+        const box = r.getClientRects()[0] ?? (s.focusNode.childNodes?.[s.focusOffset] ?? s.focusNode.parentElement).getBoundingClientRect();
+        const stage = id('notes-canvas-stage').getBoundingClientRect(), dock = id('canvas-floating-dock').getBoundingClientRect();
+        const covered = box.left > dock.left && box.left < dock.right && box.bottom > dock.top;
+        return box.height > 0 && box.top >= stage.top && box.bottom <= stage.bottom && !covered; })()`;
+
+      const spot = at(320, 380);
+      for (const type of ['mousePressed', 'mouseReleased']) await app.send('Input.dispatchMouseEvent', { type, ...spot, button: 'left', clickCount: 1 });
+      await ui.wait("active() === id('canvas-block-textarea')");
+      for (let n = 0; n < 24; n++) { await ui.type('line ' + n); await enter(); }
+      await ui.expect('an empty line below the dock is brought into view', caret);
+      await app.send('Input.imeSetComposition', { text: 'zui hou', selectionStart: 7, selectionEnd: 7 });
+      await ui.type('最后');
+      await ui.expect('composed text stays in view', `${caret} && text(active()).endsWith('最后')`);
+      await ui.key('Home', 2);
+      await ui.expect('the view follows the caret to the first line', caret);
+      await wheel(1500);
+      await settle();
+      await ui.expect('scrolling away to look does not snap back', `!(${caret})`);
+      await ui.key('Control');
+      await settle();
+      await ui.expect('nor does pressing Ctrl alone', `!(${caret})`);
+      await ui.type('x');
+      await ui.expect('typing goes on where the caret is', caret);
+      await ui.key('Escape');
+
+      await wheel(2500);
+      await settle();
+      await ui.click("id('canvas-page-title-input')");
+      await ui.key('Enter');
+      await ui.expect('Enter in the title shows the note it continues in', `active() === id('canvas-block-textarea') && ${caret}`);
+      await ui.key('Escape');
+      await ui.key('Escape');
+
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at(500, 300), button: 'none' });
+      await wheel(3000);
+      await settle();
+      await ui.read("id('notes-canvas-stage-root').focus()");
+      await ui.paste('pasted here');
+      const near = await ui.wait(`(() => { const b = find('[data-testid=canvas-block-text]', 'pasted here'); if (!b) return;
+        const r = b.getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
+      const mouse = at(500, 300);
+      if (Math.hypot(near.x - mouse.x, near.y - mouse.y) > 24) throw Error(`Pasted at ${JSON.stringify(near)}, mouse at ${JSON.stringify(mouse)}`);
+      ui.steps.push('text lands under a mouse that did not move while the page did');
+
+      for (let n = 0; n < 6; n++) await ui.hit('canvas-add-frame-btn');
+      await ui.expect('a block that is placed further down is shown', `(() => {
+        const frames = all('[data-testid=canvas-block-frame]'), r = frames.at(-1).getBoundingClientRect(), s = id('notes-canvas-stage').getBoundingClientRect();
+        return frames.length === 6 && r.top >= s.top && r.top < s.bottom - 80 && r.left >= s.left; })()`);
+      await ui.key('Escape');
+
+      const zoom = "parseInt(text(id('canvas-zoom-reset-btn')))";
+      for (const [delta, expected] of [[-100, 120], [-100, 143], [100, 120], [100, 100]]) {
+        await wheel(delta, 2);
+        await ui.expect(`one notch of the wheel zooms to ${expected}%`, `Math.abs(${zoom} - ${expected}) <= 1`);
+      }
+    },
+  },
+  {
+    name: 'phase2-canvas-drag-while-panning',
+    checks: ['P2-63:5', 'P2-63:6'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      const mouse = (type, p, held = true, modifiers = 0) => app.send('Input.dispatchMouseEvent', {
+        type, ...p, button: held ? 'left' : 'none', buttons: held && type !== 'mouseReleased' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1, modifiers,
+      });
+      const wheel = (p, deltaX, deltaY, modifiers = 0) => app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...p, deltaX, deltaY, modifiers });
+      const pause = (ms) => ui.read(`new Promise(done => setTimeout(done, ${ms}))`);
+      const view = `(() => { const m = new DOMMatrix(getComputedStyle(id('canvas-block-shape').parentElement).transform); return { x: m.e, y: m.f, zoom: m.a }; })()`;
+      const block = "all('[data-testid=canvas-block-shape]')[0]";
+      await shape(ui, app, 'rect', at(200, 160), at(360, 256));
+      const world = await ui.read(boxOf(block));
+
+      await mouse('mousePressed', at(240, 200));
+      await mouse('mouseMoved', at(300, 200));
+      await mouse('mouseMoved', at(340, 240));
+      const held = (p, zoom = 1) => `(() => { const r = ${block}.getBoundingClientRect();
+        return Math.abs(r.x + ${40 * zoom} - ${p.x}) <= 8 && Math.abs(r.y + ${40 * zoom} - ${p.y}) <= 8; })()`;
+      await ui.expect('the block is under the mouse', held(at(340, 240)));
+      await wheel(at(340, 240), 0, 400);
+      await ui.expect('and stays there while the wheel pans', `${view}.y === -400 && ${held(at(340, 240))}`);
+      await wheel(at(340, 240), 0, -100, 2);
+      await ui.expect('and while it zooms', `${view}.zoom > 1.15 && ${held(at(340, 240), 1.2)}`);
+      await ui.key('Escape');
+      await ui.expect('Escape puts it back', `JSON.stringify(${boxOf(block)}) === '${JSON.stringify(world)}'`);
+      await mouse('mouseReleased', at(340, 240));
+      await wheel(at(340, 240), 0, 100, 2);
+      await wheel(at(340, 240), 0, -400);
+      await pause(250);
+
+      const right = await ui.read("id('notes-canvas-stage').clientWidth");
+      const start = await ui.read(view);
+      const from = await ui.point(block);
+      await mouse('mousePressed', from);
+      await mouse('mouseMoved', { x: from.x + 60, y: from.y });
+      await mouse('mouseMoved', at(right - 6, 200));
+      await pause(700);
+      await ui.expect('holding a drag at the edge moves the page', `${view}.x < ${start.x - 120}`);
+      await mouse('mouseMoved', at(right - 300, 200));
+      await pause(80);
+      const rest = await ui.read(view);
+      await pause(300);
+      await ui.expect('and stops away from it', `${view}.x === ${rest.x}`);
+      await mouse('mouseReleased', at(right - 300, 200));
+      await ui.expect('the block was carried along', `${boxOf(block)}.x > ${world.x + 300}`);
+      await ui.ctrl('z');
+      await ui.expect('as a single step', `${boxOf(block)}.x === ${world.x}`);
+
+      // A selection drawn across more than one screen keeps its first corner on the page.
+      await wheel(at(340, 240), rest.x - start.x, 0);
+      await pause(250);
+      await mouse('mousePressed', at(120, 80));
+      await mouse('mouseMoved', at(200, 140));
+      await wheel(at(200, 140), 0, 300);
+      await mouse('mouseMoved', at(460, 60));
+      await mouse('mouseReleased', at(460, 60));
+      await ui.expect('blocks scrolled past while selecting are selected', "!!id('canvas-resize-n') && !!id('canvas-style-filled')");
+      await wheel(at(340, 240), 0, -300);
+      await pause(250);
+      await ui.key('Delete');
+
+      // Cards and code under a wheel.
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.paste('```\n' + 'const wide = true; '.repeat(20) + '\n```');
+      await ui.key('Escape');
+      const pre = "q('.ov-note-codeblock')";
+      await ui.wait(`!!${pre} && ${pre}.scrollWidth > ${pre}.clientWidth + 100`);
+      const code = await ui.read(`(() => { const r = ${pre}.getBoundingClientRect(); return { x: r.x + 80, y: r.y + 12 }; })()`);
+      const world2 = `(() => { const m = new DOMMatrix(getComputedStyle(id('canvas-block-text').parentElement).transform); return [m.e, m.f]; })()`;
+      const before = await ui.read(world2);
+      await wheel(code, 90, 0);
+      await ui.expect('sideways movement scrolls wide code, not the page',
+        `${pre}.scrollLeft > 0 && JSON.stringify(${world2}) === '${JSON.stringify(before)}'`);
+      await pause(250);
+      await wheel(code, 0, 60);
+      await ui.expect('up and down over it moves the page', `${world2}[1] === ${before[1] - 60}`);
+    },
+  },
+  {
     name: 'phase2-canvas-drag-blur',
     checks: ['P2-37:5'],
     async run(ui, app) {

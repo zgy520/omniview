@@ -361,7 +361,10 @@ describe('P2-08 cross-pillar integration', () => {
       },
     });
     unsubscribe();
-    expect(toast).toHaveBeenCalledWith({ kind: 'success', messageKey: 'notes.snapshot_sent' });
+    // The notice also says which page the picture went to (P2-55).
+    expect(toast).toHaveBeenCalledWith({
+      kind: 'success', messageKey: 'notes.snapshot_sent', excerpt: expect.objectContaining({ pageId: 'pg-int' }),
+    });
     expect(notesClient.appendImageBlock).toHaveBeenCalledWith(
       expect.objectContaining({
         pageId: 'pg-int',

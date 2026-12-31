@@ -9,7 +9,37 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
 - 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)（`b6ee2636`）已提交至本地 `master`（未推送/未发布）；[画布行内代码与代码块重构](#phase2-inline-code-ux)已完成实施与自动化自测，待 Windows 人工 QA（`P2-60` 本地提交，未推送/未发布）。
-- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）与[包 C 性能](#phase2-canvas-performance)已实施并自测，待 Windows 人工 QA。包 B（视口与操作手感）、包 D（细节打磨）尚未批准。
+- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）、[包 C 性能](#phase2-canvas-performance)（`4bc3cf59`）与[包 B 视口与操作手感](#phase2-canvas-handling)已实施并自测，待 Windows 人工 QA。包 D（细节打磨）尚未批准。触屏操作经用户确认暂不实施。
+
+<a id="phase2-canvas-handling"></a>
+### P2-63 · 画布视口与操作手感 · 复审包 B（2026-12-31，自测通过，待 Windows 人工 QA）
+
+用户批准包 B 后实施，触屏除外（零新增依赖、零迁移、零 IPC 契约变更、零新增词条）。[人工复验](manual-qa.md#phase2-canvas-handling)。
+
+| 编号 | 原来的问题 | 现在的行为 |
+| --- | --- | --- |
+| B1 | 打字或移动光标超出可视区，画布不动 | 画布跟随光标，并避开底部工具栏。只由键盘和输入触发，滚轮移开查看时不拉回 |
+| B2 | 滚动后不动鼠标直接粘贴，内容落到滚动前的位置 | 按鼠标在屏幕上的位置粘贴。粘贴、导入或从工具栏新建的内容若在屏幕外，画布跟过去 |
+| B3 | 标题回车进入屏幕外的文字块 | 画布移到光标处 |
+| B4 | 滚轮每格缩放约 1.65 倍 | 每格约 1.2 倍，多格合并到达时按格数累计。小步长的捏合手势比例不变 |
+| B5 | 拖动时滚动滚轮，块脱离鼠标。拖到边缘不能继续 | 拖动以页面坐标计算，平移和缩放时都跟随鼠标。靠近边缘 40 px 内自动平移，越近越快，最快每秒 900 px。框选、缩放、画图形、连线和插入空间同样适用 |
+| B6 | 滚轮经过长卡片被截住，宽代码块无法横向滚动 | 一次滚动始终作用于开始时的对象，停顿 180 ms 后重新判断。代码块可横向滚动，纵向滚动移动画布 |
+| B7 | `Shift+单击` 不能取消选中 | 松开时取消选中，按住拖动仍移动整组 |
+| B8 | 方向键每按一次占一步撤销 | 间隔 0.8 秒内的连续微调合为一步 |
+
+- **涉及文件**：新增纯计算模块 `canvasViewport.ts`（滚轮步幅、滚动对象、边缘速度）。其余改动在 `CanvasViewportStage.tsx`、`RichTextBlock.tsx`、`blockRegistry.tsx`。
+- **自决细节**：
+  - 直接单击多选中的一个非文字块，改为只选中它，与 P2-61 对文字块的处理一致。
+  - 从边缘附近开始的拖动，只有继续朝该边缘移动超过 8 px 才自动平移，避免一碰就动。
+  - 按 Esc 取消拖动时块回到原位，已平移的视口保留。
+  - 高分辨率滚轮把一格拆成多个小步长上报，无法与捏合手势区分，仍按原比例缩放。
+- **契约与依赖**：无新增 Rust/npm 依赖、数据库迁移、IPC 命令或 DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动局限于按需加载的画布视图模块，不影响冷启动与纯查看路径。安装包体积未测量。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py`：通过，0 违规。
+  - 全量 Vitest：1905/1906 通过。唯一失败为 `phase2Integration.test.tsx` 的存量问题，原因是用例未包含 P2-55 新增的去向信息，更正后单独运行通过。新增 11 条。
+  - 画布、笔记与摘录 E2E：50/50 通过，新增 `phase2-canvas-view-follows` 与 `phase2-canvas-drag-while-panning`。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件。滚轮步幅、触控板捏合、边缘平移速度和中文输入法跟随均需真机确认手感。
 
 <a id="phase2-canvas-performance"></a>
 ### P2-62 · 画布性能 · 复审包 C（2026-12-31，自测通过，待 Windows 人工 QA）

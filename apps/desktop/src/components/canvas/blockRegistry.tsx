@@ -43,6 +43,8 @@ export interface CanvasBlockRenderContext {
     naturalHeight?: number,
   ) => void;
   onMediaPlayingChange?: (playing: boolean) => void;
+  /** Reports where the caret is on screen after typing or moving it with the keyboard. */
+  onRevealCaret?: (caret: { left: number; top: number; right: number; bottom: number }) => void;
   onTablePasteRejected?: () => void;
   onTextTooLarge?: () => void;
   onAutoHeight?: (neededHeight: number) => void;
@@ -197,6 +199,7 @@ registerCanvasBlock({
       onExitEdit={ctx.onExitEdit}
       onExportToFile={ctx.onExportTextToFile}
       onAutoHeight={ctx.onAutoHeight}
+      onRevealCaret={ctx.onRevealCaret}
       onPasteInlineImage={ctx.onPasteInlineImage}
       onInlineImageAfterEdit={ctx.onInlineImageAfterEdit}
       onTrackImport={ctx.onTrackImport}

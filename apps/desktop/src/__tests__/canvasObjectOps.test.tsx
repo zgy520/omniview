@@ -147,6 +147,70 @@ describe('canvas object operations', () => {
     expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(2);
   });
 
+  it('changes the selection by clicking, and drags all of it otherwise', async () => {
+    const shape = (id: string, x: number) =>
+      block(id, x, 0, { block_type: 'shape', payload_json: JSON.stringify({ kind: 'rect', text: id }) });
+    await openPage([shape('a', 0), shape('b', 300), shape('c', 600)]);
+    const at = (id: string) => ({ button: 0, clientX: parseFloat(byId(id).style.left) + 10, clientY: 10 });
+    const click = (id: string, keys = {}) => {
+      fireEvent.mouseDown(byId(id), { ...at(id), ...keys });
+      fireEvent.mouseUp(window, { ...at(id), ...keys });
+    };
+    const selected = () => ['a', 'b', 'c'].filter((id) => byId(id).querySelector('[data-testid^="canvas-block-port-"]'));
+
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    expect(selected()).toEqual(['a', 'b', 'c']);
+    click('b', { shiftKey: true });
+    expect(selected()).toEqual(['a', 'c']);
+    click('b', { shiftKey: true });
+    expect(selected()).toEqual(['a', 'b', 'c']);
+
+    // Shift held on something selected can also be the start of a straight drag.
+    fireEvent.mouseDown(byId('b'), { ...at('b'), shiftKey: true });
+    fireEvent.mouseMove(window, { clientX: 390, clientY: 14, shiftKey: true });
+    fireEvent.mouseUp(window, { clientX: 390, clientY: 14, shiftKey: true });
+    expect(['a', 'b', 'c'].map((id) => byId(id).style.left)).toEqual(['80px', '380px', '680px']);
+    expect(selected()).toEqual(['a', 'b', 'c']);
+
+    click('c');
+    expect(selected()).toEqual(['c']);
+  });
+
+  it('takes a run of arrow keys back in one step, and starts another after a pause', async () => {
+    await openPage([block('a', 0, 0, { block_type: 'shape', payload_json: '{"kind":"rect"}' })]);
+    const now = vi.spyOn(Date, 'now');
+    let time = 1_000_000;
+    now.mockImplementation(() => time);
+    const nudge = (times: number) => {
+      for (let i = 0; i < times; i += 1) {
+        time += 30;
+        fireEvent.keyDown(root(), { key: 'ArrowRight' });
+      }
+    };
+    const select = () => fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    const undo = () => fireEvent.keyDown(root(), { key: 'z', ctrlKey: true });
+    const left = () => byId('a').style.left;
+    try {
+      select();
+      nudge(20);
+      time += 1000;
+      nudge(5);
+      expect(left()).toBe('200px');
+      undo();
+      expect(left()).toBe('160px');
+      // Moving right after an undo is a new step, not part of what was undone.
+      select();
+      nudge(2);
+      expect(left()).toBe('176px');
+      undo();
+      expect(left()).toBe('160px');
+      undo();
+      expect(left()).toBe('0px');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('locks the whole multi-selection and offers no editing for locked blocks', async () => {
     await openPage([block('a', 0, 0), block('b', 300, 0)]);
     fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });

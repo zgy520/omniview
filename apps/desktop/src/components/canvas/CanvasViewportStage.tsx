@@ -124,6 +124,7 @@ import {
   type ResizeHandle,
   type SnapGuide,
 } from './canvasTransform';
+import { edgePanSpeed, scrollerUnder, WHEEL_GESTURE_MS, wheelZoomFactor } from './canvasViewport';
 import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
 import { CanvasMinimapHud } from './CanvasMinimapHud';
 import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
@@ -337,6 +338,10 @@ interface DragState {
   hadSelection?: boolean;
   moved?: boolean;
   clickToEditBlockId?: string;
+  /** What a press that never became a drag does to the selection. */
+  onClickSelect?: (selected: ReadonlySet<string>) => ReadonlySet<string>;
+  /** Where the mouse was last, to go on from when the page moves under it. */
+  pointer?: StagePointer;
   resizeHandle?: ResizeHandle;
   aspectRatio?: number | null;
   /** Alt was held: the drag moves a copy and leaves the originals. */
@@ -536,7 +541,11 @@ export function CanvasViewportStage({
   const coalesceSnapshotRef = useRef<{ blockId: string; key: string; at: number } | null>(null);
   const edgeLabelSnapshotIdRef = useRef<string | null>(null);
   const activeAnchorRef = useRef<{ wx: number; wy: number; seq: number } | null>(null);
-  const lastPointerWorldRef = useRef<{ wx: number; wy: number } | null>(null);
+  // On screen, not on the page: the page can be scrolled away under a mouse that lies still.
+  const lastPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const nudgeRef = useRef<{ ids: ReadonlySet<string>; depth: number; at: number } | null>(null);
+  const edgePanFrame = useRef<number | null>(null);
+  const wheelGesture = useRef<{ at: number; scroller: Element | null }>({ at: -Infinity, scroller: null });
   const ephemeralTextBlockIdRef = useRef<string | null>(null);
   const ephemeralExpandedFrameRef = useRef<{ blockId: string; frameId: string; prevH: number } | null>(null);
   const ephemeralLinkBlockIdRef = useRef<string | null>(null);
@@ -840,9 +849,74 @@ export function CanvasViewportStage({
 
   const pushHistory = useCallback(() => {
     coalescedGrowSnapshotBlockRef.current = null;
+    nudgeRef.current = null;
     historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
     setHistoryVersion((v) => v + 1);
   }, []);
+
+  /** How far to pan for a rectangle on screen to be in view, clear of the floating bars. */
+  const shiftIntoView = useCallback((
+    rect: { left: number; top: number; right: number; bottom: number },
+    grouped?: { top: number; bottom: number },
+  ): { dx: number; dy: number } => {
+    const stage = stageRef.current;
+    const area = stage?.getBoundingClientRect();
+    if (!stage || !area || area.width <= 0 || area.height <= 0) return { dx: 0, dy: 0 };
+    // Measure in screen pixels so the pan also works at non-default zoom.
+    const inset = 6;
+    const left = area.left + inset;
+    const right = area.right - inset;
+    const dx = rect.right - rect.left > right - left
+      ? (left + right - rect.left - rect.right) / 2
+      : Math.max(left - rect.left, Math.min(0, right - rect.right));
+    let top = area.top + inset;
+    let bottom = area.bottom - inset;
+    for (const overlay of stage.querySelectorAll(':scope > [data-canvas-ui-overlay]')) {
+      const box = overlay.getBoundingClientRect();
+      if (box.right <= rect.left + dx || box.left >= rect.right + dx) continue;
+      if (box.top - area.top < area.bottom - box.bottom) {
+        top = Math.max(top, box.bottom + inset);
+      } else {
+        bottom = Math.min(bottom, box.top - inset);
+      }
+    }
+    // Bring what belongs to it along if both fit.
+    const all = grouped && {
+      top: Math.min(grouped.top, rect.top), bottom: Math.max(grouped.bottom, rect.bottom),
+    };
+    const { top: from, bottom: to } = all && all.bottom - all.top <= bottom - top ? all : rect;
+    const dy = to - from > bottom - top
+      ? (top + bottom - from - to) / 2
+      : Math.max(top - from, Math.min(0, bottom - to));
+    return { dx, dy };
+  }, []);
+
+  const panBy = useCallback(({ dx, dy }: { dx: number; dy: number }) => {
+    if (!dx && !dy) return;
+    commitViewport((vp) => ({ ...vp, x: vp.x + dx, y: vp.y + dy }));
+    scheduleViewportSave();
+  }, [commitViewport, scheduleViewportSave]);
+
+  const revealCaret = useCallback(
+    // A DOMRect cannot be spread: its sides are not properties of its own.
+    ({ left, top, right, bottom }: { left: number; top: number; right: number; bottom: number }) =>
+      panBy(shiftIntoView({ left, top, right, bottom: bottom + 12 })),
+    [panBy, shiftIntoView],
+  );
+
+  /** Shows a block that was just added, unless its beginning is in view already. */
+  const revealBlock = useCallback((block: { x: number; y: number; w: number; h: number }) => {
+    const area = stageRef.current?.getBoundingClientRect();
+    if (!area) return;
+    const { x, y, zoom } = viewportRef.current;
+    const left = area.left + block.x * zoom + x;
+    const top = area.top + block.y * zoom + y;
+    const part = (w: number, h: number) => ({
+      left, top, right: left + Math.min(block.w * zoom, w), bottom: top + Math.min(block.h * zoom, h),
+    });
+    const start = shiftIntoView(part(160, 80));
+    if (start.dx || start.dy) panBy(shiftIntoView(part(area.width * 0.8, area.height * 0.6)));
+  }, [panBy, shiftIntoView]);
 
   const resolveConflict = useCallback(async (choice: ConflictChoice) => {
     try {
@@ -919,15 +993,21 @@ export function CanvasViewportStage({
   const resolveInsertPosition = useCallback(
     (w: number, h: number, opts?: { preferCursor?: boolean }): { wx: number; wy: number } => {
       const anchor = activeAnchorRef.current;
+      const pointer = lastPointerRef.current;
+      const area = stageRef.current?.getBoundingClientRect();
+      const pointing = Boolean(opts?.preferCursor && pointer && area &&
+        pointer.clientX >= area.left && pointer.clientX <= area.right &&
+        pointer.clientY >= area.top && pointer.clientY <= area.bottom);
       let baseX: number;
       let baseY: number;
       if (anchor && isWorldPointVisible(anchor.wx, anchor.wy)) {
         baseX = anchor.wx;
         baseY = anchor.wy;
         anchor.seq += 1;
-      } else if (opts?.preferCursor && lastPointerWorldRef.current) {
-        baseX = lastPointerWorldRef.current.wx;
-        baseY = lastPointerWorldRef.current.wy;
+      } else if (pointing) {
+        const { x, y, zoom } = viewportRef.current;
+        baseX = (pointer!.clientX - area!.left - x) / zoom;
+        baseY = (pointer!.clientY - area!.top - y) / zoom;
       } else {
         const center = centerWorldCoords();
         baseX = center.wx - w / 2;
@@ -1081,6 +1161,8 @@ export function CanvasViewportStage({
         sourceUri?: string | null;
         edit?: boolean;
         ephemeral?: boolean;
+        /** Pan to the block if it ends up out of view. Always done when no place is given. */
+        reveal?: boolean;
       },
     ) => {
       if (!opts?.ephemeral) pushHistory();
@@ -1125,10 +1207,11 @@ export function CanvasViewportStage({
       setSelectedBlockIds(new Set([id]));
       setSelectedEdgeId(null);
       if (opts?.edit) setEditingBlockId(id);
+      if (fallbackPos || opts?.reveal) revealBlock(block);
       if (!opts?.ephemeral) scheduleSave();
       return id;
     },
-    [commitBlocks, pageId, pushHistory, resolveInsertPosition, scheduleSave],
+    [commitBlocks, pageId, pushHistory, resolveInsertPosition, revealBlock, scheduleSave],
   );
 
   const updateBlockPayload = useCallback(
@@ -1426,6 +1509,7 @@ export function CanvasViewportStage({
               w: imageBox?.w ?? 360,
               h: imageBox?.h ?? 240,
               attachmentIds: [res.attachment.id],
+              reveal: true,
             },
           );
         } else if (kind === 'audio') {
@@ -1439,7 +1523,7 @@ export function CanvasViewportStage({
               sizeBytes: res.attachment.size_bytes,
               timestamps: [],
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 170, attachmentIds: [res.attachment.id] },
+            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 170, attachmentIds: [res.attachment.id], reveal: true },
           );
         } else if (kind === 'video') {
           insertBlock(
@@ -1452,7 +1536,7 @@ export function CanvasViewportStage({
               sizeBytes: res.attachment.size_bytes,
               timestamps: [],
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 340, h: 260, attachmentIds: [res.attachment.id] },
+            { wx: pos?.wx, wy: pos?.wy, w: 340, h: 260, attachmentIds: [res.attachment.id], reveal: true },
           );
         }
       } catch {
@@ -1478,7 +1562,7 @@ export function CanvasViewportStage({
         });
         if (kind === 'file') return;
         const { type, payload, w, h, attachmentIds } = fileBlockContent(probe, res.attachment);
-        insertBlock(type, payload, { wx: pos?.wx, wy: pos?.wy, w, h, attachmentIds, sourceUri: probe.uri });
+        insertBlock(type, payload, { wx: pos?.wx, wy: pos?.wy, w, h, attachmentIds, sourceUri: probe.uri, reveal: true });
       } catch {
         setNoticeError(t('notes.save_failed'));
       }
@@ -1992,47 +2076,13 @@ export function CanvasViewportStage({
   }, [commitViewport, scheduleViewportSave, stageSize.h, stageSize.w]);
 
   const revealTableCell = (cell: HTMLElement) => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const area = stage.getBoundingClientRect();
     const rect = cell.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    // Measure in screen pixels so the pan also works at non-default zoom.
-    const inset = 6;
-    const left = area.left + inset;
-    const right = area.right - inset;
-    const dx = rect.width > right - left
-      ? (left + right - rect.left - rect.right) / 2
-      : Math.max(left - rect.left, Math.min(0, right - rect.right));
-    let top = area.top + inset;
-    let bottom = area.bottom - inset;
-    for (const overlay of stage.querySelectorAll(':scope > [data-canvas-ui-overlay]')) {
-      const box = overlay.getBoundingClientRect();
-      if (box.right <= rect.left + dx || box.left >= rect.right + dx) continue;
-      if (box.top - area.top < area.bottom - box.bottom) {
-        top = Math.max(top, box.bottom + inset);
-      } else {
-        bottom = Math.min(bottom, box.top - inset);
-      }
-    }
-    const dy = rect.height > bottom - top
-      ? (top + bottom - rect.top - rect.bottom) / 2
-      : Math.max(top - rect.top, Math.min(0, bottom - rect.bottom));
-    let finalDy = dy;
-    const tableToolbar = cell
+    const toolbar = cell
       .closest('[data-testid="canvas-block-table"]')
-      ?.querySelector<HTMLElement>('[data-canvas-table-toolbar]');
-    if (tableToolbar) {
-      const tbRect = tableToolbar.getBoundingClientRect();
-      const combinedTop = Math.min(tbRect.top, rect.top);
-      const combinedBottom = Math.max(tbRect.bottom, rect.bottom);
-      if (tbRect.height > 0 && combinedBottom - combinedTop <= bottom - top) {
-        finalDy = Math.max(top - combinedTop, Math.min(0, bottom - combinedBottom));
-      }
-    }
-    if (!dx && !finalDy) return;
-    commitViewport((vp) => ({ ...vp, x: vp.x + dx, y: vp.y + finalDy }));
-    scheduleViewportSave();
+      ?.querySelector('[data-canvas-table-toolbar]')
+      ?.getBoundingClientRect();
+    panBy(shiftIntoView(rect, toolbar?.height ? toolbar : undefined));
   };
 
   // A text block can be shorter or taller than its stored box. Measure it once,
@@ -2657,11 +2707,58 @@ export function CanvasViewportStage({
     };
   };
 
+  /** Where a drag began on the page, however far the page has moved since. */
+  const dragOrigin = (drag: DragState) => {
+    const area = stageRef.current?.getBoundingClientRect();
+    const { x, y, zoom } = drag.startViewport;
+    return {
+      wx: (drag.startClientX - (area?.left ?? 0) - x) / zoom,
+      wy: (drag.startClientY - (area?.top ?? 0) - y) / zoom,
+    };
+  };
+
+  const edgePanStep = (drag: DragState) => {
+    const area = stageRef.current?.getBoundingClientRect();
+    return area && drag.pointer && drag.kind !== 'pan'
+      ? edgePanSpeed(
+        area,
+        { x: drag.startClientX, y: drag.startClientY },
+        { x: drag.pointer.clientX, y: drag.pointer.clientY },
+      )
+      : { x: 0, y: 0 };
+  };
+
+  /** Keeps the page moving while the mouse rests near an edge during a drag. */
+  const startEdgePan = () => {
+    if (edgePanFrame.current !== null) return;
+    let last = performance.now();
+    const step = (now: number) => {
+      edgePanFrame.current = null;
+      const drag = dragRef.current;
+      const speed = drag ? edgePanStep(drag) : { x: 0, y: 0 };
+      if (!drag?.pointer || (!speed.x && !speed.y)) {
+        scheduleViewportSave();
+        return;
+      }
+      const seconds = Math.min(50, Math.max(0, now - last)) / 1000;
+      last = now;
+      commitViewport((vp) => ({ ...vp, x: vp.x - speed.x * seconds, y: vp.y - speed.y * seconds }));
+      edgePanFrame.current = window.requestAnimationFrame(step);
+      handleStageMouseMoveRef.current(drag.pointer);
+    };
+    edgePanFrame.current = window.requestAnimationFrame(step);
+  };
+
   const handleStageMouseMove = (e: StagePointer) => {
+    lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
     const drag = dragRef.current;
+    if (drag) {
+      drag.pointer = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey };
+      const speed = edgePanStep(drag);
+      if (speed.x || speed.y) startEdgePan();
+    }
     if (!drag) {
-      const { wx, wy } = screenToWorld(e.clientX, e.clientY);
-      lastPointerWorldRef.current = { wx, wy };
+      const { wy } = screenToWorld(e.clientX, e.clientY);
       if (toolMode === 'insert_space') {
         setSpaceGuide({ y: wy, dy: 0 });
       }
@@ -2675,7 +2772,7 @@ export function CanvasViewportStage({
       drag.moved = true;
       setShapePreview(
         drawnShape(
-          screenToWorld(drag.startClientX, drag.startClientY),
+          dragOrigin(drag),
           screenToWorld(e.clientX, e.clientY),
           isLineShape(shapeKind),
           Boolean(e.shiftKey),
@@ -2694,8 +2791,10 @@ export function CanvasViewportStage({
       return;
     }
 
+    const from = dragOrigin(drag);
+    const cur = screenToWorld(e.clientX, e.clientY);
     if (drag.kind === 'insert_space' && drag.origPositions && drag.startWorldY !== undefined) {
-      const dyWorld = Math.round((dyScreen / viewportRef.current.zoom) / SNAP_GRID) * SNAP_GRID;
+      const dyWorld = Math.round((cur.wy - from.wy) / SNAP_GRID) * SNAP_GRID;
       if (!drag.snapshotTaken && Math.abs(dyWorld) > 0) {
         pushHistory();
         drag.snapshotTaken = true;
@@ -2716,8 +2815,8 @@ export function CanvasViewportStage({
         return;
       }
       drag.moved = true;
-      const start = screenToWorld(drag.startClientX, drag.startClientY);
-      const cur = screenToWorld(e.clientX, e.clientY);
+      const { x, y, zoom } = viewportRef.current;
+      const start = { sx: from.wx * zoom + x, sy: from.wy * zoom + y };
       setMarquee({
         x: Math.min(start.sx, cur.sx),
         y: Math.min(start.sy, cur.sy),
@@ -2741,10 +2840,10 @@ export function CanvasViewportStage({
         const clip = drag.copyOnMove
           ? buildClip(new Set(drag.blockIds), blocksRef.current, edgesRef.current, pageId)
           : null;
-        const from = clip && boundsOf(clip.blocks);
-        if (clip && from) {
+        const copied = clip && boundsOf(clip.blocks);
+        if (clip && copied) {
           const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
-          const copy = instantiateClip(clip, pageId, { wx: from.x, wy: from.y }, maxZ + 1);
+          const copy = instantiateClip(clip, pageId, { wx: copied.x, wy: copied.y }, maxZ + 1);
           commitBlocks((prev) => [...prev, ...copy.blocks]);
           commitEdges((prev) => [...prev, ...copy.edges]);
           drag.blockIds = copy.blocks.map((b) => b.id);
@@ -2756,10 +2855,7 @@ export function CanvasViewportStage({
       }
       const start = boundsOf([...drag.origPositions.values()]);
       if (!start) return;
-      const free = {
-        dx: dxScreen / viewportRef.current.zoom,
-        dy: dyScreen / viewportRef.current.zoom,
-      };
+      const free = { dx: cur.wx - from.wx, dy: cur.wy - from.wy };
       const delta = e.shiftKey ? constrainToAxis(free.dx, free.dy) : free;
       let nextGuides: SnapGuide[] = [];
       // Ctrl places blocks freely.
@@ -2801,8 +2897,6 @@ export function CanvasViewportStage({
       }
       const orig = drag.origPositions.get(targetId);
       if (!orig) return;
-      const dxWorld = dxScreen / viewportRef.current.zoom;
-      const dyWorld = dyScreen / viewportRef.current.zoom;
       const targetBlock = blocksRef.current.find((b) => b.id === targetId);
       const handle = drag.resizeHandle ?? 'se';
       const isText = targetBlock?.block_type === 'text';
@@ -2812,7 +2906,7 @@ export function CanvasViewportStage({
         : e.shiftKey && !isText ? orig.w / orig.h : null;
       const isShape = targetBlock?.block_type === 'shape';
       const minH = isShape ? 24 : isText ? 44 : drag.aspectRatio ? 80 : 96;
-      const next = resizeRect(orig, handle, dxWorld, dyWorld, {
+      const next = resizeRect(orig, handle, cur.wx - from.wx, cur.wy - from.wy, {
         minW: isShape ? 24 : drag.aspectRatio ? 120 : 160,
         minH: /[ns]/.test(handle) ? minH : Math.min(minH, orig.h),
         grid: e.ctrlKey ? 0 : SNAP_GRID,
@@ -2825,10 +2919,9 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'edge' && drag.fromBlockId) {
-      const from = blockMap.get(drag.fromBlockId);
-      if (!from) return;
-      const p1 = portPoint(from, drag.fromPort ?? 'right');
-      const cur = screenToWorld(e.clientX, e.clientY);
+      const source = blockMap.get(drag.fromBlockId);
+      if (!source) return;
+      const p1 = portPoint(source, drag.fromPort ?? 'right');
       drag.curWorldX = cur.wx;
       drag.curWorldY = cur.wy;
       setEdgePreview({ x1: p1.x, y1: p1.y, x2: cur.wx, y2: cur.wy });
@@ -2846,7 +2939,7 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'draw_shape') {
-      const start = screenToWorld(drag.startClientX, drag.startClientY);
+      const start = dragOrigin(drag);
       const line = isLineShape(shapeKind);
       // A click places one of a usual size. The last move may not have been rendered yet, so
       // the shape is worked out from where the mouse was released, not from the preview.
@@ -2876,10 +2969,10 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'marquee') {
-      const dragDist = Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY);
+      const start = dragOrigin(drag);
+      const end = screenToWorld(e.clientX, e.clientY);
+      const dragDist = Math.hypot(end.wx - start.wx, end.wy - start.wy) * viewportRef.current.zoom;
       if (drag.moved && dragDist >= 8) {
-        const start = screenToWorld(drag.startClientX, drag.startClientY);
-        const end = screenToWorld(e.clientX, e.clientY);
         const area = {
           x: Math.min(start.wx, end.wx),
           y: Math.min(start.wy, end.wy),
@@ -2917,6 +3010,8 @@ export function CanvasViewportStage({
         // The other selected blocks would be deleted along with this one after leaving the text.
         setSelectedBlockIds(new Set([drag.clickToEditBlockId]));
         setEditingBlockId(drag.clickToEditBlockId);
+      } else if (drag.kind === 'move' && !drag.moved && drag.onClickSelect) {
+        setSelectedBlockIds((prev) => new Set(drag.onClickSelect!(prev)));
       } else if (drag.snapshotTaken) {
         scheduleSave();
       }
@@ -2939,8 +3034,9 @@ export function CanvasViewportStage({
         })
         .sort((a, b) => spatialRef.current.compare(b, a));
       const targetId = candidates[0]?.id ?? null;
+      const origin = dragOrigin(drag);
       const farEnough =
-        Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) >= 24;
+        Math.hypot(cur.wx - origin.wx, cur.wy - origin.wy) * viewportRef.current.zoom >= 24;
       if (drag.reconnect) {
         const { edgeId, end } = drag.reconnect;
         const target = targetId ? blockMap.get(targetId) : undefined;
@@ -3059,6 +3155,10 @@ export function CanvasViewportStage({
     }
     return true;
   }, [commitBlocks, commitEdges, commitViewport]);
+
+  useEffect(() => () => {
+    if (edgePanFrame.current !== null) window.cancelAnimationFrame(edgePanFrame.current);
+  }, []);
 
   // Release drags cleanly even when mouse is released outside the stage or window blurs.
   useEffect(() => {
@@ -3224,6 +3324,7 @@ export function CanvasViewportStage({
         wy: placed.y,
         w: placed.w,
         h,
+        reveal: true,
       });
       if (frame && !isBlockLocked(frame.payload_json)) {
         const neededH =
@@ -3239,7 +3340,7 @@ export function CanvasViewportStage({
       coalescedGrowSnapshotBlockRef.current = newId;
       return;
     }
-    const newId = insertBlock(link ? 'link' : 'table', payload, { ...base, w, h });
+    const newId = insertBlock(link ? 'link' : 'table', payload, { ...base, w, h, reveal: true });
     if (rows) {
       markUserGrowBlock(newId);
       coalescedGrowSnapshotBlockRef.current = newId;
@@ -3539,15 +3640,35 @@ export function CanvasViewportStage({
         e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(240, stageSize.h) : 1;
       const dx = e.deltaX * modeScale;
       const dy = e.deltaY * modeScale;
+      const drag = dragRef.current;
+      if (drag?.kind === 'pan') {
+        e.preventDefault();
+        return;
+      }
+      // What is being dragged stays under the mouse while the page moves.
+      const follow = () => {
+        if (drag?.pointer) handleStageMouseMoveRef.current(drag.pointer);
+      };
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const rect = el.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
-        const clampedDelta = Math.max(-240, Math.min(240, dy));
-        const factor = Math.exp(-clampedDelta * 0.005);
-        zoomAt((zoom) => zoom * factor, sx, sy);
-      } else if (e.shiftKey && Math.abs(dx) < 0.5 && dy !== 0) {
+        zoomAt((zoom) => zoom * wheelZoomFactor(dy), sx, sy);
+        follow();
+        return;
+      }
+      // A gesture stays with what it began on. Otherwise panning across a long card would get
+      // stuck in it, and reaching the end of a card would throw the page away.
+      const now = performance.now();
+      const gesture = wheelGesture.current;
+      const target = e.target instanceof Element ? e.target : null;
+      const sideways = e.shiftKey && Math.abs(dx) < 0.5;
+      const continues = now - gesture.at < WHEEL_GESTURE_MS && (!gesture.scroller || gesture.scroller.contains(target));
+      if (!continues) gesture.scroller = scrollerUnder(target, el, sideways ? dy : dx, sideways ? 0 : dy);
+      gesture.at = now;
+      if (gesture.scroller && !drag) return;
+      if (e.shiftKey && Math.abs(dx) < 0.5 && dy !== 0) {
         e.preventDefault();
         commitViewport((vp) => ({
           ...vp,
@@ -3555,9 +3676,6 @@ export function CanvasViewportStage({
         }));
         scheduleViewportSave();
       } else {
-        const scroll = (e.target as HTMLElement | null)?.closest?.('.overflow-auto, .overflow-y-auto, textarea');
-        if (scroll && el.contains(scroll) && (scroll.scrollHeight > scroll.clientHeight ||
-            scroll.scrollWidth > scroll.clientWidth)) return;
         e.preventDefault();
         commitViewport((vp) => ({
           ...vp,
@@ -3566,6 +3684,7 @@ export function CanvasViewportStage({
         }));
         scheduleViewportSave();
       }
+      follow();
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -3704,7 +3823,7 @@ export function CanvasViewportStage({
           const kind = classifyMediaKind(probe.mime, probe.title);
           if (kind === 'file') {
             const { type, payload, w, h } = fileBlockContent(probe, null);
-            insertBlock(type, payload, { wx: pos.wx, wy: pos.wy, w, h, sourceUri: probe.uri });
+            insertBlock(type, payload, { wx: pos.wx, wy: pos.wy, w, h, sourceUri: probe.uri, reveal: true });
           } else if (
             (kind === 'audio' || kind === 'video') &&
             probe.size_bytes > getLargeMediaThresholdBytes()
@@ -3789,6 +3908,8 @@ export function CanvasViewportStage({
       setEdges(edgesRef.current);
       setSelectedBlockIds(new Set(copy.blocks.map((b) => b.id)));
       setSelectedEdgeId(null);
+      const added = boundsOf(copy.blocks);
+      if (added) revealBlock(added);
       scheduleSave();
       const withMedia = copy.blocks.filter((b) => b.attachment_ids.length > 0).map((b) => b.id);
       if (clip.pageId === pageId || withMedia.length === 0) return;
@@ -3798,7 +3919,7 @@ export function CanvasViewportStage({
         setReloadedMedia((prev) => new Set([...prev, ...withMedia]));
       }
     },
-    [flushSave, pageId, pushHistory, scheduleSave],
+    [flushSave, pageId, pushHistory, revealBlock, scheduleSave],
   );
 
   const duplicateBlocks = useCallback(
@@ -3972,7 +4093,13 @@ export function CanvasViewportStage({
       const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
       const moving = movableIds(selectedBlockIds);
       if (moving.size === 0) return;
-      pushHistory();
+      // Holding a key moves many small steps. Undo takes them back together.
+      const history = historyRef.current;
+      const last = nudgeRef.current;
+      const now = Date.now();
+      if (!last || last.ids !== selectedBlockIds || last.depth !== history.undoDepth || history.canRedo ||
+          now - last.at > 800) pushHistory();
+      nudgeRef.current = { ids: selectedBlockIds, depth: history.undoDepth, at: now };
       commitBlocks((prev) =>
         prev.map((b) =>
           moving.has(b.id)
@@ -4080,6 +4207,13 @@ export function CanvasViewportStage({
       !e.shiftKey &&
       !e.altKey &&
       editingBlockId !== block.id;
+    const wasSelected = selectedBlockIds.has(block.id);
+    // Decided on release: the same press can start dragging the whole selection.
+    const onClickSelect = opts?.forceMove || !wasSelected
+      ? undefined
+      : e.shiftKey
+        ? (prev: ReadonlySet<string>) => new Set([...prev].filter((id) => id !== block.id))
+        : e.altKey || e.ctrlKey ? undefined : () => new Set([block.id]);
     const nextSel = e.shiftKey
       ? new Set([...selectedBlockIds, block.id])
       : selectedBlockIds.has(block.id)
@@ -4102,6 +4236,7 @@ export function CanvasViewportStage({
       snapshotTaken: false,
       moved: false,
       copyOnMove: e.altKey,
+      onClickSelect,
       ...(clickToEdit ? { clickToEditBlockId: block.id } : {}),
     };
   }, [connectMode, discardEphemeralBlockIfEmpty, editingBlockId, movableIds, selectedBlockIds, spacePressed, toolMode]);
@@ -4465,6 +4600,7 @@ export function CanvasViewportStage({
       onCanvasUndo: runCanvasUndo,
       onCanvasRedo: runCanvasRedo,
       onLocalHistoryChange: editing ? setLocalEditHistory : undefined,
+      onRevealCaret: editing ? revealCaret : undefined,
       onChangePayload: (next, coalesceKey) =>
         live.current.updateBlockPayload(block.id, next, coalesceKey),
       onExitEdit: () => {
@@ -4515,7 +4651,7 @@ export function CanvasViewportStage({
   ), [
     discardEphemeralBlockIfEmpty, handleAutoHeight, handleAutoSize, handleExportTextBlockToFile,
     handleMediaPlayingChange, handleNaturalImageSize, ingestInlineImage, onEditUri, onJumpToRef,
-    onLocateInExplorer, onOpenUri, onOpenWithDefaultApp, onRelinkSource, pageId, runCanvasRedo,
+    onLocateInExplorer, onOpenUri, onOpenWithDefaultApp, onRelinkSource, pageId, revealCaret, runCanvasRedo,
     runCanvasUndo, t, trackImport,
   ]);
 
@@ -4974,7 +5110,7 @@ export function CanvasViewportStage({
         onMouseMove={handleStageMouseMove}
         onMouseUp={handleStageMouseUp}
         onMouseLeave={() => {
-          lastPointerWorldRef.current = null;
+          lastPointerRef.current = null;
           if (toolMode === 'insert_space' && !dragRef.current) setSpaceGuide(null);
         }}
         onDoubleClick={handleStageDoubleClick}

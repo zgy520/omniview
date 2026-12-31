@@ -107,6 +107,7 @@ export interface RichTextBlockProps {
   onExitEdit: () => void;
   onExportToFile?: (text: string) => void;
   onAutoHeight?: (neededHeight: number) => void;
+  onRevealCaret?: (caret: { left: number; top: number; right: number; bottom: number }) => void;
   onTextTooLarge?: () => void;
   onPasteInlineImage?: (
     bytes: Uint8Array,
@@ -489,6 +490,28 @@ function placeCaretAtPoint(root: HTMLElement, x: number, y: number): boolean {
   sel.removeAllRanges();
   sel.addRange(range);
   return true;
+}
+
+/** Keys that move the caret or change text without an input event of their own. */
+const CARET_KEYS = new Set([
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', 'Tab', 'Backspace', 'Delete',
+]);
+
+/** Where the moving end of the selection is on screen. */
+function caretRect(root: HTMLElement): DOMRect | null {
+  const sel = window.getSelection();
+  const node = sel?.focusNode;
+  if (!sel || !node || !root.contains(node)) return null;
+  const range = document.createRange();
+  range.setStart(node, sel.focusOffset);
+  range.collapse(true);
+  const box = range.getClientRects?.()[0];
+  if (box) return box;
+  // An empty line has no text to measure. Its `<br>` or the line itself does as well.
+  const near = node.nodeType === 1
+    ? node.childNodes[Math.min(sel.focusOffset, node.childNodes.length - 1)] ?? node
+    : node.parentElement;
+  return near instanceof Element && near !== root ? near.getBoundingClientRect() : null;
 }
 
 function isCaretAtStartOfElement(target: HTMLElement, sel: Selection): boolean {
@@ -883,6 +906,7 @@ export const RichTextBlock = memo(function RichTextBlock({
   onExitEdit,
   onExportToFile,
   onAutoHeight,
+  onRevealCaret,
   onTextTooLarge,
   onPasteInlineImage,
   onInlineImageAfterEdit,
@@ -963,6 +987,21 @@ export const RichTextBlock = memo(function RichTextBlock({
 
   const onAutoHeightRef = useRef(onAutoHeight);
   onAutoHeightRef.current = onAutoHeight;
+  const onRevealCaretRef = useRef(onRevealCaret);
+  onRevealCaretRef.current = onRevealCaret;
+  const revealFrame = useRef<number | null>(null);
+  // Not for the mouse, which only reaches what is in view, and not for scrolling away to look.
+  const revealCaret = useCallback(() => {
+    if (revealFrame.current !== null) return;
+    revealFrame.current = window.requestAnimationFrame(() => {
+      revealFrame.current = null;
+      const caret = editorRef.current && caretRect(editorRef.current);
+      if (caret && caret.height > 0) onRevealCaretRef.current?.(caret);
+    });
+  }, []);
+  useEffect(() => () => {
+    if (revealFrame.current !== null) window.cancelAnimationFrame(revealFrame.current);
+  }, []);
   const onActiveFormatsChangeRef = useRef(onActiveFormatsChange);
   onActiveFormatsChangeRef.current = onActiveFormatsChange;
   const onCanvasUndoRef = useRef(onCanvasUndo);
@@ -1146,6 +1185,7 @@ export const RichTextBlock = memo(function RichTextBlock({
       if (!placed && cur.text.length > 0) {
         placeCaretAtEnd(el);
       }
+      if (!placed) revealCaret();
       lastSyncedCaretRef.current = getCaretCharOffset(el);
       syncActiveFormats();
       measureHeight();
@@ -3150,6 +3190,7 @@ export const RichTextBlock = memo(function RichTextBlock({
           }}
           onCompositionUpdate={() => {
             measureHeight();
+            revealCaret();
           }}
           onCompositionEnd={() => {
             composingRef.current = false;
@@ -3158,6 +3199,7 @@ export const RichTextBlock = memo(function RichTextBlock({
             syncDomToPayload(false);
           }}
           onInput={() => {
+            revealCaret();
             if (composingRef.current) return;
             gatherAtCaret();
             if (runLiveMarkdownTrigger()) return;
@@ -3182,6 +3224,7 @@ export const RichTextBlock = memo(function RichTextBlock({
             syncDomToPayload(false);
           }}
           onPaste={(ev) => {
+            revealCaret();
             const images = pastedImages(ev.clipboardData);
             if (images.length > 0) {
               const hasText = lastSyncedTextRef.current.trim().length > 0 || (editorRef.current?.textContent ?? '').trim().length > 0;
@@ -3297,6 +3340,8 @@ export const RichTextBlock = memo(function RichTextBlock({
             ) {
               return;
             }
+            // Handled below or by the browser, but in place by the next frame either way.
+            if (CARET_KEYS.has(ev.key) || ((ev.ctrlKey || ev.metaKey) && /^Key[ZY]$/.test(ev.code))) revealCaret();
             if (
               ev.key === 'ArrowRight' &&
               !ev.shiftKey &&
