@@ -92,19 +92,22 @@ const LANGUAGE_LABELS: Record<EditorLanguageId, string> = {
   sql: 'SQL',
 };
 
+// Editor titles are decoded file names. A literal '#' or '?' is part of the name.
+function editorBaseName(fileName: string): string {
+  return (fileName.split(/[/\\]/).pop() ?? fileName).toLowerCase();
+}
+
 export function extractFileExtension(fileName: string): string {
-  const clean = fileName.split(/[?#]/)[0] ?? '';
-  const base = clean.split(/[/\\]/).pop() ?? clean;
+  const base = editorBaseName(fileName);
   const dot = base.lastIndexOf('.');
   if (dot <= 0 || dot === base.length - 1) {
-    return base.toLowerCase();
+    return base;
   }
-  return base.slice(dot + 1).toLowerCase();
+  return base.slice(dot + 1);
 }
 
 export function resolveEditorLanguage(fileName: string): EditorLanguageId {
-  const clean = fileName.split(/[?#]/)[0] ?? '';
-  const base = (clean.split(/[/\\]/).pop() ?? clean).toLowerCase();
+  const base = editorBaseName(fileName);
   if (base === 'cargo.lock') return 'toml';
   if (base === '.env' || base.startsWith('.env.')) return 'ini';
   const ext = extractFileExtension(base);

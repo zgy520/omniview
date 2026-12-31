@@ -2997,6 +2997,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(screen.getByTestId('editor-transforms-toggle'));
     await screen.findByTestId('editor-transforms-list');
     assertNoLayoutViolations();
+    const target = `copy #1-${LONG_FILE}.md`;
+    const uri = `file:///D:/samples/${encodeURIComponent(target)}`;
+    vi.spyOn(editorClient, 'pickSaveUri').mockResolvedValue(uri);
+    vi.spyOn(editorClient, 'saveAs').mockResolvedValue({
+      status: 'conflict', title: target, uri, size_bytes: 20, baseline: null,
+      conflict_diff: [], conflict_truncated: false,
+    });
+    fireEvent.click(screen.getByTestId('editor-save-as-btn'));
+    expect(await screen.findByTestId('editor-conflict-modal')).toHaveTextContent(target);
+    assertNoLayoutViolations();
     unmount();
     clearAllEditorSessionCaches();
     document.documentElement.dir = 'ltr';

@@ -661,6 +661,7 @@ export function LightweightTextEditor({
   } | null>(null);
   const [conflict, setConflict] = useState<{
     targetUri: string | null;
+    title: string;
     rows: EditorDiffRow[];
     truncated: boolean;
   } | null>(null);
@@ -1002,6 +1003,7 @@ export function LightweightTextEditor({
         if (res.status === 'conflict') {
           setConflict({
             targetUri: targetUri ? res.uri : null,
+            title: res.title,
             rows: res.conflict_diff,
             truncated: res.conflict_truncated,
           });
@@ -3380,7 +3382,7 @@ export function LightweightTextEditor({
 
       {conflict && (
         <EditorConflictModal
-          title={title}
+          title={conflict.title}
           rows={conflict.rows}
           truncated={conflict.truncated}
           busy={saving}

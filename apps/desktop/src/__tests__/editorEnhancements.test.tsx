@@ -93,6 +93,16 @@ describe('P2-05 editor enhancements', () => {
     expect(resolveConfigKind('readme.txt')).toBeNull();
   });
 
+  it('uses the full display name for language detection and JSON diagnostics', () => {
+    expect(resolveEditorLanguage('plan #1.MD')).toBe('markdown');
+    expect(resolveEditorLanguage('foo#1.ts')).toBe('typescript');
+    expect(resolveEditorLanguage('foo.md#1.txt')).toBe('plain');
+    expect(resolveEditorLanguage('foo.md#1')).toBe('plain');
+    expect(resolveConfigKind('bad#1.json')).toBe('json');
+    expect(resolveConfigKind('draft.json#1.jsonc')).toBeNull();
+    expect(resolveConfigKind('events?1.jsonl')).toBeNull();
+  });
+
   it('validates JSON with diagnostics drawer jump, format/minify, and invalid alert', async () => {
     vi.mocked(editorClient.validateConfig).mockResolvedValue({
       valid: false,

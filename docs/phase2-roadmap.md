@@ -14,7 +14,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 画布连线：[目标锚点显现与磁吸预览](#phase2-canvas-connector-anchors)已实施并自测，待 Windows 人工 QA。
 - 连线文本框：[默认圆角卡片线框](#phase2-canvas-connected-text-border)已实施并自测，待 Windows 人工 QA。
 - 连线细节收口：[预览层级、重连去重、斜边锚点、分区框目标与就地标签](#phase2-canvas-connector-polish)已实施并自测，待 Windows 人工 QA。
-- 轻量编辑器：[专项 E2E](#phase2-editor-e2e-review)查出另存冲突框误报文件名、含 `#` 的文件语言误判，待修复。
+- 轻量编辑器：[专项 E2E](#phase2-editor-e2e-review)发现的另存冲突目标名、含 `#` 文件语言误判均已修复，自测通过，待 Windows 人工 QA。
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 
@@ -60,7 +60,15 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件；未运行全量 Vitest/E2E；未做 Windows 真机复验。
 
 <a id="phase2-editor-e2e-review"></a>
-### P2-70 · 轻量编辑专项 E2E（2026-12-31，发现两项缺陷，未验收）
+### P2-70 · 轻量编辑专项 E2E（2026-12-31，两项缺陷已修复，待 Windows 人工 QA）
+
+**修复复验**　冲突框展示 Rust 随本次差异返回的目标标题，保留原有版本检查与二次确认。语言与配置诊断按完整显示文件名解析，保留字面量 `#` 和 `?`。ADR-010 01/05/08/10/15：仅调整按需加载的编辑器，未改变查看器、写入策略、恢复间隔、IPC、存储或依赖。
+
+- 原扩展检查 88/88，含此前失败的 7 例。首次跨模块回归 27/28，重开画布时 Ctrl+F 早于目标页挂载。测试改为等目标页就绪，保留搜索栏断言。最终 28/28，新增两条和画布联动用例连跑三轮 9/9。编辑器、恢复与布局 Vitest 140/140，TypeScript、架构及七语检查通过。
+- 独立 Windows Release 实测含 `#` 的 Markdown 粘贴 PNG/JPEG/WebP、落盘和预览通过，外部再次改写与独占锁测试通过。粘贴事件由驱动生成，另存选择器由浏览器测试替代。未打包或做正式性能验收。自动审批拒绝清理本次构建中间文件，保留 `target/review-p271/release/`。
+- 复跑 `node tests/e2e/run.mjs phase2-editor-overwrite-target phase2-editor-hash-filenames phase2-synergy-and-ux-regressions`。本机证据位于 `tests/.generated/editor-hash/` 及 `tests/.generated/review-p271/native-*/report.json`。
+
+**修复前记录**
 
 范围为 P2-04/05/23/49/66 及相关工作区操作。仅修改测试和验收文档，未修改应用、依赖、存储或 IPC。复验步骤见[人工 QA](manual-qa.md#phase2-editor-e2e-review)。
 

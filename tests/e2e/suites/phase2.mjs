@@ -169,6 +169,67 @@ export const phase2 = [
     },
   },
   {
+    name: 'phase2-editor-overwrite-target',
+    checks: ['P2-70:4'],
+    async run(ui, app) {
+      const source = await editFixture(ui, app, 'source.txt', 'original');
+      const name = '副本 #1.txt';
+      const target = new URL(app.fixture(encodeURIComponent(name)));
+      await writeFile(target, 'disk v1', { flag: 'wx' });
+      const saveAs = async () => {
+        app.pick('editor_pick_save_uri', target.href);
+        await ui.hit('editor-more-menu-btn');
+        await ui.hit('editor-save-as-btn');
+      };
+      const dialog = "text(id('editor-conflict-modal'))";
+      const checkConflict = async version => {
+        await ui.expect('overwrite names the destination and shows its current version',
+          `${dialog}.includes(${JSON.stringify(name)}) && ${dialog}.includes('${version}')`);
+        if (await readFile(target, 'utf8') !== version) throw Error('Destination overwritten before confirmation');
+      };
+      await ui.ctrl('a');
+      await ui.type('edited');
+      await saveAs();
+      await checkConflict('disk v1');
+      await ui.hit('editor-conflict-cancel');
+      await ui.expect('cancel keeps the original draft', "visible(tab('source.txt')) && q('.cm-content').textContent === 'edited'");
+      await ui.ctrl('n');
+      await ui.wait("active() === q('.cm-content') && !q('.cm-content').textContent");
+      await ui.type('from draft');
+      await saveAs();
+      await checkConflict('disk v1');
+      await writeFile(target, 'disk v2');
+      await ui.hit('editor-conflict-force-overwrite');
+      await checkConflict('disk v2');
+      await ui.hit('editor-conflict-force-overwrite');
+      await ui.wait(`visible(tab(${JSON.stringify(name)})) && !id('editor-conflict-modal')`);
+      if (await readFile(source, 'utf8') !== 'original' || await readFile(target, 'utf8') !== 'from draft') {
+        throw Error('Unexpected file contents after overwrite');
+      }
+    },
+  },
+  {
+    name: 'phase2-editor-hash-filenames',
+    checks: ['P2-70:5'],
+    async run(ui, app) {
+      for (const [name, language] of [
+        ['plan #1.md', 'markdown'], ['bad#1.json', 'json'], ['foo#1.ts', 'typescript'], ['foo.md#1.txt', 'plain'],
+      ]) {
+        const encoded = encodeURIComponent(name);
+        await writeFile(new URL(app.fixture(encoded)), '{"missingValue":}', { flag: 'wx' });
+        await ui.open(encoded);
+        await ui.wait(`visible(tab(${JSON.stringify(name)})) && text(document.body).includes('missingValue')`);
+        await ui.ctrl('e');
+        await ui.expect(`language for ${name}`, `id('editor-language-badge')?.value === '${language}'`);
+        await ui.expect('Markdown tools follow the final extension',
+          `!!visible(id('editor-md-preview-toggle')) === ${language === 'markdown'}`);
+        if (language === 'json') await ui.hit('editor-diagnostics-pill');
+        await ui.ctrl('w');
+        await ui.wait("!id('lightweight-text-editor')");
+      }
+    },
+  },
+  {
     name: 'phase2-editor-reload-encoding',
     checks: ['P2-13:7', 'P2-49:2'],
     async run(ui, app) {
@@ -1603,6 +1664,8 @@ export const phase2 = [
       await ui.click(`id('home-open-notes-btn')`);
       await ui.expect('canvas re-opened', `visible(id('notes-canvas-workspace'))`, 8000);
       await ui.click(`id('notes-page-item-${page2Id}')`);
+      // Switching pages remounts the stage and its search controller.
+      await ui.wait(`id('notes-canvas-stage')?.dataset.fileCanvas === '${page2Id}'`);
       await ui.ctrl('f');
       await ui.expect('Ctrl+F from sidebar opens canvas search', `visible(id('canvas-search-bar'))`);
       await ui.key('Escape');
