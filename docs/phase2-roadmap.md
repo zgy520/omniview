@@ -9,7 +9,42 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
 - 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)（`b6ee2636`）已提交至本地 `master`（未推送/未发布）；[画布行内代码与代码块重构](#phase2-inline-code-ux)已完成实施与自动化自测，待 Windows 人工 QA（`P2-60` 本地提交，未推送/未发布）。
-- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)已实施并自测，待 Windows 人工 QA。复审提出的包 B（视口与操作手感）、包 C（性能）、包 D（细节打磨）尚未批准。
+- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）与[包 C 性能](#phase2-canvas-performance)已实施并自测，待 Windows 人工 QA。包 B（视口与操作手感）、包 D（细节打磨）尚未批准。
+
+<a id="phase2-canvas-performance"></a>
+### P2-62 · 画布性能 · 复审包 C（2026-12-31，自测通过，待 Windows 人工 QA）
+
+用户批准包 C 后实施（零新增依赖、零迁移、零 IPC 契约变更、零新增词条）。[人工复验](manual-qa.md#phase2-canvas-performance)。
+
+| 编号 | 原因 | 现在的行为 | 涉及文件 |
+| --- | --- | --- | --- |
+| C1 | 每块常驻约 5 个透明按钮和缩放角，浏览器每帧为它们分层 | 只在悬停、选中、编辑或连线模式下挂载。未选中的块不再占用 Tab 停靠点 | `CanvasViewportStage.tsx`、`CanvasPorts.tsx` |
+| C2 | 四周各预渲染一屏，缩小后挂载数百块 | 100% 及以上不变，仍为一屏。缩小时预渲染范围随页面一起缩小 | `CanvasViewportStage.tsx` |
+| C3 | 选中状态一变，所有已挂载的块及其内容都重渲染 | 只更新相关的块。移动块时不重渲染内容，只重画与它相连的线 | `CanvasViewportStage.tsx`、`CanvasEdgeLayer.tsx` |
+| C4 | 表格每次按键逐格交替写入和测量高度 | 只测内容有变化的单元格，先统一写、再统一读 | `TableBlock.tsx` |
+
+测量环境为无头 Chrome，1,000 个混合块、400 条连线，每项取三次中最低值，单位为每帧或每次操作的主线程毫秒数。仅用于前后对比，不代表 WebView2 实际帧率。
+
+| 操作 | 改动前 | 改动后 |
+| --- | --- | --- |
+| 100% 平移 / 选中 / 拖动 | 8 / 30 / 20 | 5 / 12 / 11 |
+| 26% 平移 / 选中 / 拖动 | 94 / 211 / 113 | 14 / 12 / 12 |
+| 26% 全选后拖动 | 327 | 97～129 |
+| 26% 已挂载的块 / 块上的按钮 | 546 / 2,856 | 208 / 53 |
+| 50×6 表格每次按键（布局次数） | 293（302） | 23（3） |
+
+- **自决细节**：
+  - 手柄随按需挂载取消淡入淡出。
+  - 改动前后都存在的问题一并修复：鼠标从未选中的块慢慢移向拖柄时，经过空隙拖柄即消失，无法触及。现以透明过渡带连接。
+  - 移动块时只与已挂载的块对齐，缩小后对齐参照随预渲染范围减少，屏幕内不变。
+- **契约与依赖**：无新增 Rust/npm 依赖、数据库迁移、IPC 命令或 DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动局限于按需加载的画布视图模块，不影响冷启动与纯查看路径。安装包体积未测量。
+- **存量失败用例**：P2-61 记录的 3 条 E2E 均为用例过期，已更新。`excerpt-office-and-picture`、`notes-beside-reading` 依赖浏览器滚动舞台，P2-56 已禁止，改用滚轮平移。`phase2-canvas-failed-switch-retry` 仍要求保存失败时搜索报错，P2-55 已改为不阻断。`notesCanvas.test.tsx` 有一条在机器繁忙时会被 P2-61 的自动重试干扰，改为持续失败直到放行。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py`：通过，0 违规。
+  - 全量 Vitest：1894/1895 通过。唯一失败为 `phase2Integration.test.tsx` 的存量问题（P2-57 已记录）。新增 3 条，覆盖重渲染范围、预渲染范围和表格测量次数。
+  - 画布、笔记与摘录 E2E 48 条，全量一轮 47 条通过。新增的 `phase2-canvas-grips-on-demand` 因所选块在 200% 下超出屏幕而失败，更正后单独运行通过。过渡带最后一次调整后，重跑了手柄、缩放、连线、分区框和表格相关的 6 条，未再跑全量 E2E。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件。未做 WebView2 真机、GPU 合成和高刷新率屏幕复验。
 
 <a id="phase2-canvas-content-safety"></a>
 ### P2-61 · 画布内容防丢失 · 复审包 A（2026-12-31，自测通过，待 Windows 人工 QA）

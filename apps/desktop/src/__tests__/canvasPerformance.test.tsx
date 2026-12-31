@@ -1,8 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import type { CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot } from '../generated/core';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
+import { registerCanvasBlock } from '../components/canvas/blockRegistry';
+import { TableBlock } from '../components/canvas/blocks/TableBlock';
 import { CanvasViewportStage } from '../components/canvas/CanvasViewportStage';
 import { SpatialGridIndex } from '../components/canvas/spatialIndex';
 import { notesClient } from '../services/notesClient';
@@ -207,6 +210,104 @@ describe('P2-09 canvas performance, culling & open export', () => {
       expect(container.querySelectorAll('[data-block-id]')).toHaveLength(mountedBlocks.length);
     } finally {
       HTMLElement.prototype.getBoundingClientRect = origGetRect;
+    }
+  });
+
+  it('renders only the blocks a gesture touches, and their grips only when needed', async () => {
+    const renders = new Map<string, number>();
+    const stop = registerCanvasBlock({
+      type: 'qa.counter',
+      render: ({ block }) => {
+        renders.set(block.id, (renders.get(block.id) ?? 0) + 1);
+        return <span>{block.id}</span>;
+      },
+    });
+    const snap = buildStressSnapshot(12, 3);
+    snap.blocks = snap.blocks.map((b, i) => ({ ...b, block_type: 'qa.counter', x: (i % 4) * 300, y: Math.floor(i / 4) * 240 }));
+    const { container } = await renderWithI18n(
+      <CanvasViewportStage viewId="view-count" pageSnapshot={snap} sidebarOpen={false} onToggleSidebar={() => {}} />,
+    );
+    const byId = (id: string) => container.querySelector<HTMLElement>(`[data-block-id="${id}"]`)!;
+    const changed = (run: () => void) => {
+      renders.clear();
+      run();
+      return [...renders.keys()].sort();
+    };
+    const press = (id: string) => {
+      fireEvent.mouseDown(byId(id), { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.mouseUp(window, { clientX: 10, clientY: 10 });
+    };
+    expect(renders.size).toBe(12);
+    expect(container.querySelectorAll('[data-block-id] button')).toHaveLength(0);
+
+    expect(changed(() => press('blk-1'))).toEqual(['blk-1']);
+    expect(container.querySelectorAll('[data-testid="canvas-block-drag-handle"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid^="canvas-block-port-"]')).toHaveLength(4);
+    expect(changed(() => press('blk-6'))).toEqual(['blk-1', 'blk-6']);
+
+    // A block that is moved keeps what is in it as it was.
+    const left = byId('blk-6').style.left;
+    expect(changed(() => {
+      fireEvent.mouseDown(byId('blk-6'), { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.mouseMove(window, { clientX: 90, clientY: 10 });
+      fireEvent.mouseUp(window, { clientX: 90, clientY: 10 });
+    })).toEqual([]);
+    expect(byId('blk-6').style.left).not.toBe(left);
+
+    fireEvent.click(screen.getByTestId('canvas-connect-toggle'));
+    expect(container.querySelectorAll('[data-testid^="canvas-block-port-"]')).toHaveLength(48);
+    stop();
+  });
+
+  it('keeps a full screen ready at 100% and mounts fewer blocks around a page seen from afar', async () => {
+    const snap = buildStressSnapshot(1000, 0);
+    const mounted = async (zoom: number) => {
+      const { container, unmount } = await renderWithI18n(
+        <CanvasViewportStage viewId={`view-far-${zoom}`} pageSnapshot={{ ...snap, viewport: { x: -2000 * zoom, y: -2000 * zoom, zoom } }}
+          sidebarOpen={false} onToggleSidebar={() => {}} />,
+      );
+      const boxes = [...container.querySelectorAll<HTMLElement>('[data-block-id]')]
+        .map((el) => ({ x: parseFloat(el.style.left), y: parseFloat(el.style.top) }));
+      unmount();
+      return { count: boxes.length, left: Math.min(...boxes.map((b) => b.x)) };
+    };
+    // The stage is 1200 x 720 here.
+    const near = await mounted(1);
+    expect(near.left).toBeLessThanOrEqual(2000 - 1200 + 320);
+    const far = await mounted(0.25);
+    expect(far.left).toBeGreaterThanOrEqual(2000 - 1200 - 280);
+    // Three screens each way would be all 1,000.
+    expect(far.count).toBeLessThan(650);
+  });
+
+  it('measures only the row that is typed in, and never between two writes', async () => {
+    const order: string[] = [];
+    const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight')!;
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        order.push('read');
+        return this.value.length > 8 ? 60 : 20;
+      },
+    });
+    const Table = () => {
+      const [json, setJson] = useState(JSON.stringify({ rows: Array.from({ length: 20 }, () => ['a', 'b', 'c']) }));
+      return <TableBlock payloadJson={json} editing onChangePayload={setJson} onExitEdit={() => {}} />;
+    };
+    try {
+      await renderWithI18n(<Table />);
+      expect(order).toHaveLength(60);
+      order.length = 0;
+      const cell = screen.getByTestId('canvas-table-cell-3-1') as HTMLTextAreaElement;
+      fireEvent.change(cell, { target: { value: 'much longer text' } });
+      expect(order).toHaveLength(1);
+      expect(cell.style.height).toBe('60px');
+      fireEvent.change(cell, { target: { value: 'b' } });
+      expect(cell.style.height).toBe('32px');
+      expect(screen.getByTestId('canvas-table-cell-4-1').style.height).toBe('32px');
+    } finally {
+      Reflect.deleteProperty(HTMLTextAreaElement.prototype, 'scrollHeight');
+      expect(Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight')).toEqual(scroll);
     }
   });
 

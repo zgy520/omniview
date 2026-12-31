@@ -165,7 +165,8 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     vi.mocked(notesClient.loadPage).mockResolvedValue({
       page, viewport: { x: 0, y: 0, zoom: 1 }, blocks: [], edges: [],
     });
-    vi.mocked(notesClient.savePagePatch).mockRejectedValueOnce(new Error('write'));
+    // Fails until told otherwise: a failed save is tried again by itself after two seconds.
+    vi.mocked(notesClient.savePagePatch).mockRejectedValue(new Error('write'));
     await renderWithI18n(<NotesCanvasWorkspace viewId="failed-save" />);
     fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
     const editor = await screen.findByTestId('canvas-block-textarea');
@@ -176,6 +177,7 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     await waitFor(() => expect(screen.getByTestId('canvas-save-status')).toHaveTextContent(/failed/i));
     expect(notesClient.loadPage).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('canvas-richtext-rendered')).toHaveTextContent('only copy');
+    vi.mocked(notesClient.savePagePatch).mockResolvedValue(undefined);
     fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
     await waitFor(() => expect(notesClient.loadPage).toHaveBeenCalledWith('pg-2'));
   });

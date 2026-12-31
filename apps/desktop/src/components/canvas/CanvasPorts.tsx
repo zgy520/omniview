@@ -10,12 +10,11 @@ const PORT_CLASS: Record<PortSide, string> = {
 };
 
 export interface CanvasPortsProps {
-  visible: boolean;
   onStart: (ev: MouseEvent, side: PortSide) => void;
 }
 
 /** The four dots a connector is dragged from. */
-export function CanvasPorts({ visible, onStart }: CanvasPortsProps) {
+export function CanvasPorts({ onStart }: CanvasPortsProps) {
   const { t } = useTranslation('common');
   return PORT_SIDES.map((side) => (
     <button
@@ -25,11 +24,7 @@ export function CanvasPorts({ visible, onStart }: CanvasPortsProps) {
       data-testid={`canvas-block-port-${side}`}
       onMouseDown={(ev) => onStart(ev, side)}
       style={{ transform: 'scale(var(--canvas-grip-scale, 1))' }}
-      className={`absolute ${PORT_CLASS[side]} h-4 w-4 cursor-crosshair rounded-full border-2 border-transparent bg-[var(--ov-bg)] bg-clip-padding shadow-[inset_0_0_0_1px_var(--ov-border)] transition-opacity hover:bg-[var(--ov-log-info)] ${
-        visible
-          ? 'pointer-events-auto opacity-100'
-          : 'pointer-events-none opacity-0 focus-visible:pointer-events-auto focus-visible:opacity-100'
-      }`}
+      className={`pointer-events-auto absolute ${PORT_CLASS[side]} h-4 w-4 cursor-crosshair rounded-full border-2 border-transparent bg-[var(--ov-bg)] bg-clip-padding shadow-[inset_0_0_0_1px_var(--ov-border)] hover:bg-[var(--ov-log-info)]`}
     />
   ));
 }

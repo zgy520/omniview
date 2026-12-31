@@ -1080,8 +1080,9 @@ export const phase2 = [
       await ui.expect('failed switch preserves working copy', "window.blockedWrites > 1 && " + copy);
       await ui.hit('notes-notebook-search-input');
       await ui.type('only-in-buffer');
-      await ui.expect('a failed flush is distinct from an empty search and preserves the working copy',
-        "visible(q('[role=alert]', id('notes-notebook-search-results'))) && " + copy);
+      // Searching saves first if it can, but a page that cannot be saved does not block it.
+      await ui.expect('search answers despite the failed save and preserves the working copy',
+        "text(id('notes-notebook-search-results')).includes('No matches') && text(id('canvas-save-status')).includes('Save failed') && " + copy);
       await ui.key('Escape');
       await ui.read('window.failWrites = false');
       await ui.click(pages + '[0]');

@@ -2287,8 +2287,15 @@ describe('OneNote-style infinite canvas UX', () => {
       .find((el) => el.getAttribute('data-block-id') === 'b-locked')!;
     expect(restBlock.className).toContain('cursor-grab');
     expect(restBlock.querySelector('[data-testid="canvas-richtext-rendered"]')?.className).toContain('select-none');
-    expect(restBlock.querySelector('[data-testid="canvas-block-drag-handle"]')).not.toBeNull();
-    expect(lockedBlock.querySelector('[data-testid="canvas-block-drag-handle"]')).toBeNull();
+    // The handle exists only while it can be used.
+    const grip = (el: HTMLElement) => el.querySelector('[data-testid="canvas-block-drag-handle"]');
+    expect(grip(restBlock)).toBeNull();
+    fireEvent.mouseEnter(restBlock);
+    expect(grip(restBlock)).not.toBeNull();
+    fireEvent.mouseLeave(restBlock);
+    expect(grip(restBlock)).toBeNull();
+    fireEvent.mouseEnter(lockedBlock);
+    expect(grip(lockedBlock)).toBeNull();
 
     // 1. Newly spawned empty text box immediately shows drag handle and moves without discarding.
     fireEvent.mouseDown(stage, { button: 0, clientX: 500, clientY: 200 });

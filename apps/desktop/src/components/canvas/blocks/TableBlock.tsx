@@ -133,14 +133,34 @@ export const TableBlock = memo(function TableBlock({
   });
 
   // Auto-size editing textareas to match wrapped content height (avoid collapsing to 1 line).
+  // Columns have fixed widths, so typing changes the height of its own row only. Writing and
+  // measuring in turns would lay the whole page out again for every cell.
+  const sizedRows = useRef<{ rows: string[][]; width: number } | null>(null);
   useLayoutEffect(() => {
-    if (!editing) return;
-    for (const el of cellRefs.current.values()) {
-      el.style.height = 'auto';
-      if (el.scrollHeight > 0) {
-        el.style.height = `${Math.min(240, Math.max(32, el.scrollHeight))}px`;
-      }
+    if (!editing) {
+      sizedRows.current = null;
+      return;
     }
+    const width = rootRef.current?.offsetWidth ?? 0;
+    const before = sizedRows.current?.width === width && sizedRows.current.rows.length === rows.length
+      ? sizedRows.current.rows
+      : null;
+    sizedRows.current = { rows, width };
+    const cells: HTMLTextAreaElement[] = [];
+    rows.forEach((cellsInRow, row) => {
+      const old = before?.[row];
+      cellsInRow.forEach((value, col) => {
+        const el = old?.length === cellsInRow.length && old[col] === value
+          ? null
+          : cellRefs.current.get(`${row}:${col}`);
+        if (el) cells.push(el);
+      });
+    });
+    for (const el of cells) el.style.height = 'auto';
+    const heights = cells.map((el) => el.scrollHeight);
+    cells.forEach((el, i) => {
+      if (heights[i]! > 0) el.style.height = `${Math.min(240, Math.max(32, heights[i]!))}px`;
+    });
   }, [editing, rows]);
 
   const reportHeight = useRef(onAutoHeight);

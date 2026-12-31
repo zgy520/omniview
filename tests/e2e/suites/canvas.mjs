@@ -817,6 +817,38 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-grips-on-demand',
+    checks: ['P2-62:2', 'P2-62:3', 'P2-62:4'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      const move = (p) => app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...p, button: 'none' });
+      const frame = () => ui.read('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
+      await shape(ui, app, 'rect', at(120, 160), at(280, 256));
+      await shape(ui, app, 'ellipse', at(440, 330), at(600, 426));
+      await ui.key('Escape');
+      await move(at(40, 40));
+      const blocks = "all('[data-testid=canvas-block-shape]')";
+      await ui.expect('idle blocks carry no grips', "!q('[data-block-id] button') && !id('canvas-block-resize')");
+
+      for (const zoom of ['100%', '200%', '50%']) {
+        if (zoom !== '100%') {
+          await ui.hit('canvas-zoom-reset-btn');
+          await ui.click(`all('[role=menuitemradio]').find(e => text(e).trim() === '${zoom}')`);
+        }
+        const box = await ui.read(`(() => { const r = ${blocks}[1].getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width }; })()`);
+        // Creep up from the block one pixel at a time, as a careful hand does.
+        for (let y = box.y + 6; y > box.y - 14; y -= 1) {
+          await move({ x: box.x + 16, y });
+          await frame();
+        }
+        await ui.expect(`the drag handle can be reached from the block at ${zoom}`,
+          `document.elementFromPoint(${box.x + 16}, ${box.y - 13})?.closest('[data-testid=canvas-block-drag-handle]')?.parentElement === ${blocks}[1]`);
+        await move(at(40, 40));
+        await ui.expect('and goes away with the pointer', "!id('canvas-block-drag-handle')");
+      }
+    },
+  },
+  {
     name: 'phase2-canvas-drag-blur',
     checks: ['P2-37:5'],
     async run(ui, app) {
@@ -1234,11 +1266,10 @@ export const canvas = [
       await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...emptySpot, button: 'left', clickCount: 1 });
       await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...emptySpot, button: 'left', clickCount: 1 });
       await ui.wait(`active() === id('canvas-block-textarea')`);
-      await ui.expect('empty text drag handle does not collide with top port', `(() => {
+      // A note being typed in has no connector dots. They appear once it is only selected.
+      await ui.expect('empty text shows its drag handle and no connector dots', `(() => {
         const tb = id('canvas-block-textarea').closest('[data-block-id]');
-        const h = id('canvas-block-drag-handle', tb).getBoundingClientRect();
-        const p = id('canvas-block-port-top', tb).getBoundingClientRect();
-        return h.right <= p.left || h.left >= p.right || h.bottom <= p.top || h.top >= p.bottom;
+        return visible(id('canvas-block-drag-handle', tb)) && !id('canvas-block-port-top', tb);
       })()`);
       const emptyHandle = await ui.point(`id('canvas-block-drag-handle', id('canvas-block-textarea').closest('[data-block-id]'))`);
       const emptyBefore = await ui.read(boxOf(`id('canvas-block-textarea').closest('[data-block-id]')`));

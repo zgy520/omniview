@@ -24,6 +24,19 @@ async function excerptByCommand(ui) {
   await ui.key('Enter');
 }
 
+/** Pans the page until a card is in the middle. The canvas never scrolls, so the browser cannot do it. */
+async function panTo(ui, app, target) {
+  const { x, y, deltaX, deltaY } = await ui.wait(`(() => {
+    const e = ${target}, stage = id('notes-canvas-stage');
+    if (!e || !stage) return;
+    const a = e.getBoundingClientRect(), b = stage.getBoundingClientRect();
+    return { x: b.left + 4, y: b.top + 4, deltaX: a.left + a.width / 2 - b.left - b.width / 2, deltaY: a.top + a.height / 2 - b.top - b.height / 2 };
+  })()`);
+  await app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY });
+  await ui.wait(`(() => { const a = ${target}.getBoundingClientRect(), b = id('notes-canvas-stage').getBoundingClientRect();
+    return Math.abs(a.left + a.width / 2 - b.left - b.width / 2) < 2 && Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 2; })()`);
+}
+
 export const excerpts = [
   {
     name: 'notes-backlinks',
@@ -224,7 +237,7 @@ export const excerpts = [
       await ui.wait(`${saved}.then(r => r.length === 4 && r.some(b => b.attachment_ids.length === 1))`);
       await openCanvas(ui, 4);
       const card = `id('canvas-docref-picture')`;
-      await ui.read(`${card}?.scrollIntoView?.()`);
+      await panTo(ui, app, card);
       await ui.expect('the card shows the picture', `painted(${card})`);
     },
   },
@@ -310,6 +323,7 @@ export const excerpts = [
       await ui.click(`id('split-header-primary')`);
       await ui.open('second.txt');
       await ui.expect('another file opens on the left', `${canvas('secondary')} && ${pane('primary', `text($).includes('second file')`)}`);
+      await panTo(ui, app, card(200));
       await ui.click(`id('canvas-docref-jump-btn',${card(200)})`);
       await ui.expect('a card opens its source on the left', `${canvas('secondary')} && ${inView('primary', 200)}`);
       await ui.click(`id('canvas-docref-locate-btn',${card(200)})`);

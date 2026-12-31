@@ -21,6 +21,91 @@ export interface CanvasEdgeLayerProps {
   onSelectEdge: (edgeId: string) => void;
 }
 
+interface EdgeProps {
+  edge: CanvasEdgeDto;
+  from: CanvasBlockDto;
+  to: CanvasBlockDto;
+  selected: boolean;
+  arrowId: string;
+  onSelect: (edgeId: string) => void;
+}
+
+/** One connector. Moving a block only redraws those attached to it. */
+const CanvasEdge = memo(function CanvasEdge({ edge, from, to, selected, arrowId, onSelect }: EdgeProps) {
+  const p1 = portPoint(from, edge.from_port);
+  const p2 = portPoint(to, edge.to_port);
+  const style = parseEdgeStyle(edge.style_json);
+  const { d, midX, midY } = buildEdgePath(
+    p1,
+    p2,
+    style.curve ?? 'bezier',
+    edge.from_port,
+    edge.to_port,
+  );
+  const stroke = selected
+    ? 'var(--ov-log-info)'
+    : canvasColor(style.color ?? 'default', 'var(--ov-muted)');
+  const baseWidth = strokeWidthToPx(style.strokeWidth ?? 'thin', 'line');
+  const width = baseWidth + (selected ? 1 : 0);
+  const dashArray = svgDashArray(style.strokeStyle ?? 'solid', width);
+  return (
+    <g data-edge-id={edge.id}>
+      {style.arrows !== 'none' && (
+        <marker
+          id={arrowId}
+          markerUnits="userSpaceOnUse"
+          markerWidth={baseWidth >= 3.5 ? 18 : baseWidth >= 2.2 ? 16 : 14}
+          markerHeight={baseWidth >= 3.5 ? 13 : baseWidth >= 2.2 ? 11.5 : 10}
+          viewBox="0 0 10 7"
+          refX="9"
+          refY="3.5"
+          orient="auto-start-reverse"
+        >
+          <polygon points="0 0, 10 3.5, 0 7" fill={stroke} />
+        </marker>
+      )}
+      <path
+        d={d}
+        fill="none"
+        stroke="transparent"
+        strokeWidth={12}
+        style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          onSelect(edge.id);
+        }}
+      />
+      <path
+        data-testid="canvas-edge-path"
+        d={d}
+        fill="none"
+        stroke={stroke}
+        strokeWidth={width}
+        strokeDasharray={dashArray}
+        strokeLinecap={style.strokeStyle === 'dotted' ? 'round' : undefined}
+        markerStart={style.arrows === 'both' ? `url(#${arrowId})` : undefined}
+        markerEnd={style.arrows === 'none' ? undefined : `url(#${arrowId})`}
+        style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          onSelect(edge.id);
+        }}
+      />
+      {edge.label && (
+        <text
+          x={midX}
+          y={midY - 6}
+          textAnchor="middle"
+          fontSize="11"
+          fill="var(--ov-fg)"
+        >
+          {edge.label}
+        </text>
+      )}
+    </g>
+  );
+});
+
 export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
   pageId,
   edges,
@@ -41,79 +126,16 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
         const from = blockMap.get(edge.from_block_id);
         const to = blockMap.get(edge.to_block_id);
         if (!from || !to) return null;
-        const p1 = portPoint(from, edge.from_port);
-        const p2 = portPoint(to, edge.to_port);
-        const style = parseEdgeStyle(edge.style_json);
-        const { d, midX, midY } = buildEdgePath(
-          p1,
-          p2,
-          style.curve ?? 'bezier',
-          edge.from_port,
-          edge.to_port,
-        );
-        const selected = selectedEdgeId === edge.id;
-        const stroke = selected
-          ? 'var(--ov-log-info)'
-          : canvasColor(style.color ?? 'default', 'var(--ov-muted)');
-        const baseWidth = strokeWidthToPx(style.strokeWidth ?? 'thin', 'line');
-        const width = baseWidth + (selected ? 1 : 0);
-        const arrowId = `ov-arrow-${scopeId}-${pageId}-${edge.id}`;
-        const dashArray = svgDashArray(style.strokeStyle ?? 'solid', width);
         return (
-          <g key={edge.id} data-edge-id={edge.id}>
-            {style.arrows !== 'none' && (
-              <marker
-                id={arrowId}
-                markerUnits="userSpaceOnUse"
-                markerWidth={baseWidth >= 3.5 ? 18 : baseWidth >= 2.2 ? 16 : 14}
-                markerHeight={baseWidth >= 3.5 ? 13 : baseWidth >= 2.2 ? 11.5 : 10}
-                viewBox="0 0 10 7"
-                refX="9"
-                refY="3.5"
-                orient="auto-start-reverse"
-              >
-                <polygon points="0 0, 10 3.5, 0 7" fill={stroke} />
-              </marker>
-            )}
-            <path
-              d={d}
-              fill="none"
-              stroke="transparent"
-              strokeWidth={12}
-              style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-              onClick={(ev) => {
-                ev.stopPropagation();
-                onSelectEdge(edge.id);
-              }}
-            />
-            <path
-              data-testid="canvas-edge-path"
-              d={d}
-              fill="none"
-              stroke={stroke}
-              strokeWidth={width}
-              strokeDasharray={dashArray}
-              strokeLinecap={style.strokeStyle === 'dotted' ? 'round' : undefined}
-              markerStart={style.arrows === 'both' ? `url(#${arrowId})` : undefined}
-              markerEnd={style.arrows === 'none' ? undefined : `url(#${arrowId})`}
-              style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-              onClick={(ev) => {
-                ev.stopPropagation();
-                onSelectEdge(edge.id);
-              }}
-            />
-            {edge.label && (
-              <text
-                x={midX}
-                y={midY - 6}
-                textAnchor="middle"
-                fontSize="11"
-                fill="var(--ov-fg)"
-              >
-                {edge.label}
-              </text>
-            )}
-          </g>
+          <CanvasEdge
+            key={edge.id}
+            edge={edge}
+            from={from}
+            to={to}
+            selected={selectedEdgeId === edge.id}
+            arrowId={`ov-arrow-${scopeId}-${pageId}-${edge.id}`}
+            onSelect={onSelectEdge}
+          />
         );
       })}
       {edgePreview && (
