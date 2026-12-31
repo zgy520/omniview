@@ -4,7 +4,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 pub const MAX_NOTE_TITLE_CHARS: usize = 256;
-pub const MAX_CANVAS_PAYLOAD_BYTES: usize = 512 * 1024;
+pub const MAX_CANVAS_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_CANVAS_MANAGED_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
 pub const NOTES_LIST_TREE_COMMAND: &str = "notes_list_tree";
 pub const NOTES_ENSURE_DEFAULT_PAGE_COMMAND: &str = "notes_ensure_default_page";

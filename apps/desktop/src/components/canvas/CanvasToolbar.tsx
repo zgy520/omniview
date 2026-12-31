@@ -56,6 +56,8 @@ export interface CanvasTextFormatActions {
   onCode: () => void;
   onCodeBlock?: () => void;
   onSetBg: (bg: TextCardBg) => void;
+  /** Goes on writing after the focus was in a field of the toolbar. */
+  onResume: () => void;
   onPreviewBg: (bg: TextCardBg | null) => void;
   onSetTextColor: (color: string, commit?: boolean) => void;
   onSetFontFamily: (family: TextFontFamily) => void;
@@ -130,10 +132,11 @@ const BG_SWATCHES: Record<TextCardBgPreset, string> = {
 function BackgroundPicker({ format, close }: { format: CanvasTextFormatActions; close: () => void }) {
   const { t } = useTranslation('common');
   const panelRef = useRef<HTMLDivElement>(null);
-  const savedRange = useRef<Range | null>(null);
   const [presetHex, setPresetHex] = useState<string>();
   const preview = useRef(format.onPreviewBg);
   preview.current = format.onPreviewBg;
+  const resume = useRef(format.onResume);
+  resume.current = format.onResume;
 
   useLayoutEffect(() => {
     const { bg } = format;
@@ -159,27 +162,12 @@ function BackgroundPicker({ format, close }: { format: CanvasTextFormatActions; 
     observer?.observe(toolbar);
     if (canvas) observer?.observe(canvas);
     const restoreEditor = () => {
-      const range = savedRange.current;
-      savedRange.current = null;
-      const editor = canvas?.querySelector<HTMLElement>('.ov-wysiwyg-editor');
-      if (!editor || !panel.contains(document.activeElement)) return;
-      editor.focus({ preventScroll: true });
-      if (range && editor.contains(range.commonAncestorContainer)) {
-        const selection = window.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-      }
+      if (panel.contains(document.activeElement)) resume.current();
     };
     const pointerDown = (event: PointerEvent) => {
-      if (event.target instanceof HTMLInputElement && panel.contains(event.target)) {
-        const selection = window.getSelection();
-        if (!panel.contains(document.activeElement) && selection?.rangeCount) {
-          savedRange.current = selection.getRangeAt(0).cloneRange();
-        }
-      } else {
-        restoreEditor();
-        if (!panel.contains(event.target as Node) && !trigger.contains(event.target as Node)) close();
-      }
+      if (event.target instanceof HTMLInputElement && panel.contains(event.target)) return;
+      restoreEditor();
+      if (!panel.contains(event.target as Node) && !trigger.contains(event.target as Node)) close();
     };
     document.addEventListener('pointerdown', pointerDown, true);
     const dismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {

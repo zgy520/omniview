@@ -1615,7 +1615,7 @@ body,
   outline: none;
 }
 /* Selecting text with the mouse: nothing may lie between the pointer and the note
-   (RichTextBlock `selectPastOverlays`). */
+   (RichTextEditor `selectPastOverlays`). */
 .ov-canvas-stage-root[data-selecting-text],
 .ov-canvas-stage-root[data-selecting-text] :is(.pointer-events-auto, [data-canvas-ui-overlay], path) {
   pointer-events: none !important;
@@ -1624,7 +1624,7 @@ body,
   pointer-events: auto !important;
 }
 
-/* Infinite canvas true-WYSIWYG editor matching rendered Markdown 1:1 */
+/* Canvas notes: the editor looks like the reader. */
 :root {
   --ov-tc-red: #dc2626;
   --ov-tc-orange: #ea580c;
@@ -1655,8 +1655,10 @@ body,
   white-space: pre-wrap;
   tab-size: 4;
 }
-.ov-wysiwyg-editor[data-placeholder]:empty::before {
+.ov-wysiwyg-editor[data-empty][data-placeholder]::before {
   content: attr(data-placeholder);
+  float: inline-start;
+  block-size: 0;
   color: color-mix(in srgb, var(--ov-muted) 55%, transparent);
   pointer-events: none;
 }
@@ -1701,7 +1703,13 @@ body,
 .ov-note-lists li > ul { list-style-type: circle; }
 .ov-note-lists li li > ul { list-style-type: square; }
 .ov-note-lists li::marker { color: var(--ov-muted); }
-.ov-note-lists .ov-list-text { min-block-size: 1.65em; }
+.ov-note-lists li > p { min-block-size: 1.65em; }
+/* The editor puts these beside a caret that would otherwise have nothing to stand on. */
+.ov-wysiwyg-editor img.ProseMirror-separator { display: inline; border: 0; margin: 0; inline-size: 0; block-size: 0; }
+.ov-wysiwyg-editor.ProseMirror-hideselection *::selection { background: transparent; }
+.ov-wysiwyg-editor.ProseMirror-hideselection { caret-color: transparent; }
+.ov-wysiwyg-editor .ProseMirror-selectednode { outline: 2px solid var(--ov-log-info); outline-offset: 2px; }
+.ov-wysiwyg-editor s { color: var(--ov-muted); }
 .ov-wysiwyg-editor hr { border: 0; border-top: 1px solid var(--ov-border-subtle); margin: 0.5rem 0; }
 .ov-wysiwyg-editor mark {
   border-radius: 2px;

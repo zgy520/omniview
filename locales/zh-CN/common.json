@@ -2151,7 +2151,8 @@
     "recovery_discard_all": "全部丢弃"
   },
   "notes": {
-    "text_too_large": "此操作会使文字块超过 512 KiB。已保留原文，请分块输入。",
+    "text_too_large": "此操作会使文字块超过 2 MiB。已保留原文，请分块输入。",
+    "note_newer": "此笔记由更新的版本创建，当前版本无法编辑，内容不会丢失。",
     "open_canvas": "自由画布",
     "default_notebook": "我的笔记本",
     "default_section": "随手记",

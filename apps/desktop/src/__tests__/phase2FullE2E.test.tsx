@@ -9,6 +9,7 @@ import { LightweightTextEditor } from '../components/editor/LightweightTextEdito
 import { appendDocRefToCanvas } from '../services/notesBridge';
 import { notesClient } from '../services/notesClient';
 import { setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+import { writeNote } from './support/noteEditor';
 
 // Stateful in-memory backend simulator backing `notesClient`.
 const memStore = {
@@ -244,8 +245,7 @@ describe('P2 full E2E user journeys & UX defect regressions', () => {
     // Edit block text and immediately switch to Page Two (< 600ms debounce).
     fireEvent.doubleClick(screen.getByTestId('canvas-block-text'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-    editor.textContent = 'Edited P1 before switch';
-    fireEvent.input(editor);
+    writeNote(editor, 'Edited P1 before switch');
     fireEvent.blur(editor);
 
     fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
@@ -276,8 +276,7 @@ describe('P2 full E2E user journeys & UX defect regressions', () => {
     });
     // A note left empty would go away again.
     const newNote = screen.getByTestId('canvas-block-textarea');
-    newNote.textContent = 'Second note';
-    fireEvent.input(newNote);
+    writeNote(newNote, 'Second note');
 
     // Rename active page via sidebar while dirty -> must NOT wipe new block or Undo stack.
     const pageItem = screen.getByTestId('notes-page-item-pg-1');

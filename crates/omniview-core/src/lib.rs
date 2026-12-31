@@ -8,6 +8,7 @@ pub mod error;
 pub mod event;
 pub mod hlc;
 pub mod host;
+pub mod note_doc;
 pub mod notes;
 pub mod plugin_port;
 pub mod resource_status;
@@ -48,6 +49,9 @@ pub use hlc::{HlcClock, HlcTimestamp};
 pub use host::{
     new_device_id, FormFactor, KnownLocation, KnownLocationKind, PlatformHost, PlatformKind,
     PluginPolicy, RenderPixelBuffer, TrashOutcome, VolumeInfo,
+};
+pub use note_doc::{
+    note_attachment_ids, note_inline_text, note_links, note_text, remap_note_attachments,
 };
 pub use notes::{
     CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, CanvasViewport, ErasedTrash,

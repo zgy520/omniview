@@ -1,14 +1,12 @@
 /**
- * Zero-dependency, XSS-safe clipboard HTML -> OmniView WYSIWYG Markdown converter.
+ * Turns copied HTML into a note document.
  *
- * Security invariant: Parses clipboard HTML strictly inside an inert `DOMParser`
- * document (never attaches to the live DOM, never runs scripts, never assigns
- * `innerHTML`) and emits only the strict Markdown + allowlisted tag subset
- * understood by `inlineMarkdown.ts` and `wysiwygMarkdown.ts`.
+ * The HTML is read in an inert `DOMParser` document: nothing in it runs or loads, and only the
+ * formats of `noteDoc.ts` come out.
  */
 
-import { inlineLinkMarkdown, isSafeHttpUrl } from '../inlineMarkdown';
-import type { LineAlignKind } from '../wysiwygMarkdown';
+import type { TextAlignKind as LineAlignKind } from '../blockSchemas';
+import { isSafeHttpUrl, lineNode, textNode, type DocMark, type DocNode, type NoteDoc } from '../noteDoc';
 
 const MAX_HTML_LENGTH = 2 * 1024 * 1024;
 const VALID_ALIGN_SET = new Set<LineAlignKind>(['left', 'center', 'right', 'justify']);
@@ -305,37 +303,6 @@ function getAlign(el: HTMLElement): LineAlignKind | null {
   return null;
 }
 
-function wrapAlign(lines: string[], align: LineAlignKind | null): string[] {
-  if (!align) return lines;
-  return lines.map((line) => (line.length > 0 ? `<div data-ov-align="${align}">${line}</div>` : line));
-}
-
-function maxBacktickRun(raw: string): number {
-  let maxRun = 0;
-  let cur = 0;
-  for (let i = 0; i < raw.length; i += 1) {
-    if (raw[i] === '`') {
-      cur += 1;
-      if (cur > maxRun) maxRun = cur;
-    } else {
-      cur = 0;
-    }
-  }
-  return maxRun;
-}
-
-function formatInlineCode(raw: string): string {
-  if (!raw) return '';
-  const delim = '`'.repeat(maxBacktickRun(raw) + 1);
-  const pad =
-    raw.startsWith('`') ||
-    raw.endsWith('`') ||
-    (raw.startsWith(' ') && raw.endsWith(' ') && !/^ +$/.test(raw))
-      ? ' '
-      : '';
-  return `${delim}${pad}${raw}${pad}${delim}`;
-}
-
 interface InlineState {
   bold: boolean;
   italic: boolean;
@@ -345,130 +312,24 @@ interface InlineState {
   color: string | null;
   inLink: boolean;
   preserveSpace: boolean;
+  href?: string;
 }
 
 const DEFAULT_INLINE_STATE: InlineState = {
-  bold: false,
-  italic: false,
-  underline: false,
-  strike: false,
-  mark: false,
-  color: null,
-  inLink: false,
-  preserveSpace: false,
+  bold: false, italic: false, underline: false, strike: false, mark: false, color: null, inLink: false, preserveSpace: false,
 };
 
-interface TextRun {
-  kind: 'text';
-  text: string;
-  bold: boolean;
-  italic: boolean;
-  underline: boolean;
-  strike: boolean;
-  mark: boolean;
-  color: string | null;
-}
-
-interface RawRun {
-  kind: 'raw';
-  text: string;
-}
-
-interface BreakRun {
-  kind: 'br';
-}
-
-type InlineRun = TextRun | RawRun | BreakRun;
-
-function sameFormat(a: TextRun, b: TextRun): boolean {
-  return (
-    a.bold === b.bold &&
-    a.italic === b.italic &&
-    a.underline === b.underline &&
-    a.strike === b.strike &&
-    a.mark === b.mark &&
-    a.color === b.color
-  );
-}
-
-function pushTextRun(out: InlineRun[], text: string, state: InlineState): void {
-  if (!text) return;
-  let normalized = text;
-  const prev = out.at(-1);
-  if (
-    !state.preserveSpace &&
-    prev &&
-    prev.kind === 'text' &&
-    prev.text.endsWith(' ') &&
-    normalized.startsWith(' ')
-  ) {
-    normalized = normalized.replace(/^ +/, '');
-    if (!normalized) return;
-  }
-  const next: TextRun = {
-    kind: 'text',
-    text: normalized,
-    bold: state.bold,
-    italic: state.italic,
-    underline: state.underline,
-    strike: state.strike,
-    mark: state.mark,
-    color: state.color,
-  };
-  if (prev && prev.kind === 'text' && sameFormat(prev, next)) {
-    prev.text += normalized;
-  } else {
-    out.push(next);
-  }
-}
-
-function hasFormatting(run: TextRun): boolean {
-  return run.bold || run.italic || run.underline || run.strike || run.mark || run.color !== null;
-}
-
-function escapePlainMarks(text: string): string {
-  // Keep pasted literal characters intact; only neutralise accidental unpaired formatting
-  // is unnecessary here because inlineMarkdown handles common literal punctuation cleanly.
-  return text;
-}
-
-function formatTextRun(run: TextRun): string {
-  if (!run.text) return '';
-  if (!hasFormatting(run)) return escapePlainMarks(run.text);
-  const leading = /^\s*/.exec(run.text)?.[0] ?? '';
-  const trailing = /\s*$/.exec(run.text)?.[0] ?? '';
-  if (leading.length + trailing.length >= run.text.length) return run.text;
-  let core = run.text.slice(leading.length, run.text.length - trailing.length);
-  // Outermost-to-innermost: color -> mark -> strike -> underline -> bold -> italic
-  if (run.italic) core = `*${core}*`;
-  if (run.bold) core = `**${core}**`;
-  if (run.underline) core = `<u>${core}</u>`;
-  if (run.strike) core = `~~${core}~~`;
-  if (run.mark) core = `==${core}==`;
-  if (run.color) core = `<span data-ov-color="${run.color}">${core}</span>`;
-  return `${leading}${core}${trailing}`;
-}
-
-function runsToMarkdown(runs: readonly InlineRun[], brToken: '\n' | '<br>'): string {
-  // Group contiguous segments between explicit line breaks and format each segment cleanly.
-  const segments: InlineRun[][] = [[]];
-  for (const run of runs) {
-    if (run.kind === 'br') {
-      segments.push([]);
-    } else {
-      segments.at(-1)!.push(run);
-    }
-  }
-
-  return segments
-    .map((seg) => {
-      let line = seg
-        .map((r) => (r.kind === 'raw' ? r.text : r.kind === 'text' ? formatTextRun(r) : ''))
-        .join('');
-      line = line.replace(/^[ \t]+|[ \t]+$/g, '');
-      return line;
-    })
-    .join(brToken);
+function marksOf(state: InlineState, code = false): DocMark[] {
+  const marks: DocMark[] = [];
+  if (state.href) marks.push({ type: 'link', attrs: { href: state.href } });
+  if (state.color) marks.push({ type: 'color', attrs: { value: state.color } });
+  if (state.bold) marks.push({ type: 'bold' });
+  if (state.italic) marks.push({ type: 'italic' });
+  if (state.underline) marks.push({ type: 'underline' });
+  if (state.strike) marks.push({ type: 'strike' });
+  if (state.mark) marks.push({ type: 'highlight' });
+  if (code) marks.push({ type: 'code' });
+  return marks;
 }
 
 function applyElementInlineStyle(el: HTMLElement, parent: InlineState, isValidLink: boolean): InlineState {
@@ -541,67 +402,100 @@ function applyElementInlineStyle(el: HTMLElement, parent: InlineState, isValidLi
   return { bold, italic, underline, strike, mark, color, inLink, preserveSpace };
 }
 
-function collectInlineRuns(node: Node, state: InlineState, out: InlineRun[]): void {
-  if (node.nodeType === 3 /* TEXT_NODE */) {
+/** The lines of some inline content. Spaces collapse as they do on the page it came from. */
+class Lines {
+  readonly all: DocNode[][] = [[]];
+
+  add(value: string, state: InlineState, code = false): void {
+    if (!value) return;
+    const line = this.all.at(-1)!;
+    const last = line.at(-1);
+    const next = !state.preserveSpace && !code && last?.text?.endsWith(' ') ? value.replace(/^ +/, '') : value;
+    if (!next) return;
+    const marks = marksOf(state, code);
+    if (last && JSON.stringify(last.marks ?? []) === JSON.stringify(marks)) last.text += next;
+    else line.push(textNode(next, marks));
+  }
+
+  break(): void {
+    this.all.push([]);
+  }
+
+  /** Without the blanks around each line. */
+  trimmed(): DocNode[][] {
+    for (const line of this.all) {
+      const edge = (index: number, blank: RegExp) => {
+        for (let node = line.at(index); node; node = line.at(index)) {
+          if (node.marks?.some((mark) => mark.type === 'code')) return;
+          node.text = node.text!.replace(blank, '');
+          if (node.text) return;
+          line.splice(index, 1);
+        }
+      };
+      edge(0, /^[ \t]+/);
+      edge(-1, /[ \t]+$/);
+    }
+    return this.all;
+  }
+}
+
+function collectInline(node: Node, state: InlineState, out: Lines): void {
+  if (node.nodeType === 3) {
     const raw = (node.textContent ?? '').replace(/\u00a0/g, ' ');
-    const text = state.preserveSpace ? raw : raw.replace(/[\t\n\r ]+/g, ' ');
-    pushTextRun(out, text, state);
+    if (!state.preserveSpace) {
+      out.add(raw.replace(/[\t\n\r ]+/g, ' '), state);
+      return;
+    }
+    raw.replace(/\r\n?/g, '\n').split('\n').forEach((part, i) => {
+      if (i > 0) out.break();
+      out.add(part, state);
+    });
     return;
   }
-  if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
+  if (node.nodeType !== 1) return;
   const el = node as HTMLElement;
   if (isHidden(el)) return;
   const tag = el.tagName.toLowerCase();
   if (tag === 'br') {
-    out.push({ kind: 'br' });
+    out.break();
     return;
   }
   if (tag === 'input' || tag === 'button' || tag === 'img') return;
-
   if (tag === 'code' || tag === 'kbd' || tag === 'samp') {
-    const rawCode = (el.textContent ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
-    if (rawCode) {
-      const parts = rawCode.split('\n');
-      parts.forEach((part, idx) => {
-        if (idx > 0) out.push({ kind: 'br' });
-        if (part) out.push({ kind: 'raw', text: formatInlineCode(part) });
-      });
-    }
+    const raw = (el.textContent ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+    raw.split('\n').forEach((part, i) => {
+      if (i > 0) out.break();
+      out.add(part, state, true);
+    });
     return;
   }
-
-  if (tag === 'a' && !state.inLink) {
-    const href = (el.getAttribute('href') ?? '').trim();
-    if (href && isSafeHttpUrl(href)) {
-      const childState = applyElementInlineStyle(el, state, true);
-      const childRuns: InlineRun[] = [];
-      for (const child of el.childNodes) {
-        collectInlineRuns(child, childState, childRuns);
-      }
-      const label = runsToMarkdown(childRuns, '<br>');
-      if (label) {
-        out.push({ kind: 'raw', text: inlineLinkMarkdown(label, href, '') });
-      }
-      return;
-    }
-  }
-
-  const nextState = applyElementInlineStyle(el, state, false);
-  for (const child of el.childNodes) {
-    collectInlineRuns(child, nextState, out);
-  }
+  const href = tag === 'a' && !state.inLink ? (el.getAttribute('href') ?? '').trim() : '';
+  const isLink = href !== '' && isSafeHttpUrl(href);
+  const next = applyElementInlineStyle(el, state, isLink);
+  const target = isLink ? href : state.href;
+  for (const child of el.childNodes) collectInline(child, target ? { ...next, href: target } : next, out);
 }
 
-function serializeNodesInline(
-  nodes: readonly Node[],
-  state: InlineState,
-  brToken: '\n' | '<br>',
-): string {
-  const runs: InlineRun[] = [];
-  for (const node of nodes) {
-    collectInlineRuns(node, state, runs);
-  }
-  return runsToMarkdown(runs, brToken);
+function inlineLines(nodes: readonly Node[], state: InlineState): DocNode[][] {
+  const out = new Lines();
+  for (const node of nodes) collectInline(node, state, out);
+  return out.trimmed();
+}
+
+/** Several lines within one block. */
+function joinLines(lines: DocNode[][]): DocNode[] {
+  return lines.flatMap((line, i) => (i > 0 ? [{ type: 'hardBreak' }, ...line] : line));
+}
+
+const alignAttr = (align: LineAlignKind | null) => (align ? { align } : {});
+
+/** A line that has no alignment of its own takes that of the element around it. */
+function withAlign(nodes: DocNode[], align: LineAlignKind | null): DocNode[] {
+  if (!align) return nodes;
+  return nodes.map((node) =>
+    ['paragraph', 'heading', 'quote', 'todo'].includes(node.type) && node.content && !node.attrs?.align
+      ? { ...node, attrs: { ...node.attrs, align } }
+      : node);
 }
 
 function extractPreLanguage(el: HTMLElement): string {
@@ -623,207 +517,138 @@ function hasBlockChild(el: HTMLElement): boolean {
   return false;
 }
 
-function serializeList(list: HTMLElement, parentState: InlineState, indent: string): string[] {
+/** The items of a list. Check boxes are lines of their own and leave it. */
+function readList(list: HTMLElement, parentState: InlineState): DocNode[] {
   const isOrdered = list.tagName === 'OL';
   const startAttr = Number(list.getAttribute('start'));
-  let index = Number.isSafeInteger(startAttr) && startAttr > 0 ? startAttr : 1;
-  const lines: string[] = [];
+  const start = isOrdered && Number.isSafeInteger(startAttr) && startAttr > 1 ? startAttr : 1;
+  const out: DocNode[] = [];
+  const addItem = (item: DocNode) => {
+    const last = out.at(-1);
+    if (last && (last.type === 'bulletList' || last.type === 'orderedList')) last.content!.push(item);
+    else out.push({ type: isOrdered ? 'orderedList' : 'bulletList', ...(start > 1 && out.length === 0 ? { attrs: { start } } : {}), content: [item] });
+  };
 
   for (const child of list.children) {
-    if (child.tagName !== 'LI') continue;
+    // Some editors put a nested list beside the item it belongs to.
+    if (child.tagName === 'UL' || child.tagName === 'OL') {
+      const below = readList(child as HTMLElement, parentState).filter((node) => node.type !== 'todo');
+      const item = out.at(-1)?.content?.at(-1);
+      if (item?.type === 'listItem') item.content!.push(...below);
+      else out.push(...below);
+      continue;
+    }
+    if (child.tagName !== 'LI' || isHidden(child as HTMLElement)) continue;
     const li = child as HTMLElement;
-    if (isHidden(li)) continue;
-    const liState = applyElementInlineStyle(li, parentState, false);
-    const liAlign = getAlign(li);
-
-    const inlineNodes: Node[] = [];
-    const nestedLists: HTMLElement[] = [];
-    let todoChecked: boolean | null = null;
-
-    for (let node = li.firstChild; node; node = node.nextSibling) {
-      if (node.nodeType === 1) {
-        const childEl = node as HTMLElement;
-        if (childEl.tagName === 'UL' || childEl.tagName === 'OL') {
-          nestedLists.push(childEl);
-          continue;
-        }
-        if (
-          todoChecked === null &&
-          inlineNodes.every((n) => (n.textContent ?? '').trim() === '') &&
-          childEl.tagName === 'INPUT' &&
-          (childEl as HTMLInputElement).type === 'checkbox'
-        ) {
-          todoChecked = (childEl as HTMLInputElement).checked || childEl.hasAttribute('checked');
-          continue;
+    const state = applyElementInlineStyle(li, parentState, false);
+    const inline: Node[] = [];
+    const nested: DocNode[] = [];
+    let checked: boolean | null = null;
+    const visit = (parent: HTMLElement) => {
+      for (const node of parent.childNodes) {
+        const el = node.nodeType === 1 ? node as HTMLElement : null;
+        if (el && (el.tagName === 'UL' || el.tagName === 'OL')) nested.push(...readList(el, state));
+        else if (el?.tagName === 'INPUT' && (el as HTMLInputElement).type === 'checkbox' && checked === null) {
+          checked = (el as HTMLInputElement).checked || el.hasAttribute('checked');
+        } else if (el && el.querySelector('ul, ol, input[type="checkbox"]')) visit(el);
+        else {
+          if (el && BLOCK_ELEMENTS.has(el.tagName) && inline.length > 0) inline.push(li.ownerDocument.createElement('br'));
+          inline.push(node);
         }
       }
-      inlineNodes.push(node);
-    }
-
-    const text = serializeNodesInline(inlineNodes, liState, '<br>');
-    const marker =
-      todoChecked !== null
-        ? `- [${todoChecked ? 'x' : ' '}]`
-        : isOrdered
-          ? `${index++}.`
-          : '-';
-    if (text || nestedLists.length === 0) {
-      lines.push(...wrapAlign([`${indent}${marker} ${text}`], liAlign));
-    }
-    for (const nested of nestedLists) {
-      lines.push(...serializeList(nested, liState, indent + '    '));
-    }
+    };
+    visit(li);
+    const lines = inlineLines(inline, state).filter((line, _i, all) => line.length > 0 || all.length === 1);
+    const content = joinLines(lines);
+    const align = alignAttr(getAlign(li));
+    if (checked !== null) {
+      out.push(lineNode('todo', content, { ...align, ...(checked ? { checked } : {}) }), ...nested);
+    } else if (content.length > 0 || nested.length === 0) {
+      const lists = nested.filter((node) => node.type !== 'todo');
+      addItem({ type: 'listItem', content: [lineNode('paragraph', content, align), ...lists] });
+      out.push(...nested.filter((node) => node.type === 'todo'));
+    } else out.push(...nested);
   }
-  return lines;
+  return out;
 }
 
-function serializeMixedTable(table: HTMLElement, parentState: InlineState): string[] {
-  const lines: string[] = [];
-  const rows = table.querySelectorAll('tr');
-  for (const tr of rows) {
+/** A table among other text: one line per row. A table alone becomes a table block elsewhere. */
+function readMixedTable(table: HTMLElement, parentState: InlineState): DocNode[] {
+  const lines: DocNode[] = [];
+  for (const tr of table.querySelectorAll('tr')) {
     if (isHidden(tr as HTMLElement)) continue;
-    const cells: string[] = [];
+    const row: DocNode[] = [];
     for (const cell of tr.children) {
       if (cell.tagName !== 'TD' && cell.tagName !== 'TH') continue;
-      const cellEl = cell as HTMLElement;
-      const cellState = applyElementInlineStyle(cellEl, parentState, false);
-      const text = serializeNodesInline(Array.from(cellEl.childNodes), cellState, '<br>');
-      if (text) cells.push(text);
+      const state = applyElementInlineStyle(cell as HTMLElement, parentState, false);
+      const content = joinLines(inlineLines(Array.from(cell.childNodes), state));
+      if (content.length === 0) continue;
+      if (row.length > 0) row.push(textNode(' | '));
+      row.push(...content);
     }
-    if (cells.length > 0) lines.push(cells.join(' | '));
+    if (row.length > 0) lines.push(lineNode('paragraph', row));
   }
   return lines;
 }
 
-function serializeBlock(el: HTMLElement, parentState: InlineState): string[] {
+function readBlock(el: HTMLElement, parentState: InlineState): DocNode[] {
   if (isHidden(el)) return [];
   const tag = el.tagName.toLowerCase();
   const state = applyElementInlineStyle(el, parentState, false);
   const align = getAlign(el);
-
-  if (tag === 'hr') return ['---'];
-
+  if (tag === 'hr') return [{ type: 'divider' }];
   if (tag === 'pre') {
     const code = el.querySelector('code') as HTMLElement | null;
-    const raw = ((code ?? el).textContent ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+    const raw = ((code ?? el).textContent ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n$/, '');
     const lang = extractPreLanguage(el);
-    const fence = '`'.repeat(Math.max(3, maxBacktickRun(raw) + 1));
-    return [`${fence}${lang}\n${raw}\n${fence}`];
+    return [lineNode('codeBlock', raw ? [textNode(raw)] : [], lang ? { language: lang } : {})];
   }
-
-  if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6') {
-    const level = tag === 'h1' ? '#' : tag === 'h2' ? '##' : '###';
-    const text = serializeNodesInline(Array.from(el.childNodes), state, '<br>');
-    return text ? wrapAlign([`${level} ${text}`], align) : [];
+  if (/^h[1-6]$/.test(tag)) {
+    const content = joinLines(inlineLines(Array.from(el.childNodes), { ...state, bold: false }));
+    return content.length > 0
+      ? [lineNode('heading', content, { ...alignAttr(align), level: Math.min(3, Number(tag[1])) })]
+      : [];
   }
-
   if (tag === 'blockquote') {
-    const inner = hasBlockChild(el)
-      ? serializeChildren(el, state, '<br>')
-      : serializeNodesInline(Array.from(el.childNodes), state, '<br>').split('<br>');
-    const nonEmpty = inner.filter((ln) => ln.trim().length > 0);
-    return nonEmpty.length > 0 ? wrapAlign(nonEmpty.map((ln) => `> ${ln}`), align) : [];
+    return withAlign(readChildren(el, state)
+      .filter((node) => node.type !== 'paragraph' || node.content)
+      .map((node) => (node.type === 'paragraph' ? { ...node, type: 'quote' } : node)), align);
   }
-
-  if (tag === 'ul' || tag === 'ol') {
-    return serializeList(el, state, '');
-  }
-
-  if (tag === 'table') {
-    return serializeMixedTable(el, state);
-  }
-
-  if (tag === 'thead' || tag === 'tbody' || tag === 'tfoot' || tag === 'tr') {
-    return serializeChildren(el, state, '<br>');
-  }
-
-  if (hasBlockChild(el)) {
-    return wrapAlign(serializeChildren(el, state, '\n'), align);
-  }
-
-  const text = serializeNodesInline(Array.from(el.childNodes), state, '\n');
-  if (!text) return [];
-  return wrapAlign(text.split('\n'), align);
+  if (tag === 'ul' || tag === 'ol') return withAlign(readList(el, state), align);
+  if (tag === 'table') return readMixedTable(el, state);
+  if (hasBlockChild(el)) return withAlign(readChildren(el, state), align);
+  const lines = inlineLines(Array.from(el.childNodes), state);
+  // A break at the very end only holds an empty line open.
+  if (lines.length > 1 && lines.at(-1)!.length === 0) lines.pop();
+  return withAlign(lines.map((line) => lineNode('paragraph', line)), align);
 }
 
-function serializeChildren(
-  parent: HTMLElement,
-  parentState: InlineState,
-  brToken: '\n' | '<br>',
-): string[] {
-  const lines: string[] = [];
+function readChildren(parent: HTMLElement, state: InlineState): DocNode[] {
+  const out: DocNode[] = [];
   let loose: Node[] = [];
-
-  const flushLoose = () => {
-    if (loose.length === 0) return;
-    const text = serializeNodesInline(loose, parentState, brToken);
+  const flush = () => {
+    const lines = loose.length > 0 ? inlineLines(loose, state) : [];
     loose = [];
-    if (text.trim().length > 0) {
-      for (const part of text.split('\n')) {
-        if (part.trim().length > 0 || lines.length > 0) lines.push(part);
-      }
-    }
+    if (lines.some((line) => line.length > 0)) out.push(...lines.map((line) => lineNode('paragraph', line)));
   };
-
-  for (let node = parent.firstChild; node; node = node.nextSibling) {
+  for (const node of parent.childNodes) {
     if (node.nodeType === 1 && BLOCK_ELEMENTS.has((node as HTMLElement).tagName)) {
-      flushLoose();
-      lines.push(...serializeBlock(node as HTMLElement, parentState));
-      continue;
-    }
-    loose.push(node);
+      flush();
+      out.push(...readBlock(node as HTMLElement, state));
+    } else loose.push(node);
   }
-  flushLoose();
-  return lines;
+  flush();
+  return out;
 }
 
-function collapseBlankLines(md: string): string {
-  const rawLines = md.split('\n');
-  const out: string[] = [];
-  let inFence = false;
-  let blankRun = 0;
-
-  for (const line of rawLines) {
-    if (/^`{3,}/.test(line)) {
-      inFence = !inFence;
-      blankRun = 0;
-      out.push(line);
-      continue;
-    }
-    if (inFence) {
-      out.push(line);
-      continue;
-    }
-    if (line.trim() === '') {
-      blankRun += 1;
-      if (blankRun <= 1) out.push('');
-    } else {
-      blankRun = 0;
-      out.push(line);
-    }
-  }
-
-  while (out.length > 0 && out[0]!.trim() === '') out.shift();
-  while (out.length > 0 && out.at(-1)!.trim() === '') out.pop();
-  return out.join('\n');
-}
-
-/**
- * Converts clipboard `text/html` into OmniView's safe WYSIWYG Markdown subset,
- * preserving font colors, bold/italic/underline/strike, highlights, links,
- * headings, lists, blockquotes, code blocks, horizontal rules, and alignment.
- */
-export function clipboardHtmlToMarkdown(html: string): string | null {
-  if (!html || html.length > MAX_HTML_LENGTH) return null;
-  if (typeof DOMParser === 'undefined') return null;
-
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const body = doc.body;
-  if (!body) return null;
-
+export function htmlToDoc(html: string): NoteDoc | null {
+  if (!html || html.length > MAX_HTML_LENGTH || typeof DOMParser === 'undefined') return null;
+  const { body } = new DOMParser().parseFromString(html, 'text/html');
   body.querySelectorAll(REMOVED_TAGS).forEach((el) => el.remove());
-
-  const lines = serializeChildren(body, DEFAULT_INLINE_STATE, '\n');
-  const collapsed = collapseBlankLines(lines.join('\n'));
-  return collapsed.trim().length > 0 ? collapsed : null;
+  const blank = (node: DocNode | undefined) => node?.type === 'paragraph' && !node.content;
+  const content = readChildren(body, DEFAULT_INLINE_STATE)
+    .filter((node, i, all) => !blank(node) || !blank(all[i - 1]));
+  while (blank(content[0])) content.shift();
+  while (blank(content.at(-1))) content.pop();
+  return content.length > 0 ? { type: 'doc', content } : null;
 }

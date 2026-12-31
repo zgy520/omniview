@@ -951,7 +951,7 @@
 
 ```powershell
 node tests/e2e/run.mjs phase2-canvas-table-focus-clearance phase2-canvas-table-paste-undo phase2-canvas-table-navigation
-pnpm.cmd --dir apps/desktop exec vitest run layoutGuard canvas notesCanvas notesBacklinks notesBeside notesMediaBlocks notesOrganization excerptCoverage inlineMarkdown richTextPaste wysiwygMarkdown canvasPasteSources --maxWorkers=1
+pnpm.cmd --dir apps/desktop exec vitest run layoutGuard canvas notesCanvas notesBacklinks notesBeside notesMediaBlocks notesOrganization excerptCoverage noteDoc noteCommands canvasPasteSources --maxWorkers=1
 pnpm.cmd --dir apps/desktop typecheck
 cargo test --locked -p omniview-notes
 cargo fmt --check -p omniview-notes
@@ -1427,7 +1427,7 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在草稿中粘贴 300 万行由 1、制表符、2、换行组成的 TSV，等自动恢复记录写完，模拟异常退出后重开。对比恢复原文，普通小草稿也能恢复。
 - [ ] 同一笔记本建 `Plan#one`、`Plan#two`、`Plan%20x`、`plan%20X`。连续导出两次 Markdown，每次有独立目录及四份正确正文。两个窗口同时导出同名 PNG，文件各自可读。
 - [ ] 对 2,900 层嵌套数组执行 JSON 格式化。超限时显示体积提示，原文、选择和撤销历史不变。再验证普通 UTF-8 与 UTF-16 文件。
-- [ ] 从 Excel 粘贴单列多行、带引号的换行及制表符，从边界格粘贴超界区域，再试 27 列或超过 512 KiB 的表格。合法内容完整，超限时整次拒绝并提示。中文输入法确认候选词不跳格。
+- [ ] 从 Excel 粘贴单列多行、带引号的换行及制表符，从边界格粘贴超界区域，再试 27 列或超过 2 MiB 的表格。合法内容完整，超限时整次拒绝并提示。中文输入法确认候选词不跳格。
 - [ ] 从零基第 400 行摘录。修改来源后仅第 600、2,450 行保留摘录，回跳应到第 600 行。再将第二处移到第 800 行第 20,000 列之后，无法确认唯一时应停在原行并提示。
 - [ ] 两个窗口分别改同一块的文字和位置，两种冲突选择都要保留这两项。双方都改内容时验证正文与附件来自同一版本，撤销与重开结果正确。
 - [ ] 多图粘贴后立即切页，重新打开原页逐张核对，目标页无串入。让测试图片暂时不可读取，PNG 导出与打印能提示缺图数量，原画布保持不变。
@@ -1442,7 +1442,7 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 拖动、缩放图形或插入空白时切出窗口，松开鼠标再切回。确认不再跟随指针，已移动的位置能自动保存，撤销一次可恢复。
 - [ ] 打开千块画布，全选、复制、平移后取消选择。视口外的块仍应在复制内容中，平移无明显停顿。核对跨屏缩放、暗色背景、连线和整页导出。
 - [ ] 在文字块内输入后粘贴一行，撤销粘贴，马上改写并按 Ctrl+Y。不得恢复已被替代的内容。用中文输入法确认候选词后保存并重开。
-- [ ] 在空白画布和已有文字块的选区粘贴超过 512 KiB 的中文或转义文本，立即提示且不改变原文。再粘贴首行为网址的多行缩进文本，应保留为正文。纯网址仍可生成链接卡片。
+- [ ] 在空白画布和已有文字块的选区粘贴超过 2 MiB 的中文或转义文本，立即提示且不改变原文。再粘贴首行为网址的多行缩进文本，应保留为正文。纯网址仍可生成链接卡片。
 - [ ] 在含图片和连线的画布反复移动单块，另一个窗口新增摘录。连续撤销与重做，核对块顺序、附件、连线端点和位置。新摘录应一直保留。另用 `node --expose-gc --experimental-strip-types tests/bench/canvas_history_bench.mjs` 复测 100 步历史。
 - [ ] 输入一段中英文笔记后立即用侧栏搜索，无须手动保存和重复输入查询。换到另一页再搜索，点击命中项应居中定位。手动平移后换页再回来，应保留新位置。
 - [ ] 编辑带 BOM、CRLF、中文和表情的测试文件，分别改用 UTF-16 和 GB18030 保存。状态栏已保存的字节数应与文件属性一致。未保存时悬停字节数，说明应明确为 UTF-8、LF 正文统计。
@@ -1516,7 +1516,7 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] **R6 表格**：从 Excel 复制多行多列，含前导零和单元格内换行。分别在画布空白处按 `Ctrl+V`、单击空白处后按 `Ctrl+V`、右键「粘贴到此处」，都得到可编辑表格，内容一致，一次撤销恢复。
 - [ ] **R6 其他位置**：同一份内容粘到已有文字块得到文字，粘到已有表格从当前格填充。只复制一个单元格，再粘到表格的格内，得到文字而不是图片。
 - [ ] **R6 图片**：截图、Excel 图表、Excel「复制为图片」和浏览器「复制图片」仍粘为图片。从 Word 复制一段文字，得到文字。
-- [ ] **R6 超限**：复制超过 200 行或 26 列的区域，得到文字块；超过 512 KiB 时提示过大，页面不变。
+- [ ] **R6 超限**：复制超过 200 行或 26 列的区域，得到文字块；超过 2 MiB 时提示过大，页面不变。
 - [ ] **R8 整页**：在隔离配置中删除一张受管图片的文件，再导出 Markdown。文件中没有 `ov-att://`，阅读器在原位置显示缺图。
 - [ ] **R8 单块**：把含有题注和无题注图片的文字块另存为 `.md` 和 `.txt`，原位置都写有「[图片未包含]」，有题注的附上题注。
 
@@ -1577,6 +1577,23 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 
 - [ ] 在隔离版用测试文件留下多份未保存草稿（含旧版 WAL、中文和表情），等待恢复写入后强制结束测试实例。在外部修改其中一份原件，再重启。逐个恢复，核对编码、换行和全文；普通保存应提示冲突，另存不覆盖原件。双窗同时恢复或丢弃同一份时只允许一方操作，失败不得删除其他草稿。
 - [ ] WebView2 下打开含 BOM、CRLF、长行及制表符的近 16 MiB 文件，编辑保存、另存、比较、格式化 JSON、Markdown 预览。核对磁盘字节、差异首尾和超限提示；记录多草稿启动、选中恢复与保存耗时和工作集峰值。
+
+<a id="phase2-note-documents"></a>
+## P2-65 · 文字块结构化存储与编辑内核
+
+对应[自测记录](phase2-roadmap.md#phase2-note-documents)与 [ADR-028](adr/028-structured-note-documents.md)。旧文字块不转换，先用原版本导出需要保留的笔记，再用隔离配置和测试副本复核。
+
+- [ ] **输入什么就是什么**：键入 `if a==b && c==d`、`2*3*4`、`*.ts 和 *.tsx`、`cp ~~a ~~b`、`**重点**`、`C:\*`，退出、再次编辑、重启后都不变。画布内搜索和侧栏搜索都能找到 `a==b`。
+- [ ] **中文输入法**：用微软拼音和常用的第三方输入法，在普通段落、列表、待办、标题、粗体中间和行尾连续输入长句。候选框跟随光标，没有漏字、重复字或残留拼音。组词中途按 Esc、退格、方向键和点击别处都正常。行首用中文标点输入 `1、` 变成编号列表。
+- [ ] **光标与选区**：方向键、`Home`、`End`、双击选词、三击选行、拖选跨段、`Shift` 加点击、拖动已选文字，都落在预期位置。缩放到 50% 和 200% 各试一遍。
+- [ ] **全部格式**：标题、粗体、斜体、下划线、删除线、高亮、文字颜色、行内代码、代码块、引用、分隔线、项目列表、编号列表、待办、对齐、链接逐个设置并取消，再两两叠加。退出后与编辑时一致，工具栏按钮状态正确。
+- [ ] **列表与回车**：`Tab`、`Shift+Tab` 调整层级，空项回车退出，行首退格先取消格式再合并。
+- [ ] **撤销**：输入、格式、底色、字号、字体各改一次，按 `Ctrl+Z` 逐步退回，`Ctrl+Y` 逐步恢复。拖动取色只占一步。
+- [ ] **粘贴**：从 AI 对话复制含 `**`、代码块或待办的 Markdown 原文，粘贴后变成格式，按一次撤销变回原文。粘贴一段程序代码，内容不变。从 Word、网页粘贴，格式和颜色保留。在两个文字块之间复制带格式的文字，格式保留。
+- [ ] **块内图片**：粘贴截图，能对齐、双击放大、删除。连续粘贴两张顺序正确，重启后仍在。
+- [ ] **旧笔记**：旧文字块按原文显示，会看到 `**`、`#` 等符号，内容不缺。只查看不改动时，页面日期不变。
+- [ ] **导出**：单块另存为 `.md` 和 `.txt`，整本导出 Markdown。用其他 Markdown 软件打开，文字和格式正确，没有多余符号。`.ovnote` 导出再导入，格式和图片完整。
+- [ ] **长文**：约 2,000 段的文字块中间连续输入无可感知延迟。粘贴超过 2 MiB 的文字时提示过大，原内容不变。
 
 <a id="phase2-canvas-details"></a>
 ## P2-64 · 画布细节打磨

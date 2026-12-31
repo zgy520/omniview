@@ -6,6 +6,7 @@ import type { CanvasBlockDto, NotePageSummary, NotesSavePagePatchArgs } from '..
 import { initI18nWithManifest } from '../i18n';
 import { notesClient } from '../services/notesClient';
 import { confirmCloseViews, hasDirtyViews, setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+import { markdownOf } from './support/noteEditor';
 
 vi.mock('../services/notesClient', () => ({
   notesClient: {
@@ -78,6 +79,6 @@ it('keeps a pasted picture when the edit ends before it is stored', async () => 
     .flatMap(([patch]) => (patch as NotesSavePagePatchArgs).upsertBlocks)
     .filter((b) => b.id === 't1')
     .at(-1)!;
-  expect(JSON.parse(saved.payload_json).text).toBe('caption\n![](ov-att://pic)');
+  expect(markdownOf(saved.payload_json)).toBe('caption\n\n![](pic)');
   expect(saved.attachment_ids).toEqual(['pic']);
 });

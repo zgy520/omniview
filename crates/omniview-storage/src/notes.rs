@@ -1,7 +1,7 @@
 use crate::repo::{resolve_live_file_id, StorageRepo};
 use omniview_core::{
-    relocate_uri_str, uri_matches_target, AppError, CanvasAttachmentDto, CanvasBlockDto,
-    CanvasEdgeDto, CanvasViewport, ErasedTrash, NotePageSnapshot, NotePageSummary,
+    note_links, note_text, relocate_uri_str, uri_matches_target, AppError, CanvasAttachmentDto,
+    CanvasBlockDto, CanvasEdgeDto, CanvasViewport, ErasedTrash, NotePageSnapshot, NotePageSummary,
     NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesListReferencesArgs,
     NotesReference, NotesSavePagePatchArgs, NotesSearchHit, NotesStoragePort, NotesTrashItem,
     NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot, RelinkedSource,
@@ -18,55 +18,6 @@ fn primary_ref_id(block_id: &str) -> String {
     format!("ref:{block_id}")
 }
 
-fn strip_wysiwyg_internal_markup(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("<div data-ov-align=\"") {
-            if let Some(end) = after.find("\">") {
-                rest = &after[end + 2..];
-                continue;
-            }
-        }
-        if let Some(after) = rest.strip_prefix("</div>") {
-            rest = after;
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix("<span data-ov-color=\"") {
-            if let Some(end) = after.find("\">") {
-                rest = &after[end + 2..];
-                continue;
-            }
-        }
-        if let Some(after) = rest.strip_prefix("</span>") {
-            rest = after;
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix("<u>") {
-            rest = after;
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix("</u>") {
-            rest = after;
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix("![") {
-            if let Some(alt_end) = after.find("](ov-att://") {
-                let after_marker = &after[alt_end + "](ov-att://".len()..];
-                if let Some(close_paren) = after_marker.find(')') {
-                    out.push_str(&after[..alt_end]);
-                    rest = &after_marker[close_paren + 1..];
-                    continue;
-                }
-            }
-        }
-        let ch = rest.chars().next().unwrap();
-        out.push(ch);
-        rest = &rest[ch.len_utf8()..];
-    }
-    out
-}
-
 fn extract_searchable_block_text(payload_json: &str, fallback_text: Option<&str>) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(fb) = fallback_text.map(str::trim).filter(|s| !s.is_empty()) {
@@ -74,19 +25,17 @@ fn extract_searchable_block_text(payload_json: &str, fallback_text: Option<&str>
     }
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(payload_json) {
         if let Some(obj) = val.as_object() {
-            for key in ["text", "title", "url", "note", "caption", "excerpt"] {
-                if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                    let cleaned = if key == "text" {
-                        strip_wysiwyg_internal_markup(s)
-                    } else {
-                        s.to_string()
-                    };
-                    let trimmed = cleaned.trim();
-                    if !trimmed.is_empty() {
-                        parts.push(trimmed.to_string());
-                    }
-                }
-            }
+            let fields = ["title", "url", "note", "caption", "excerpt"]
+                .into_iter()
+                .filter_map(|key| obj.get(key).and_then(|v| v.as_str()).map(str::to_string));
+            parts.extend(
+                note_text(&val)
+                    .into_iter()
+                    .chain(note_links(&val))
+                    .chain(fields)
+                    .map(|field| field.trim().to_string())
+                    .filter(|field| !field.is_empty()),
+            );
             // Table cells. Joined, so words next to each other in a row are found together.
             for row in obj
                 .get("rows")
@@ -4771,13 +4720,12 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|h| h.snippet.contains("milestone")));
 
-        // Rich-text internal `<div data-ov-align>` / `<span data-ov-color>` tags must not cause
-        // false-positive search matches or leak raw HTML into search snippets.
+        // Words are found across formats. What the formats are called is not text.
         let b_styled = make_block(
             "b-styled",
             &p1.id,
             "text",
-            r#"{"text":"<div data-ov-align=\"center\"><span data-ov-color=\"red\">CleanSearchTarget</span></div>"}"#,
+            r#"{"doc":{"type":"doc","content":[{"type":"paragraph","attrs":{"align":"center"},"content":[{"type":"text","text":"if a==b Clean"},{"type":"text","text":"SearchTarget","marks":[{"type":"color","attrs":{"value":"red"}},{"type":"link","attrs":{"href":"https://example.com/spec"}}]}]}]}}"#,
         );
         repo.apply_page_patch(
             &NotesSavePagePatchArgs {
@@ -4796,19 +4744,22 @@ mod tests {
         )
         .unwrap();
         assert!(repo
-            .search_notebook(Some(&nb1.id), "data-ov-align", 20)
+            .search_notebook(Some(&nb1.id), "align", 20)
             .unwrap()
             .is_empty());
         assert!(repo
-            .search_notebook(Some(&nb1.id), "data-ov-color", 20)
+            .search_notebook(Some(&nb1.id), "color", 20)
             .unwrap()
             .is_empty());
         let styled_hits = repo
             .search_notebook(Some(&nb1.id), "CleanSearchTarget", 20)
             .unwrap();
         assert_eq!(styled_hits.len(), 1);
-        assert!(!styled_hits[0].snippet.contains('<'));
-        assert!(styled_hits[0].snippet.contains("CleanSearchTarget"));
+        assert_eq!(styled_hits[0].snippet, "if a==b CleanSearchTarget");
+        for query in ["a==b clean", "example.com/spec"] {
+            let hits = repo.search_notebook(Some(&nb1.id), query, 20).unwrap();
+            assert_eq!(hits.len(), 1, "{query}");
+        }
         // Remove b-styled before subsequent page-restore assertions expecting 2 blocks on p1.
         repo.apply_page_patch(
             &NotesSavePagePatchArgs {

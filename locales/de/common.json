@@ -2151,7 +2151,8 @@
     "recovery_discard_all": "Alle verwerfen"
   },
   "notes": {
-    "text_too_large": "Der Textblock würde 512 KiB überschreiten. Der Text bleibt unverändert. Bitte auf mehrere Blöcke verteilen.",
+    "text_too_large": "Der Textblock würde 2 MiB überschreiten. Der Text bleibt unverändert. Bitte auf mehrere Blöcke verteilen.",
+    "note_newer": "Diese Notiz stammt aus einer neueren Version und kann hier nicht bearbeitet werden. Es geht nichts verloren.",
     "open_canvas": "Notiz-Canvas",
     "default_notebook": "Mein Notizbuch",
     "default_section": "Schnellnotizen",

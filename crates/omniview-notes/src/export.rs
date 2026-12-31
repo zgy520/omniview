@@ -3,13 +3,14 @@
 //! Zero direct `std::fs` or OS path usage: all reads/writes flow through [`NotesCasPort`].
 //! Reuses the workspace `zip` crate (`deflate`) for `.ovnote` archives.
 
-use crate::{cas, doc_ref, reading_order::reading_order};
+use crate::{cas, doc_markdown::doc_to_markdown, doc_ref, reading_order::reading_order};
 use omniview_core::{
-    AppError, CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot,
-    NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesCasPort,
-    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesExportScope,
-    NotesImportOvnoteArgs, NotesImportResult, NotesSavePagePatchArgs, NotesStoragePort,
-    NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
+    note_attachment_ids, note_text, remap_note_attachments, AppError, CanvasAttachmentDto,
+    CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
+    NotebookSummary, NotesAttachmentMode, NotesCasPort, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportResult, NotesExportScope, NotesImportOvnoteArgs,
+    NotesImportResult, NotesSavePagePatchArgs, NotesStoragePort, NotesTreeSnapshot, ResourceUri,
+    MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -250,6 +251,18 @@ fn collect_attachments(
     Ok(map)
 }
 
+/// Attachments a block names in its payload. Notes name theirs anywhere in the text.
+fn payload_attachment_ids(block_type: &str, payload: &Value) -> Vec<String> {
+    if block_type == "text" {
+        return note_attachment_ids(payload);
+    }
+    let id = payload.get("attachmentId").and_then(Value::as_str);
+    id.filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .into_iter()
+        .collect()
+}
+
 /// How many attachments the notes refer to that are neither in the export nor linked files.
 fn count_missing(
     snapshots: &[NotePageSnapshot],
@@ -259,20 +272,13 @@ fn count_missing(
     let mut missing = BTreeSet::new();
     for block in snapshots.iter().flat_map(|snap| &snap.blocks) {
         let payload: Value = serde_json::from_str(&block.payload_json).unwrap_or(Value::Null);
-        let field = |key: &str| payload.get(key).and_then(Value::as_str);
-        let inline = field("text")
-            .filter(|_| block.block_type == "text")
-            .unwrap_or("")
-            .split("](ov-att://")
-            .skip(1)
-            .filter_map(|rest| rest.split_once(')').map(|(id, _)| id));
-        let ids = block.attachment_ids.iter().map(String::as_str);
-        for id in ids.chain(field("attachmentId")).chain(inline) {
+        let named = payload_attachment_ids(&block.block_type, &payload);
+        for id in block.attachment_ids.iter().chain(&named) {
             let linked = attachments
                 .get(id)
                 .is_some_and(|att| att.storage_mode == NotesAttachmentMode::Linked);
-            if !id.is_empty() && !linked && !exported.contains(id) {
-                missing.insert(id.to_string());
+            if !id.is_empty() && !linked && !exported.contains(id.as_str()) {
+                missing.insert(id.clone());
             }
         }
     }
@@ -490,146 +496,25 @@ fn md_link(label: &str, target: Option<&str>) -> String {
     }
 }
 
-fn rewrite_inline_att_links(
-    raw: &str,
+/// A picture within a note.
+fn render_note_image(
+    id: &str,
+    alt: &str,
     att_paths: &BTreeMap<String, String>,
     attachments: &BTreeMap<String, CanvasAttachmentDto>,
 ) -> String {
-    let marker = "](ov-att://";
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(pos) = rest.find(marker) {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + marker.len()..];
-        if let Some(end) = after.find(')') {
-            let att_id = &after[..end];
-            let linked = attachments.get(att_id).and_then(|a| a.local_uri.as_deref());
-            if let Some(rel) = att_paths.get(att_id) {
-                out.push_str("](");
-                out.push_str(&escape_md_url(rel));
-                out.push(')');
-            } else if let (Some(uri), Some(open)) = (linked, out.rfind('[')) {
-                // Not copied into the export: leave the label, or else the file name, as text.
-                let label = out.split_off(open)[1..].to_string();
-                if out.ends_with('!') {
-                    out.pop();
-                }
-                if label.trim().is_empty() {
-                    out.push_str(&escape_md_label(&address_name(uri).unwrap_or_default()));
-                } else {
-                    out.push_str(&label);
-                }
-            } else {
-                out.push_str("](");
-                out.push_str(&escape_md_url(&missing_asset_path(att_id, attachments)));
-                out.push(')');
-            }
-            rest = &after[end + 1..];
-        } else {
-            out.push_str(marker);
-            rest = after;
-        }
+    if let Some(path) = att_paths.get(id) {
+        return format!("!{}", md_link(alt, Some(path)));
     }
-    out.push_str(rest);
-    out
-}
-
-fn rewrite_inline_att_ids(raw: &str, att_map: &HashMap<String, String>) -> String {
-    let marker = "](ov-att://";
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(pos) = rest.find(marker) {
-        out.push_str(&rest[..pos + marker.len()]);
-        let after = &rest[pos + marker.len()..];
-        if let Some(end) = after.find(')') {
-            let old_id = &after[..end];
-            if let Some(new_id) = att_map.get(old_id) {
-                out.push_str(new_id);
-            } else {
-                out.push_str(old_id);
-            }
-            out.push(')');
-            rest = &after[end + 1..];
-        } else {
-            rest = after;
-        }
+    match attachments.get(id).and_then(|a| a.local_uri.as_deref()) {
+        // Not copied into the export: named, without its folder.
+        Some(uri) if alt.trim().is_empty() => md_link(&address_name(uri).unwrap_or_default(), None),
+        Some(_) => md_link(alt, None),
+        None => format!(
+            "!{}",
+            md_link(alt, Some(&missing_asset_path(id, attachments)))
+        ),
     }
-    out.push_str(rest);
-    out
-}
-
-fn is_valid_ov_color_attr(val: &str) -> bool {
-    matches!(
-        val,
-        "red" | "orange" | "amber" | "green" | "blue" | "purple" | "gray"
-    ) || (val.len() == 7 && val.starts_with('#') && val[1..].bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-fn strip_ov_color_spans_in_line(line: &str) -> String {
-    const OPEN_PREFIX: &str = "<span data-ov-color=\"";
-    const CLOSE_TAG: &str = "</span>";
-    if !line.contains(OPEN_PREFIX) {
-        return line.to_string();
-    }
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(pos) = rest.find(OPEN_PREFIX) {
-        out.push_str(&rest[..pos]);
-        let after_prefix = &rest[pos + OPEN_PREFIX.len()..];
-        if let Some(quote_end) = after_prefix.find("\">") {
-            let color_val = &after_prefix[..quote_end];
-            let after_open = &after_prefix[quote_end + 2..];
-            if is_valid_ov_color_attr(color_val) {
-                if let Some(close_pos) = after_open.find(CLOSE_TAG) {
-                    out.push_str(&after_open[..close_pos]);
-                    rest = &after_open[close_pos + CLOSE_TAG.len()..];
-                    continue;
-                }
-            }
-        }
-        out.push_str(OPEN_PREFIX);
-        rest = after_prefix;
-    }
-    out.push_str(rest);
-    out
-}
-
-fn strip_ov_wysiwyg_wrappers(raw: &str) -> String {
-    if !raw.contains("data-ov-align=\"") && !raw.contains("data-ov-color=\"") {
-        return raw.to_string();
-    }
-    let normalized = raw.replace("\r\n", "\n");
-    let lines: Vec<&str> = normalized.split('\n').collect();
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
-    let mut in_fence = false;
-    for line in lines {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            out.push(line.to_string());
-            continue;
-        }
-        if in_fence {
-            out.push(line.to_string());
-            continue;
-        }
-        let mut inner = line;
-        for align_prefix in [
-            "<div data-ov-align=\"left\">",
-            "<div data-ov-align=\"center\">",
-            "<div data-ov-align=\"right\">",
-            "<div data-ov-align=\"justify\">",
-        ] {
-            if let Some(stripped) = inner
-                .strip_prefix(align_prefix)
-                .and_then(|s| s.strip_suffix("</div>"))
-            {
-                inner = stripped;
-                break;
-            }
-        }
-        out.push(strip_ov_color_spans_in_line(inner));
-    }
-    out.join("\n")
 }
 
 fn render_table_markdown(payload: &Value) -> String {
@@ -700,11 +585,12 @@ fn render_block_markdown(
     };
 
     match block.block_type.as_str() {
-        "text" => {
-            let raw = text("text").unwrap_or("");
-            let cleaned = strip_ov_wysiwyg_wrappers(raw);
-            rewrite_inline_att_links(&cleaned, att_paths, attachments)
-        }
+        "text" => match payload.get("doc") {
+            Some(doc) => doc_to_markdown(doc, &|id, alt| {
+                render_note_image(id, alt, att_paths, attachments)
+            }),
+            None => text("text").unwrap_or("").to_string(),
+        },
         "image" => {
             let caption = text("caption").or_else(|| text("alt"));
             if let Some(path) = target {
@@ -858,16 +744,14 @@ fn render_page_markdown(
             .iter()
             .map(|b| {
                 let parsed: Value = serde_json::from_str(&b.payload_json).unwrap_or(Value::Null);
-                let raw_label = parsed
-                    .get("title")
-                    .or_else(|| parsed.get("text"))
-                    .or_else(|| parsed.get("caption"))
-                    .or_else(|| parsed.get("url"))
-                    .and_then(Value::as_str)
-                    .or(b.fallback_text.as_deref())
-                    .unwrap_or(&b.block_type);
-                let cleaned_label = strip_ov_wysiwyg_wrappers(raw_label);
-                let single_line: String = cleaned_label
+                let field = |key: &str| parsed.get(key).and_then(Value::as_str).map(str::to_string);
+                let raw_label = field("title")
+                    .or_else(|| note_text(&parsed))
+                    .or_else(|| field("caption"))
+                    .or_else(|| field("url"))
+                    .or_else(|| b.fallback_text.clone())
+                    .unwrap_or_else(|| b.block_type.clone());
+                let single_line: String = raw_label
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -1205,22 +1089,7 @@ pub fn import_ovnote(
                 }
             }
             if let Ok(val) = serde_json::from_str::<Value>(&block.payload_json) {
-                if let Some(id) = val.get("attachmentId").and_then(Value::as_str) {
-                    if !id.is_empty() {
-                        referenced_att_ids.insert(id.to_string());
-                    }
-                }
-                if block.block_type == "text" {
-                    if let Some(txt) = val.get("text").and_then(Value::as_str) {
-                        for rest in txt.split("](ov-att://").skip(1) {
-                            if let Some((id, _)) = rest.split_once(')') {
-                                if !id.is_empty() {
-                                    referenced_att_ids.insert(id.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
+                referenced_att_ids.extend(payload_attachment_ids(&block.block_type, &val));
             }
         }
         for edge in &snap.edges {
@@ -1379,14 +1248,9 @@ pub fn import_ovnote(
                                 );
                             }
                         }
-                        if blk.block_type == "text" {
-                            if let Some(txt) = obj.get("text").and_then(Value::as_str) {
-                                if txt.contains("](ov-att://") {
-                                    let rewritten = rewrite_inline_att_ids(txt, &att_map);
-                                    obj.insert("text".to_string(), Value::String(rewritten));
-                                }
-                            }
-                        }
+                    }
+                    if blk.block_type == "text" {
+                        remap_note_attachments(&mut val, &|old| att_map.get(old).cloned());
                     }
                     serde_json::to_string(&val).unwrap_or_else(|_| blk.payload_json.clone())
                 }
@@ -1615,12 +1479,13 @@ mod tests {
         };
         let attachments = BTreeMap::from([("lost".to_string(), lost)]);
         assert_eq!(
-            rewrite_inline_att_links(
-                "a ![](ov-att://lost) b ![cap](ov-att://unknown) c",
+            ["lost", "unknown"].map(|id| render_note_image(
+                id,
+                "cap",
                 &BTreeMap::new(),
-                &attachments,
-            ),
-            "a ![](assets/lost.png) b ![cap](assets/unknown) c"
+                &attachments
+            )),
+            ["![cap](assets/lost.png)", "![cap](assets/unknown)"]
         );
 
         let mut block = CanvasBlockDto {
@@ -1675,14 +1540,10 @@ mod tests {
         };
         let attachments = BTreeMap::from([("far".to_string(), linked("far"))]);
         let paths = BTreeMap::from([("near".to_string(), "assets/near.png".to_string())]);
-        assert_eq!(
-            rewrite_inline_att_links(
-                "a [x] ![](ov-att://far) b ![cap](ov-att://far) c ![n](ov-att://near) d",
-                &paths,
-                &attachments,
-            ),
-            "a [x] big shot.png b cap c ![n](assets/near.png) d"
-        );
+        let shown = |id, alt| render_note_image(id, alt, &paths, &attachments);
+        assert_eq!(shown("far", ""), "big shot.png");
+        assert_eq!(shown("far", "cap"), "cap");
+        assert_eq!(shown("near", "n"), "![n](assets/near.png)");
     }
 
     #[test]

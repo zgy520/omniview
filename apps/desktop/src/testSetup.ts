@@ -10,6 +10,9 @@ import { installHighlightApi, resetHighlights } from './__tests__/support/highli
 // lacks; a stand-in lets tests take the same path as WebView2.
 installHighlightApi();
 
+// The note editor asks which element is under the pointer. jsdom has no layout and no answer.
+document.elementFromPoint ??= () => null;
+
 // `findBy*` / `waitFor` give up after 1 s by default. That is too tight for waits that run on a
 // busy CI runner. A longer budget never changes what is asserted; it only delays the failure of
 // an element that is genuinely missing. Keep `testTimeout` in vite.config.ts well above this

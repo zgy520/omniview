@@ -41,7 +41,6 @@ import {
   parseImagePayload,
   parseLinkPayload,
   parseShapePayload,
-  parseTextPayload,
   patchJson,
   shownImageAspect,
   strokeWidthToPx,
@@ -128,14 +127,12 @@ import { edgePanSpeed, scrollerUnder, WHEEL_GESTURE_MS, wheelZoomFactor } from '
 import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
 import { CanvasMinimapHud } from './CanvasMinimapHud';
 import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
-import type { ActiveTextFormats, RichTextEditorHandle } from './blocks/RichTextBlock';
-import { clipboardHtmlToMarkdown } from './blocks/htmlToRichMarkdown';
+import { preloadNoteEditor, type ActiveTextFormats, type RichTextEditorHandle } from './blocks/RichTextBlock';
+import { htmlToDoc } from './blocks/htmlToDoc';
 import type { TableUndoHandle } from './blocks/TableBlock';
-import {
-  cleanWysiwygForFileExport,
-  markOmittedImages,
-  extractInlineAttachmentIds,
-} from './wysiwygMarkdown';
+import { looksLikeMarkdown, markdownToDoc } from './markdownToDoc';
+import { docToMarkdown, docToText, isEmptyDoc, noteAttachmentIds, textToDoc, type NoteDoc } from './noteDoc';
+import { isBlankNote, newTextPayload, parseTextPayload, withDoc } from './textPayload';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
 import { CanvasConflictError, isCanvasConflict, mergeConflict, notesErrorDetail, type ConflictChoice } from './canvasConflict';
 import { CanvasHistoryStack } from './canvasHistory';
@@ -667,8 +664,7 @@ export function CanvasViewportStage({
     const edited = dirtyRef.current;
     const rawBlocks = (edited ? blocksRef.current : [...prev.blocks.values()]).filter((b) => {
       if (b.id === ephemId && b.block_type === 'text') {
-        const p = parseTextPayload(b.payload_json);
-        const keep = p.text.trim() !== '' || (p.bg ?? 'default') !== 'default';
+        const keep = !isBlankNote(b.payload_json);
         if (!keep) filteredEmptyEphemText = true;
         return keep;
       }
@@ -1075,8 +1071,7 @@ export function CanvasViewportStage({
         }
         return null;
       }
-      const payload = parseTextPayload(block.payload_json);
-      if (payload.text.trim() === '' && (payload.bg ?? 'default') === 'default') {
+      if (isBlankNote(block.payload_json)) {
         const pos = { wx: block.x, wy: block.y };
         const expanded = ephemeralExpandedFrameRef.current;
         ephemeralTextBlockIdRef.current = null;
@@ -1129,7 +1124,7 @@ export function CanvasViewportStage({
         w,
         h,
         z_index: maxZ + 1,
-        payload_json: JSON.stringify({ text: '', bg: 'default' }),
+        payload_json: JSON.stringify(newTextPayload()),
         attachment_ids: [],
         file_id: null,
         canonical_key: null,
@@ -1299,7 +1294,7 @@ export function CanvasViewportStage({
       }
       const nextAttachmentIds =
         current.block_type === 'text'
-          ? extractInlineAttachmentIds(parseTextPayload(nextJson).text)
+          ? noteAttachmentIds(nextJson)
           : current.attachment_ids;
       const now = Date.now();
       const apply = (list: CanvasBlockDto[]) =>
@@ -1324,12 +1319,9 @@ export function CanvasViewportStage({
     (blockId: string, attachmentId: string) => {
       const block = blocksRef.current.find((item) => item.id === blockId);
       if (!block) return;
-      const { text } = parseTextPayload(block.payload_json);
-      const before = text === '' || text.endsWith('\n') ? text : `${text}\n`;
-      updateBlockPayload(
-        blockId,
-        patchJson(block.payload_json, { text: `${before}![](ov-att://${attachmentId})` }),
-      );
+      const { doc } = parseTextPayload(block.payload_json);
+      const image = { type: 'image', attrs: { attachmentId } };
+      updateBlockPayload(blockId, withDoc(block.payload_json, { ...doc, content: [...doc.content, image] }));
     },
     [updateBlockPayload],
   );
@@ -1365,7 +1357,7 @@ export function CanvasViewportStage({
       ephemeralTextBlockIdRef.current === blockId &&
       rounded <= 44 &&
       cur.block_type === 'text' &&
-      parseTextPayload(cur.payload_json).text.trim() === '';
+      isEmptyDoc(parseTextPayload(cur.payload_json).doc);
     if (grew && !isEmptyEphemInit && isUserGrowingBlock(blockId)) {
       const { movedYs, expandedFrameHeights } = pushBlocksDownOnGrowth(blockId, next);
       if (movedYs.size > 0 || expandedFrameHeights.size > 0) {
@@ -2061,13 +2053,12 @@ export function CanvasViewportStage({
   const textFormatActions = useMemo<CanvasTextFormatActions | null>(() => {
     if (!activeEditingTextBlock) return null;
     const parsed = parseTextPayload(activeEditingTextBlock.payload_json);
-    const bg = parsed.bg ?? 'default';
     return {
-      bg,
-      fontFamily: parsed.fontFamily ?? 'sans',
-      fontSize: parsed.fontSize ?? 14,
-      textAlign: activeTextFormats.textAlign ?? parsed.textAlign ?? 'left',
-      verticalAlign: parsed.verticalAlign ?? 'top',
+      bg: parsed.bg,
+      fontFamily: parsed.fontFamily,
+      fontSize: parsed.fontSize,
+      textAlign: activeTextFormats.textAlign ?? parsed.textAlign,
+      verticalAlign: parsed.verticalAlign,
       activeFormats: activeTextFormats,
       onHeading: () => activeTextEditorRef.current?.toggleHeading(),
       onBold: () => activeTextEditorRef.current?.toggleBold(),
@@ -2083,6 +2074,7 @@ export function CanvasViewportStage({
       onCode: () => activeTextEditorRef.current?.toggleCode(),
       onCodeBlock: () => activeTextEditorRef.current?.toggleCodeBlock(),
       onSetBg: (nextBg) => activeTextEditorRef.current?.setBg(nextBg),
+      onResume: () => activeTextEditorRef.current?.focus(),
       onPreviewBg: (nextBg) => activeTextEditorRef.current?.previewBg(nextBg),
       onSetTextColor: (color, commit) => activeTextEditorRef.current?.setTextColor(color, commit),
       onSetFontFamily: (family) => activeTextEditorRef.current?.setFontFamily(family),
@@ -2361,8 +2353,7 @@ export function CanvasViewportStage({
     if (ephemId) {
       const ephemBlock = effectiveBlocks.find((b) => b.id === ephemId);
       if (ephemBlock && ephemBlock.block_type === 'text') {
-        const p = parseTextPayload(ephemBlock.payload_json);
-        if (p.text.trim() === '' && (p.bg ?? 'default') === 'default') {
+        if (isBlankNote(ephemBlock.payload_json)) {
           effectiveBlocks = restoreEphemeralFrame(
             effectiveBlocks.filter((b) => b.id !== ephemId),
             ephemId,
@@ -2460,7 +2451,7 @@ export function CanvasViewportStage({
         enclosingFrame: frame,
         snap: true,
       });
-      const newId = insertBlock('text', { text: '', bg: 'default' }, {
+      const newId = insertBlock('text', newTextPayload(), {
         wx: placed.x,
         wy: placed.y,
         w: placed.w,
@@ -3121,7 +3112,7 @@ export function CanvasViewportStage({
         const w = 240;
         const h = 44;
         const toSide = OPPOSITE_SIDE[fromSide];
-        const noteId = insertBlock('text', { text: '', bg: 'default' }, {
+        const noteId = insertBlock('text', newTextPayload(), {
           wx: toSide === 'left' ? cur.wx : toSide === 'right' ? cur.wx - w : cur.wx - w / 2,
           wy: toSide === 'top' ? cur.wy : toSide === 'bottom' ? cur.wy - h : cur.wy - h / 2,
           w,
@@ -3344,15 +3335,14 @@ export function CanvasViewportStage({
     if (!trimmed) return;
     const link = /^https?:\/\/\S+$/i.test(trimmed) && isSafeExternalHttpUrl(trimmed);
     const rows = link ? null : copiedTable(html, text);
-    const richMd = !link && !rows && html ? clipboardHtmlToMarkdown(html) : null;
-    const noteText =
-      richMd &&
-      richMd.length <= MAX_CANVAS_PAYLOAD_BYTES &&
-      fitsCanvasPayload(JSON.stringify({ text: richMd, bg: 'default' }))
-        ? richMd
-        : text;
-    const payload = link ? { url: trimmed, title: '', note: '' } : rows ? { rows } : { text: noteText, bg: 'default' };
-    if (noteText.length > MAX_CANVAS_PAYLOAD_BYTES || !fitsCanvasPayload(JSON.stringify(payload))) {
+    if (text.length > MAX_CANVAS_PAYLOAD_BYTES) {
+      setNoticeError(t('notes.text_too_large'));
+      return;
+    }
+    const rich = !link && !rows ? htmlToDoc(html) : null;
+    const doc = rich ?? (looksLikeMarkdown(text) ? markdownToDoc(text) : textToDoc(text));
+    const payload = link ? { url: trimmed, title: '', note: '' } : rows ? { rows } : newTextPayload(doc);
+    if (!fitsCanvasPayload(JSON.stringify(payload))) {
       setNoticeError(t('notes.text_too_large'));
       return;
     }
@@ -3361,14 +3351,14 @@ export function CanvasViewportStage({
       ? 280
       : rows
         ? Math.max(240, Math.min(960, rows[0]!.length * 120))
-        : richMd || text.length > 60 || text.includes('\n')
+        : rich || text.length > 60 || text.includes('\n')
           ? 460
           : 320;
     const h = link
       ? 120
       : rows
         ? rows.length * 34
-        : Math.max(48, Math.min(360, noteText.split('\n', 16).length * 22 + 24));
+        : Math.max(48, Math.min(360, Math.min(16, doc.content.length) * 22 + 24));
     const spot = replaceSpot ? discardEphemeralBlockIfEmpty() : null;
     if (spot) setEditingBlockId(null);
     const base = position ?? spot ?? resolveInsertPosition(w, h, { preferCursor: true });
@@ -3540,12 +3530,7 @@ export function CanvasViewportStage({
             label: t('notes.export_to_file'),
             objectOnly: true,
             run: () => {
-              try {
-                const parsed = JSON.parse(block.payload_json) as { text?: string };
-                void handleExportTextBlockToFile(parsed.text ?? '');
-              } catch {
-                void handleExportTextBlockToFile('');
-              }
+              void handleExportTextBlockToFile(parseTextPayload(block.payload_json).doc);
             },
           });
         }
@@ -3809,12 +3794,15 @@ export function CanvasViewportStage({
   };
 
   const handleExportTextBlockToFile = useCallback(
-    async (text: string) => {
+    async (doc: NoteDoc) => {
       try {
+        const imageNote = t('notes.image_not_included');
         const saved = await exportTextFile('note.md', (targetUri) => {
           const lower = targetUri.split(/[?#]/)[0]?.toLowerCase() ?? '';
-          const marked = markOmittedImages(text, t('notes.image_not_included'));
-          return cleanWysiwygForFileExport(marked, lower.endsWith('.md') || lower.endsWith('.markdown'));
+          // A file saved on its own cannot carry pictures.
+          return lower.endsWith('.md') || lower.endsWith('.markdown')
+            ? docToMarkdown(doc, (_, alt) => [`[${imageNote}]`, alt].filter(Boolean).join(' '))
+            : docToText(doc, { links: true, imageNote });
         });
         if (!saved) return;
         if (saved.status !== 'saved') {
@@ -4660,7 +4648,7 @@ export function CanvasViewportStage({
         discardEphemeralBlockIfEmpty(block.id);
         setEditingBlockId((cur) => (cur === block.id ? null : cur));
       },
-      onExportTextToFile: (text) => void handleExportTextBlockToFile(text),
+      onExportTextToFile: (doc) => void handleExportTextBlockToFile(doc),
       onOpenLightbox: (url, caption, rotation, crop, naturalWidth, naturalHeight) =>
         setLightbox({ url, caption, rotation, crop, naturalWidth, naturalHeight }),
       onMediaPlayingChange: (playing) => handleMediaPlayingChange(block.id, playing),
@@ -4720,7 +4708,7 @@ export function CanvasViewportStage({
     );
     const textSharp = Boolean(isTextBlock && textPayload?.cornerStyle === 'sharp');
     const isEmptyBlankNote = Boolean(
-      isTextBlock && editing && textBg === 'default' && textPayload && textPayload.text === '',
+      isTextBlock && editing && textBg === 'default' && textPayload?.doc.content.length === 0,
     );
     const emptyClearance = isEmptyBlankNote
       ? analyzeEmptyTextClearance(block, blocksRef.current)
@@ -4895,7 +4883,7 @@ export function CanvasViewportStage({
             selected={selected}
             editing={editing}
             isEphemeralEmpty={
-              ephemeralTextBlockIdRef.current === block.id && textPayload?.text.trim() === ''
+              ephemeralTextBlockIdRef.current === block.id && isBlankNote(block.payload_json)
             }
             suppressPlaceholder={Boolean(emptyClearance?.suppressPlaceholder)}
             render={renderContent}
@@ -4975,6 +4963,8 @@ export function CanvasViewportStage({
         // clicked input or button receive focus before restoring canvas shortcuts.
         if (editingBlockId) restoreFocusOnExit.current = !ev.relatedTarget;
       }}
+      onPointerDownCapture={preloadNoteEditor}
+      onKeyDownCapture={preloadNoteEditor}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
       onCopy={(ev) => handleCopy(ev, false)}

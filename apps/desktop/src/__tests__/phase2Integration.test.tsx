@@ -269,7 +269,8 @@ describe('P2-08 cross-pillar integration', () => {
 
     // RichText block exports to a local file via editorClient atomic saveAs and opens editor.
     fireEvent.doubleClick(screen.getByTestId('canvas-block-text'));
-    fireEvent.click(await screen.findByTestId('richtext-export-file-btn'));
+    await screen.findByTestId('canvas-block-textarea');
+    fireEvent.click(screen.getByTestId('richtext-export-file-btn'));
     await waitFor(() => {
       expect(editorClient.saveAs).toHaveBeenCalledWith(
         expect.objectContaining({ targetUri: 'file:///D:/work/exported.md' }),

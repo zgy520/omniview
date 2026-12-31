@@ -4,7 +4,8 @@ import { fitsCanvasPayload, parseTablePayload, rectangular } from './blockSchema
 import { boundsOf, stackOrder, withFrameContents } from './canvasFrames';
 import { makeId } from './canvasGeometry';
 import { readingOrder } from './readingOrder';
-import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
+import { docToText } from './noteDoc';
+import { parseTextPayload } from './textPayload';
 
 export const CANVAS_CLIP_MIME = 'application/x-omniview-canvas+json';
 
@@ -112,7 +113,7 @@ export function clipToText(clip: CanvasClip): string {
       try {
         const p = JSON.parse(block.payload_json) as Record<string, unknown>;
         const pick = (key: string) => (typeof p[key] === 'string' ? (p[key] as string).trim() : '');
-        if (block.block_type === 'text') return stripWysiwygInternalMarkup(pick('text')).trim();
+        if (block.block_type === 'text') return docToText(parseTextPayload(block.payload_json).doc, { links: true }).trim();
         if (block.block_type === 'table') return cellsToText(parseTablePayload(block.payload_json).rows);
         if (block.block_type === 'link') return pick('url');
         return pick('excerpt') || pick('text') || pick('caption') || pick('title');

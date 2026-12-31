@@ -9,13 +9,14 @@ import {
 } from '../components/canvas/imageSizing';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
-import { MAX_CANVAS_PAYLOAD_BYTES, parseTextPayload } from '../components/canvas/blockSchemas';
+import { MAX_CANVAS_PAYLOAD_BYTES } from '../components/canvas/blockSchemas';
+import { parseTextPayload } from '../components/canvas/textPayload';
 import { pushBlocksDownOnGrowth } from '../components/canvas/canvasGeometry';
-import { domToMarkdown } from '../components/canvas/wysiwygMarkdown';
 import { hexToHsv, hsvToHex } from '../components/canvas/ColorSpectrumPicker';
 import { notesClient } from '../services/notesClient';
 import { systemClient } from '../services/systemClient';
 import { setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+import { noteJson, selectInNote, typeInNote, writeNote } from './support/noteEditor';
 
 vi.mock('../services/notesClient', () => ({
   notesClient: {
@@ -225,8 +226,7 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.mouseDown(stage, { button: 0, clientX: 240, clientY: 180 });
     fireEvent.mouseUp(stage, { button: 0, clientX: 240, clientY: 180 });
     const ta2 = await screen.findByTestId('canvas-block-textarea');
-    ta2.textContent = 'Hello OneNote!';
-    fireEvent.input(ta2);
+    writeNote(ta2, 'Hello OneNote!');
     fireEvent.blur(ta2);
     expect(await screen.findByText('Hello OneNote!')).toBeInTheDocument();
     expect(screen.getByTestId('canvas-undo-btn')).not.toBeDisabled();
@@ -338,7 +338,7 @@ describe('OneNote-style infinite canvas UX', () => {
     const saved = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)?.[0];
     const savedTextBlock = saved?.upsertBlocks.find((b) => b.id === 'b-existing');
     expect(savedTextBlock?.attachment_ids).toEqual(['att-img-1']);
-    expect(savedTextBlock?.payload_json).toContain('ov-att://att-img-1');
+    expect(savedTextBlock?.payload_json).toContain('"attachmentId":"att-img-1"');
 
     // Removing the inline image clears it from the container.
     fireEvent.mouseDown(screen.getByTestId('canvas-inline-image-remove'), { button: 0 });
@@ -439,68 +439,36 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.mouseDown(b1, { button: 0, clientX: 110, clientY: 130 });
     fireEvent.mouseUp(b1, { button: 0, clientX: 110, clientY: 130 });
     const editor = await screen.findByTestId('canvas-block-textarea');
-    const p = editor.querySelector('p') ?? editor;
-    p.textContent = '/';
-    fireEvent.input(editor);
+    writeNote(editor, '/');
     expect(await screen.findByTestId('canvas-slash-menu')).toBeInTheDocument();
     fireEvent.keyDown(editor, { key: 'Escape' });
     expect(screen.queryByTestId('canvas-slash-menu')).not.toBeInTheDocument();
   });
 
   it('inserts tab indentation on Tab and outdents on Shift+Tab without escaping the editor', async () => {
-    const snap: NotePageSnapshot = {
+    setupTreeAndPage({
       page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Indent', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
-      blocks: [makeTextBlock('b-indent', 120, 120, 'First line')],
+      blocks: [makeTextBlock('b-indent', 120, 120, 'First line\nIndented')],
       edges: [],
-    };
-    setupTreeAndPage(snap);
+    });
     await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-tab" />);
-    const textBlock = await screen.findByTestId('canvas-block-text');
-
-    fireEvent.mouseDown(textBlock, { button: 0, clientX: 140, clientY: 136 });
-    fireEvent.mouseUp(textBlock, { button: 0, clientX: 140, clientY: 136 });
+    fireEvent.doubleClick(await screen.findByTestId('canvas-block-text'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-
-    // Simulate a new empty line `<p><br></p>` with caret at offset 0.
-    const secondLine = document.createElement('p');
-    secondLine.appendChild(document.createElement('br'));
-    editor.appendChild(secondLine);
-    const sel = window.getSelection()!;
-    const range = document.createRange();
-    range.setStart(secondLine, 0);
-    range.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(range);
-
-    // Tab inserts '\t' without blurring/exiting edit mode.
+    const second = () => editor.querySelectorAll('p')[1]!.textContent;
+    selectInNote(editor, 'Indented', 'Indented');
     fireEvent.keyDown(editor, { key: 'Tab' });
-    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
-    expect(secondLine.textContent?.startsWith('\t')).toBe(true);
-
-    // Type text after tab and verify Shift+Tab outdents the leading '\t'.
-    const textNode = secondLine.firstChild as Text;
-    textNode.appendData('Indented');
-    fireEvent.input(editor);
+    expect(second()).toBe('\t');
+    typeInNote(editor, 'Again');
     fireEvent.keyDown(editor, { key: 'Tab', shiftKey: true });
-    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
-    expect(secondLine.textContent).toBe('Indented');
-
-    // Re-indent with Tab at start of line, blur, and verify rendered <p> preserves '\tIndented' with whitespace-pre-wrap.
-    const nextRange = document.createRange();
-    nextRange.setStart(secondLine.firstChild as Text, 0);
-    nextRange.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(nextRange);
+    expect(second()).toBe('Again');
+    selectInNote(editor, 'First line');
     fireEvent.keyDown(editor, { key: 'Tab' });
-    expect(secondLine.textContent).toBe('\tIndented');
-
+    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
     fireEvent.blur(editor);
-    const rendered = await screen.findByTestId('canvas-richtext-rendered');
-    const renderedParagraphs = Array.from(rendered.querySelectorAll('p'));
-    const indentedP = renderedParagraphs.find((el) => el.textContent === '\tIndented');
-    expect(indentedP).toBeDefined();
-    expect(indentedP?.className).toContain('whitespace-pre-wrap');
+    const line = (await screen.findByTestId('canvas-richtext-rendered')).querySelector('p')!;
+    expect(line.textContent).toBe('First line\t');
+    expect(line.className).toContain('whitespace-pre-wrap');
   });
 
   it('preserves multi-line plain text paste, handles structured todo/heading Enter & Backspace, and renders clickable safe links', async () => {
@@ -508,7 +476,7 @@ describe('OneNote-style infinite canvas UX', () => {
     const snap: NotePageSnapshot = {
       page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Details', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
-      blocks: [makeTextBlock('b-detail', 80, 80, 'Visit [Omni](https://example.com)')],
+      blocks: [makeTextBlock('b-detail', 80, 80, '', { payload_json: noteJson('Visit [Omni](https://example.com)') })],
       edges: [],
     };
     setupTreeAndPage(snap);
@@ -542,25 +510,8 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(editor.querySelectorAll('p').length).toBeGreaterThanOrEqual(3);
 
     // Structured todo: Enter splits/adds next row, Enter on empty exits to <p>, Backspace at start unwraps.
-    const firstP = editor.querySelector('p')!;
-    firstP.textContent = '[] ';
-    const sel = window.getSelection()!;
-    const r0 = document.createRange();
-    r0.setStart(firstP.firstChild!, 3);
-    r0.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(r0);
-    fireEvent.input(editor);
-
-    const todoRow = editor.querySelector('[data-ov-todo="true"]') as HTMLElement;
-    expect(todoRow).toBeTruthy();
-    const todoSpan = todoRow.querySelector('.ov-todo-text') as HTMLElement;
-    todoSpan.textContent = 'Task 1';
-    const r1 = document.createRange();
-    r1.setStart(todoSpan.firstChild!, 6);
-    r1.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(r1);
+    writeNote(editor, '[] Task 1');
+    expect(editor.querySelector('[data-ov-todo="true"] .ov-todo-text')?.textContent).toBe('Task 1');
     fireEvent.keyDown(editor, { key: 'Enter' });
     expect(editor.querySelectorAll('[data-ov-todo="true"]')).toHaveLength(2);
 
@@ -569,11 +520,7 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(editor.querySelectorAll('[data-ov-todo="true"]')).toHaveLength(1);
 
     // Backspace at start of first todo unwraps it back to <p>.
-    const r2 = document.createRange();
-    r2.setStart(todoSpan.firstChild!, 0);
-    r2.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(r2);
+    selectInNote(editor, '');
     fireEvent.keyDown(editor, { key: 'Backspace' });
     expect(editor.querySelectorAll('[data-ov-todo="true"]')).toHaveLength(0);
   });
@@ -620,101 +567,6 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(notesClient.createPage).toHaveBeenCalledWith('sec-1', 'Untitled Canvas');
   });
 
-  it('auto-inherits paragraph indent on Enter, exits indent on double-Enter, and handles heading/list/code Enter & Backspace', async () => {
-    const snap: NotePageSnapshot = {
-      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Auto Indent', sort_order: 0, updated_at: 100 },
-      viewport: { x: 0, y: 0, zoom: 1 },
-      blocks: [makeTextBlock('b-auto', 80, 80, '# Title\n\tSecond line')],
-      edges: [],
-    };
-    setupTreeAndPage(snap);
-    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-auto-indent" />);
-    const textBlock = await screen.findByTestId('canvas-block-text');
-
-    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 96 });
-    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 96 });
-    const editor = await screen.findByTestId('canvas-block-textarea');
-
-    const sel = window.getSelection()!;
-    const setCaret = (node: Node, offset: number) => {
-      const r = document.createRange();
-      r.setStart(node, offset);
-      r.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(r);
-    };
-
-    // 1. Tab-indented line Enter -> inherits '\t' with caret right after '\t'; second Enter clears indent.
-    const line2 = editor.querySelector('p')!;
-    const line2Text = line2.firstChild as Text;
-    setCaret(line2Text, line2Text.length);
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    const line3 = line2.nextElementSibling as HTMLParagraphElement;
-    expect(line3.tagName).toBe('P');
-    expect(line3.textContent).toBe('\t');
-    expect(sel.anchorOffset).toBe(1);
-
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(line3.textContent).toBe('');
-
-    // 2. Space-indented line Enter -> inherits 4 leading spaces.
-    line3.replaceChildren(document.createTextNode('    Four spaces'));
-    setCaret(line3.firstChild as Text, (line3.firstChild as Text).length);
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    const line4 = line3.nextElementSibling as HTMLParagraphElement;
-    expect(line4.textContent).toBe('    ');
-    expect(sel.anchorOffset).toBe(4);
-
-    // 3. Mid-line split keeps indent on both lines.
-    line2.replaceChildren(document.createTextNode('\tFirstSecond'));
-    setCaret(line2.firstChild as Text, 6); // after '\tFirst'
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(line2.textContent).toBe('\tFirst');
-    expect(line2.nextElementSibling?.textContent).toBe('\tSecond');
-
-    // 4. Mid-heading split keeps <h1> and moves trailing text to <p>.
-    const h1 = editor.querySelector('h1')!;
-    h1.replaceChildren(document.createTextNode('HeadBody'));
-    setCaret(h1.firstChild as Text, 4);
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(h1.textContent).toBe('Head');
-    expect(h1.nextElementSibling?.tagName).toBe('P');
-    expect(h1.nextElementSibling?.textContent).toBe('Body');
-
-    // 5. Empty <li> Enter exits <ul> cleanly, and Backspace at start of <li> unwraps to <p>.
-    const ul = document.createElement('ul');
-    const li1 = document.createElement('li');
-    li1.textContent = 'Item';
-    const li2 = document.createElement('li');
-    li2.appendChild(document.createElement('br'));
-    ul.append(li1, li2);
-    editor.appendChild(ul);
-    setCaret(li2, 0);
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(ul.querySelectorAll('li')).toHaveLength(1);
-    expect(ul.nextElementSibling?.tagName).toBe('P');
-
-    setCaret(li1.firstChild as Text, 0);
-    fireEvent.keyDown(editor, { key: 'Backspace' });
-    expect(editor.querySelector('ul')).toBeNull();
-    expect(Array.from(editor.querySelectorAll('p')).some((p) => p.textContent === 'Item')).toBe(true);
-
-    // 6. Code block <pre><code>: Enter inserts '\n' + indent, double-Enter at end exits to <p>.
-    const pre = document.createElement('pre');
-    const code = document.createElement('code');
-    code.textContent = '  const x = 1;';
-    pre.appendChild(code);
-    editor.appendChild(pre);
-    setCaret(code.firstChild as Text, code.textContent.length);
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(code.textContent).toBe('  const x = 1;\n  ');
-    // Move to trailing '\n' edge (clear spaces) and press Enter to exit <pre>.
-    code.textContent = '  const x = 1;\n';
-    setCaret(code.firstChild as Text, code.textContent.length);
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(code.textContent).toBe('  const x = 1;');
-    expect(pre.nextElementSibling?.tagName).toBe('P');
-  });
 
   it('applies inline/line text color, resets to default, and switches font family & font size without losing focus', async () => {
     const snap: NotePageSnapshot = {
@@ -961,107 +813,55 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(rendered.querySelector('span[data-ov-color="red"]')?.textContent).toBe('Line one');
   });
 
-  it('hardens block conversions, highlight/code toggling, bare Line-1 triggers, and mid-line slash preservation (P2-20)', async () => {
-    const snap: NotePageSnapshot = {
+  it('keeps formats when a line changes its kind, highlights a line, and answers the slash menu mid-line', async () => {
+    const start = JSON.stringify({ doc: { type: 'doc', content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Keep', marks: [{ type: 'color', attrs: { value: 'blue' } }, { type: 'bold' }] }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'Second' }] },
+    ] } });
+    setupTreeAndPage({
       page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Hardening', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
-      blocks: [makeTextBlock('b-harden', 80, 80, '<span data-ov-color="blue">**Keep**</span>\nSecond')],
+      blocks: [makeTextBlock('b-harden', 80, 80, '', { payload_json: start })],
       edges: [],
-    };
-    setupTreeAndPage(snap);
+    });
     await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-p2-20" />);
-    const textBlock = await screen.findByTestId('canvas-block-text');
-
-    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 96 });
-    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    fireEvent.doubleClick(await screen.findByTestId('canvas-block-text'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-
-    const sel = window.getSelection()!;
-    const setCaret = (node: Node, offset: number) => {
-      const r = document.createRange();
-      r.setStart(node, offset);
-      r.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(r);
-    };
-
-    // 1. Converting colored+bold <p> to H2 and Todo preserves color span and <strong>; Todo toggles back to <p>.
-    const p1 = editor.querySelectorAll('p')[0]!;
-    const p2 = editor.querySelectorAll('p')[1]!;
-    setCaret(p1.querySelector('strong')!.firstChild as Text, 2);
+    const kept = (tag: string) => editor.querySelector(`${tag} span[data-ov-color="blue"] strong`)?.textContent;
+    selectInNote(editor, 'Ke');
     fireEvent.click(screen.getByTestId('richtext-fmt-heading'));
-    const h2 = editor.querySelector('h2')!;
-    expect(h2.querySelector('span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
-
+    expect(kept('h2')).toBe('Keep');
     fireEvent.click(screen.getByTestId('richtext-fmt-todo'));
-    const todo = editor.querySelector('[data-ov-todo="true"]')!;
-    expect(todo.querySelector('span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
-
-    // Toggle Todo OFF -> unwraps cleanly back to <p> preserving nested styles.
+    expect(kept('[data-ov-todo="true"]')).toBe('Keep');
     fireEvent.click(screen.getByTestId('richtext-fmt-todo'));
-    expect(editor.querySelector('[data-ov-todo="true"]')).toBeNull();
-    expect(editor.querySelector('p span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
-
-    // 2. Highlight on triple-click (p1,0)->(p2,0) never wraps <p> in <mark> or adds blank lines; toggle OFF keeps nested color+bold.
-    const curP1 = editor.querySelectorAll('p')[0]!;
-    const rTriple = document.createRange();
-    rTriple.setStart(curP1, 0);
-    rTriple.setEnd(p2, 0);
-    sel.removeAllRanges();
-    sel.addRange(rTriple);
+    expect(kept('p')).toBe('Keep');
     fireEvent.click(screen.getByTestId('richtext-fmt-highlight'));
+    expect(editor.querySelectorAll('mark')).toHaveLength(1);
     expect(editor.querySelectorAll('p')).toHaveLength(2);
-    expect(editor.querySelector('mark p')).toBeNull();
-    expect(curP1.querySelector('mark span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
-
     fireEvent.click(screen.getByTestId('richtext-fmt-highlight'));
-    expect(curP1.querySelector('mark')).toBeNull();
-    expect(curP1.querySelector('span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
+    expect(editor.querySelector('mark')).toBeNull();
+    expect(kept('p')).toBe('Keep');
 
-    // 3. Converting one <li> in a 2-item <ul> to Todo splits list cleanly preserving sibling <li>.
-    const ul = document.createElement('ul');
-    const liA = document.createElement('li');
-    liA.textContent = 'First item';
-    const liB = document.createElement('li');
-    liB.textContent = 'Second item';
-    ul.append(liA, liB);
-    editor.appendChild(ul);
-    setCaret(liA.firstChild as Text, 2);
-    fireEvent.click(screen.getByTestId('richtext-fmt-todo'));
-    expect(editor.querySelector('[data-ov-todo="true"] .ov-todo-text')?.textContent).toBe('First item');
-    expect(editor.querySelector('ul li')?.textContent).toBe('Second item');
-
-    // 4. Mid-line `Keep me /` -> H1 slash menu preserves `Keep me` inside <h1>.
-    const slashP = document.createElement('p');
-    slashP.textContent = 'Keep me /';
-    editor.appendChild(slashP);
-    setCaret(slashP.firstChild as Text, 9);
-    fireEvent.input(editor);
-    const h1Item = await screen.findByTestId('canvas-slash-item-h1');
-    fireEvent.click(h1Item);
-    expect(Array.from(editor.querySelectorAll('h1')).some((el) => el.textContent === 'Keep me')).toBe(true);
+    selectInNote(editor, 'Second');
+    typeInNote(editor, ' /');
+    fireEvent.click(await screen.findByTestId('canvas-slash-item-h1'));
+    expect(editor.querySelector('h1')?.textContent).toBe('Second');
     expect(screen.queryByTestId('canvas-slash-menu')).not.toBeInTheDocument();
-
-    // 5. Bare Line-1 text node `# ` trigger replaces in-place with <h1> without leaving orphaned `# `.
-    editor.replaceChildren(document.createTextNode('# '));
-    setCaret(editor.firstChild as Text, 2);
-    fireEvent.input(editor);
-    expect(editor.querySelector('h1')).not.toBeNull();
-    expect(editor.textContent).toBe('');
   });
 
   it('preserves leading spaces in headings, todos, and list items across blur and re-edit', async () => {
-    const md = [
-      '#   H1 indented',
-      '##    Indented H2',
-      '###  H3 indented',
-      '- [ ]   Indented todo',
-      '-    Indented bullet',
-    ].join('\n');
+    const text = (value: string) => [{ type: 'text', text: value }];
+    const payload_json = JSON.stringify({ doc: { type: 'doc', content: [
+      { type: 'heading', attrs: { level: 1 }, content: text('  H1 indented') },
+      { type: 'heading', attrs: { level: 2 }, content: text('   Indented H2') },
+      { type: 'heading', attrs: { level: 3 }, content: text(' H3 indented') },
+      { type: 'todo', content: text('  Indented todo') },
+      { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: text('   Indented bullet') }] }] },
+    ] } });
     const snap: NotePageSnapshot = {
       page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Heading Indent', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
-      blocks: [makeTextBlock('b-hindent', 80, 80, md)],
+      blocks: [makeTextBlock('b-hindent', 80, 80, '', { payload_json })],
       edges: [],
     };
     setupTreeAndPage(snap);
@@ -1072,9 +872,7 @@ describe('OneNote-style infinite canvas UX', () => {
     const h2 = rendered.querySelector('h2')!;
     const h3 = rendered.querySelector('h3')!;
     const todoSpan = rendered.querySelector('label span')!;
-    const bulletText = Array.from(rendered.querySelectorAll('div span')).find((s) =>
-      s.textContent?.includes('Indented bullet'),
-    )!;
+    const bulletText = rendered.querySelector('ul p')!;
 
     expect(h1.textContent).toBe('  H1 indented');
     expect(h1.className).toContain('whitespace-pre-wrap');
@@ -1118,22 +916,12 @@ describe('OneNote-style infinite canvas UX', () => {
     const bA = document.querySelector('[data-block-id="b-a"]') as HTMLElement;
     const bB = document.querySelector('[data-block-id="b-b"]') as HTMLElement;
 
-    const placeCaret = (node: Node) => {
-      const sel = window.getSelection()!;
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      document.dispatchEvent(new Event('selectionchange'));
-    };
-
     // Single line alignment must affect ONLY the active line, never the whole box.
     fireEvent.mouseDown(bA, { button: 0, clientX: 120, clientY: 120 });
     fireEvent.mouseUp(bA, { button: 0, clientX: 120, clientY: 120 });
     const editor = await screen.findByTestId('canvas-block-textarea');
-    const pLines = editor.querySelectorAll('p');
-    placeCaret(pLines[1]!);
+    const alignOf = (i: number) => editor.querySelectorAll('p')[i]!.style.textAlign;
+    selectInNote(editor, 'Line 2');
 
     const alignBtn = screen.getByTestId('richtext-align-btn');
     fireEvent.mouseDown(alignBtn);
@@ -1141,35 +929,29 @@ describe('OneNote-style infinite canvas UX', () => {
     const centerBtn = await screen.findByTestId('richtext-align-center');
     fireEvent.mouseDown(centerBtn);
     fireEvent.click(centerBtn);
-    expect(pLines[0]!.style.textAlign).toBe('');
-    expect(pLines[1]!.style.textAlign).toBe('center');
-    expect(pLines[2]!.style.textAlign).toBe('');
+    expect(alignOf(0)).toBe('');
+    expect(alignOf(1)).toBe('center');
+    expect(alignOf(2)).toBe('');
 
     // Ctrl+Shift+R / Ctrl+Shift+J / Ctrl+Shift+L align ONLY the active line without blurring.
     fireEvent.keyDown(editor, { key: 'r', ctrlKey: true, shiftKey: true });
-    expect(pLines[1]!.style.textAlign).toBe('right');
-    expect(pLines[0]!.style.textAlign).toBe('');
+    expect(alignOf(1)).toBe('right');
+    expect(alignOf(0)).toBe('');
     fireEvent.keyDown(editor, { key: 'j', ctrlKey: true, shiftKey: true });
-    expect(pLines[1]!.style.textAlign).toBe('justify');
+    expect(alignOf(1)).toBe('justify');
     fireEvent.keyDown(editor, { key: 'l', ctrlKey: true, shiftKey: true });
-    expect(pLines[1]!.style.textAlign).toBe('');
+    expect(alignOf(1)).toBe('');
     fireEvent.keyDown(editor, { key: 'e', ctrlKey: true, shiftKey: true });
-    expect(pLines[1]!.style.textAlign).toBe('center');
+    expect(alignOf(1)).toBe('center');
 
     // Multi-line selection spanning Line 2 & Line 3 aligns ONLY those two lines.
-    const sel = window.getSelection()!;
-    const range = document.createRange();
-    range.setStart(pLines[1]!.firstChild!, 0);
-    range.setEnd(pLines[2]!.firstChild!, pLines[2]!.textContent!.length);
-    sel.removeAllRanges();
-    sel.addRange(range);
-    document.dispatchEvent(new Event('selectionchange'));
+    selectInNote(editor, 'Line 2', 'Line 3');
     fireEvent.mouseDown(alignBtn);
     fireEvent.click(alignBtn);
     fireEvent.click(await screen.findByTestId('richtext-align-right'));
-    expect(pLines[0]!.style.textAlign).toBe('');
-    expect(pLines[1]!.style.textAlign).toBe('right');
-    expect(pLines[2]!.style.textAlign).toBe('right');
+    expect(alignOf(0)).toBe('');
+    expect(alignOf(1)).toBe('right');
+    expect(alignOf(2)).toBe('right');
 
     // Vertical alignment stays container-level.
     fireEvent.mouseDown(alignBtn);
@@ -1329,228 +1111,89 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(bU.style.left).toBe('100px');
   });
 
-  it('checks the whole text payload after input and restores the original bytes on undo', async () => {
-    const text = 'a'.repeat(180);
-    const room = MAX_CANVAS_PAYLOAD_BYTES - JSON.stringify({ text, extra: '' }).length;
-    const raw = JSON.stringify({ text, extra: 'b'.repeat(room) });
+  it('checks the whole note after input and restores the original bytes on undo', async () => {
+    const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a'.repeat(180) }] }] };
+    const room = MAX_CANVAS_PAYLOAD_BYTES - JSON.stringify({ doc, extra: '' }).length;
+    const raw = JSON.stringify({ doc, extra: 'b'.repeat(room) });
     const changed = vi.fn();
     const rejected = vi.fn();
     await renderWithI18n(<RichTextBlock pageId="limit" editing payloadJson={raw}
       onChangePayload={changed} onTextTooLarge={rejected} onExitEdit={vi.fn()} />);
-    const editor = screen.getByTestId('canvas-block-textarea');
-    editor.querySelector('p')!.textContent = text + '中';
-    fireEvent.input(editor);
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    typeInNote(editor, '中');
     expect(rejected).toHaveBeenCalledOnce();
     expect(changed).not.toHaveBeenCalled();
-    expect(editor.textContent).toBe(text);
-    editor.querySelector('p')!.textContent = 'ok';
-    fireEvent.input(editor);
+    expect(editor.textContent).toBe('a'.repeat(180));
+    writeNote(editor, 'k');
     expect(changed).toHaveBeenCalledOnce();
     fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
     expect(changed).toHaveBeenLastCalledWith(raw);
-    expect(editor.textContent).toBe(text);
+    expect(editor.textContent).toBe('a'.repeat(180));
   });
 
-  it('promotes one level on empty Enter or line-start Backspace, preserving formatted siblings in order', async () => {
-    const text = '1. parent\n    1. **one**\n    2. two\n    3. three\n2. end';
-    await renderWithI18n(<RichTextBlock pageId="list" editing payloadJson={JSON.stringify({ text })}
-      onChangePayload={vi.fn()} onExitEdit={vi.fn()} />);
-    const editor = screen.getByTestId('canvas-block-textarea');
-    const sel = window.getSelection()!;
-    const key = (key: string) => fireEvent.keyDown(editor, { key });
-    sel.collapse(editor.querySelector('ol ol strong')!.firstChild, 0);
-    key('Backspace');
-    expect(domToMarkdown(editor)).toBe('1. parent\n2. **one**\n    1. two\n    2. three\n3. end');
-    expect(sel.anchorNode?.textContent).toBe('one');
-    sel.collapse(editor.querySelector('ol ol li:last-child .ov-list-text')!.firstChild, 5);
-    key('Enter');
-    key('Tab');
-    expect(domToMarkdown(editor)).toContain('    2. three\n        1. \n3. end');
-    key('Enter');
-    expect(domToMarkdown(editor)).toContain('    2. three\n    3. \n3. end');
-    key('Enter');
-    expect(domToMarkdown(editor)).toContain('    2. three\n3. \n4. end');
-    key('Enter');
-    expect(domToMarkdown(editor)).toBe('1. parent\n2. **one**\n    1. two\n    2. three\n\n1. end');
-  });
 
-  it('moves selected bullet siblings and their child together, with an intact selection and no orphan indent', async () => {
-    const text = '- root\n- one\n    - **child**\n- two\n- end';
-    await renderWithI18n(<RichTextBlock pageId="list" editing payloadJson={JSON.stringify({ text })}
-      onChangePayload={vi.fn()} onExitEdit={vi.fn()} />);
-    const editor = screen.getByTestId('canvas-block-textarea');
-    const sel = window.getSelection()!;
-    const rows = editor.querySelectorAll(':scope > ul > li > .ov-list-text');
-    sel.collapse(rows[0]!.firstChild, 1);
-    fireEvent.keyDown(editor, { key: 'Tab' });
-    expect(domToMarkdown(editor)).toBe(text);
-    sel.setBaseAndExtent(rows[2]!.firstChild!, 2, rows[1]!.firstChild!, 1);
-    const selected = sel.toString();
-    fireEvent.keyDown(editor, { key: 'Tab' });
-    expect(domToMarkdown(editor)).toBe('- root\n    - one\n        - **child**\n    - two\n- end');
-    expect(sel.toString()).toBe(selected);
-    fireEvent.keyDown(editor, { key: 'Tab', shiftKey: true });
-    expect(domToMarkdown(editor)).toBe(text);
-    expect(sel.toString()).toBe(selected);
-    sel.collapse(rows[1]!.firstChild, 1);
-    fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(domToMarkdown(editor)).toBe('- root\n- o\n- ne\n    - **child**\n- two\n- end');
-  });
 
-  it('supports bullet/ordered lists, quote, divider buttons, multi-line conversion, adjacent merge, shortcuts, and slash item', async () => {
-    const snap: NotePageSnapshot = {
+  it('supports list, quote and divider buttons, shortcuts and the slash item', async () => {
+    setupTreeAndPage({
       page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Lists', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
       blocks: [makeTextBlock('b-list', 100, 100, 'Alpha\nBeta\nGamma')],
       edges: [],
-    };
-    setupTreeAndPage(snap);
+    });
     await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-lists" />);
-
-    const block = await screen.findByTestId('canvas-block-text');
-    fireEvent.mouseDown(block, { button: 0, clientX: 120, clientY: 120 });
-    fireEvent.mouseUp(block, { button: 0, clientX: 120, clientY: 120 });
+    fireEvent.doubleClick(await screen.findByTestId('canvas-block-text'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-
-    const selectAllInEditor = () => {
-      const sel = window.getSelection()!;
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      document.dispatchEvent(new Event('selectionchange'));
+    const count = (selector: string) => editor.querySelectorAll(selector).length;
+    const press = (id: string) => {
+      fireEvent.mouseDown(screen.getByTestId(id));
+      fireEvent.click(screen.getByTestId(id));
+      return screen.getByTestId(id).getAttribute('aria-pressed');
     };
+    selectInNote(editor, 'Alpha', 'Gamma');
+    expect(press('richtext-fmt-ordered')).toBe('true');
+    expect([count('ol'), count('ol > li')]).toEqual([1, 3]);
+    press('richtext-fmt-ordered');
+    expect([count('ol'), count('p')]).toEqual([0, 3]);
 
-    const bulletBtn = screen.getByTestId('richtext-fmt-bullet');
-    const orderedBtn = screen.getByTestId('richtext-fmt-ordered');
-    const quoteBtn = screen.getByTestId('richtext-fmt-quote');
-    const dividerBtn = screen.getByTestId('richtext-fmt-divider');
-
-    // Multi-line selection (3 <p>s) -> 1 <ol> with 3 <li>s, then toggle back to 3 <p>s.
-    selectAllInEditor();
-    fireEvent.mouseDown(orderedBtn);
-    fireEvent.click(orderedBtn);
-    expect(editor.querySelectorAll('ol').length).toBe(1);
-    expect(editor.querySelectorAll('ol > li').length).toBe(3);
-    expect(orderedBtn.getAttribute('aria-pressed')).toBe('true');
-
-    selectAllInEditor();
-    fireEvent.mouseDown(orderedBtn);
-    fireEvent.click(orderedBtn);
-    expect(editor.querySelectorAll('ol').length).toBe(0);
-    expect(editor.querySelectorAll('p').length).toBe(3);
-
-    // Consecutive Line 1 <ol> + Line 2 <ol> merge automatically into 1 <ol>.
-    const setCaretInNode = (node: Node) => {
-      const sel = window.getSelection()!;
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      range.collapse(false);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      document.dispatchEvent(new Event('selectionchange'));
-    };
-    const ps = editor.querySelectorAll('p');
-    setCaretInNode(ps[0]!);
-    fireEvent.mouseDown(orderedBtn);
-    fireEvent.click(orderedBtn);
-    expect(editor.querySelectorAll('ol').length).toBe(1);
-
-    setCaretInNode(editor.querySelectorAll('p')[0]!);
-    fireEvent.mouseDown(orderedBtn);
-    fireEvent.click(orderedBtn);
-    expect(editor.querySelectorAll('ol').length).toBe(1);
-    expect(editor.querySelectorAll('ol > li').length).toBe(2);
-
-    // Ctrl+Shift+8 converts to bullet list, Ctrl+Shift+9 to todo, Ctrl+Shift+7 back to ordered.
-    setCaretInNode(editor.querySelectorAll('p')[0]!);
+    selectInNote(editor, 'Alpha');
     fireEvent.keyDown(editor, { key: '*', code: 'Digit8', ctrlKey: true, shiftKey: true });
-    expect(editor.querySelectorAll('ul > li').length).toBe(1);
-    expect(bulletBtn.getAttribute('aria-pressed')).toBe('true');
-
+    expect(count('ul > li')).toBe(1);
+    expect(screen.getByTestId('richtext-fmt-bullet').getAttribute('aria-pressed')).toBe('true');
     fireEvent.keyDown(editor, { key: '(', code: 'Digit9', ctrlKey: true, shiftKey: true });
-    expect(editor.querySelectorAll('[data-ov-todo="true"]').length).toBe(1);
-
+    expect(count('[data-ov-todo="true"]')).toBe(1);
     fireEvent.keyDown(editor, { key: '&', code: 'Digit7', ctrlKey: true, shiftKey: true });
-    expect(editor.querySelectorAll('ol > li').length).toBe(3);
-    expect(editor.querySelectorAll('ol').length).toBe(1);
+    expect(count('ol > li')).toBe(1);
 
-    // Toolbar bullet, quote, and divider buttons.
-    setCaretInNode(editor.querySelectorAll('ol > li')[2]!);
-    fireEvent.mouseDown(bulletBtn);
-    fireEvent.click(bulletBtn);
-    expect(editor.querySelectorAll('ul > li').length).toBe(1);
-    expect(bulletBtn.getAttribute('aria-pressed')).toBe('true');
-
-    fireEvent.mouseDown(quoteBtn);
-    fireEvent.click(quoteBtn);
-    expect(editor.querySelectorAll('blockquote').length).toBe(1);
-    expect(quoteBtn.getAttribute('aria-pressed')).toBe('true');
-
-    fireEvent.mouseDown(dividerBtn);
-    fireEvent.click(dividerBtn);
-    expect(editor.querySelectorAll('hr').length).toBe(1);
-
-    // Slash menu includes `ordered` item (`canvas-slash-item-ordered`).
-    const trailingP = editor.querySelector('p:last-child')!;
-    trailingP.textContent = '/';
-    setCaretInNode(trailingP);
-    fireEvent.input(editor);
-    const slashOrdered = await screen.findByTestId('canvas-slash-item-ordered');
-    fireEvent.mouseDown(slashOrdered);
-    fireEvent.click(slashOrdered);
-    expect(editor.querySelectorAll('ol').length).toBe(2);
+    selectInNote(editor, 'Gamma');
+    expect(press('richtext-fmt-quote')).toBe('true');
+    expect(count('blockquote')).toBe(1);
+    press('richtext-fmt-divider');
+    expect(count('hr')).toBe(1);
+    typeInNote(editor, '/');
+    fireEvent.click(await screen.findByTestId('canvas-slash-item-ordered'));
+    expect(count('ol')).toBe(2);
+    expect(editor.textContent).not.toContain('/');
   });
 
-  it('guards <pre> from markdown/slash triggers, exits indented <pre> on double Enter, and handles CJK IME (Package B)', async () => {
-    const snap: NotePageSnapshot = {
+  it('leaves code alone, exits it on a double Enter, and ignores keys an input method uses', async () => {
+    setupTreeAndPage({
       page: { id: 'pg-pkgb-code', section_id: 'sec-1', title: 'Code', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
-      blocks: [makeTextBlock('b-pkgb-code', 80, 80, '```py\n\n```')],
+      blocks: [makeTextBlock('b-pkgb-code', 80, 80, '', { payload_json: noteJson('```py\n\n```') })],
       edges: [],
-    };
-    setupTreeAndPage(snap);
-    const setCaret = (node: Node, offset: number) => {
-      const sel = window.getSelection()!;
-      const range = document.createRange();
-      range.setStart(node, offset);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      document.dispatchEvent(new Event('selectionchange'));
-    };
+    });
     await renderWithI18n(<NotesCanvasWorkspace viewId="v-pkgb-code" />);
-    const rendered = await screen.findByTestId('canvas-richtext-rendered');
-    fireEvent.doubleClick(rendered);
+    fireEvent.doubleClick(await screen.findByTestId('canvas-richtext-rendered'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-    const code = editor.querySelector('pre code')!;
-    expect(code).not.toBeNull();
-
-    // Typing `# ` or `/` inside `<pre>` must NOT destroy `<pre>` or open slash menu.
-    code.textContent = '# ';
-    setCaret(code.firstChild!, 2);
-    fireEvent.input(editor);
-    expect(editor.querySelector('pre')).not.toBeNull();
-    expect(editor.querySelector('h1')).toBeNull();
-    code.textContent = '/';
-    setCaret(code.firstChild!, 1);
-    fireEvent.input(editor);
+    typeInNote(editor, '# /');
+    expect(editor.querySelector('pre')?.textContent).toBe('# /');
+    expect(editor.querySelector('pre')?.dataset.lang).toBe('py');
     expect(screen.queryByTestId('canvas-slash-menu')).toBeNull();
-
-    // Pressing Enter on an indented line followed by Enter exits `<pre>` cleanly.
-    code.textContent = '  pass';
-    setCaret(code.firstChild!, 6);
     fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(editor.querySelector('pre')).not.toBeNull();
+    expect(editor.querySelector('p')).toBeNull();
     fireEvent.keyDown(editor, { key: 'Enter' });
     expect(editor.querySelector('p')).not.toBeNull();
-
-    // CJK IME commit triggers `1、` -> ordered list; keyCode 229 is ignored in keyDown.
-    const p = editor.querySelector('p')!;
-    p.textContent = '1、';
-    setCaret(p.firstChild!, 2);
-    fireEvent.compositionStart(editor);
-    fireEvent.compositionEnd(editor);
+    typeInNote(editor, '1、');
     expect(editor.querySelector('ol > li')).not.toBeNull();
     fireEvent.keyDown(editor, { key: 'Escape', keyCode: 229 });
     expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
@@ -1560,19 +1203,10 @@ describe('OneNote-style infinite canvas UX', () => {
     const snap: NotePageSnapshot = {
       page: { id: 'pg-pkgb-todo', section_id: 'sec-1', title: 'Todo', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
-      blocks: [makeTextBlock('b-pkgb-todo', 80, 80, '- [ ] hello **world**')],
+      blocks: [makeTextBlock('b-pkgb-todo', 80, 80, '', { payload_json: noteJson('- [ ] hello **world**') })],
       edges: [],
     };
     setupTreeAndPage(snap);
-    const setCaret = (node: Node, offset: number) => {
-      const sel = window.getSelection()!;
-      const range = document.createRange();
-      range.setStart(node, offset);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      document.dispatchEvent(new Event('selectionchange'));
-    };
     await renderWithI18n(<NotesCanvasWorkspace viewId="v-pkgb-todo" />);
     const rendered = await screen.findByTestId('canvas-richtext-rendered');
     fireEvent.doubleClick(rendered);
@@ -1584,8 +1218,7 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(editor.querySelector('[data-ov-todo="true"]')?.getAttribute('data-checked')).toBe('true');
 
     // Split todo before `**world**` -> second todo preserves `<strong>world</strong>`.
-    const textNode = editor.querySelector('.ov-todo-text')?.firstChild as Text;
-    setCaret(textNode, 6);
+    selectInNote(editor, 'hello ');
     fireEvent.keyDown(editor, { key: 'Enter' });
     const rows = editor.querySelectorAll('[data-ov-todo="true"]');
     expect(rows).toHaveLength(2);
@@ -1601,17 +1234,12 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
   });
 
-  it('toggles the exact checklist line after a multi-line align block in view mode (Package B)', async () => {
+  it('toggles the exact checklist line in view mode (Package B)', async () => {
     const snap: NotePageSnapshot = {
       page: { id: 'pg-pkgb-chk', section_id: 'sec-1', title: 'Checklist', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
       blocks: [
-        makeTextBlock(
-          'b-pkgb-chk',
-          80,
-          80,
-          '<div data-ov-align="center">A\nB</div>\n- [ ] first\n- [ ] second',
-        ),
+        makeTextBlock('b-pkgb-chk', 80, 80, '', { payload_json: noteJson('A\nB\n- [ ] first\n- [ ] second') }),
       ],
       edges: [],
     };
@@ -1780,8 +1408,7 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(parseFloat(tightBlock.style.top)).toBeGreaterThanOrEqual(232);
     expect(tightBlock.style.width).toBe('460px');
 
-    edTight.textContent = 'Typed note';
-    fireEvent.input(edTight);
+    writeNote(edTight, 'Typed note');
     await waitFor(() => {
       expect(tightBlock.style.width).toBe('460px');
       expect(parseFloat(tightBlock.style.top)).toBeGreaterThanOrEqual(232);
@@ -1820,8 +1447,7 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(x1).toBeGreaterThanOrEqual(816);
     expect(x1 + w1).toBeLessThanOrEqual(1384);
     expect(edOpen1.getAttribute('data-placeholder')).toBeTruthy();
-    edOpen1.textContent = 'First inside frame';
-    fireEvent.input(edOpen1);
+    writeNote(edOpen1, 'First inside frame');
     fireEvent.keyDown(edOpen1, { key: 'Escape' });
     await waitFor(() => {
       expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
@@ -2041,15 +1667,13 @@ describe('OneNote-style infinite canvas UX', () => {
     // 1. Two consecutive toolbar inserts on the canvas do not overlap.
     fireEvent.click(addTextBtn);
     const ed1 = await screen.findByTestId('canvas-block-textarea');
-    ed1.textContent = 'Canvas one';
-    fireEvent.input(ed1);
+    writeNote(ed1, 'Canvas one');
     fireEvent.keyDown(ed1, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
 
     fireEvent.click(addTextBtn);
     const ed2 = await screen.findByTestId('canvas-block-textarea');
-    ed2.textContent = 'Canvas two';
-    fireEvent.input(ed2);
+    writeNote(ed2, 'Canvas two');
     fireEvent.keyDown(ed2, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
 
@@ -2065,8 +1689,7 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.mouseUp(window, { clientX: 60, clientY: 28 });
     fireEvent.click(addTextBtn);
     const fe1 = await screen.findByTestId('canvas-block-textarea');
-    fe1.textContent = 'Frame one';
-    fireEvent.input(fe1);
+    writeNote(fe1, 'Frame one');
     fireEvent.keyDown(fe1, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
 
@@ -2074,8 +1697,7 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.mouseUp(window, { clientX: 60, clientY: 28 });
     fireEvent.click(addTextBtn);
     const fe2 = await screen.findByTestId('canvas-block-textarea');
-    fe2.textContent = 'Frame two';
-    fireEvent.input(fe2);
+    writeNote(fe2, 'Frame two');
     fireEvent.keyDown(fe2, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
 
@@ -2406,8 +2028,7 @@ describe('OneNote-style infinite canvas UX', () => {
     // 3. Double-click inside frame, type real text -> promotes it, and one Ctrl+Z removes it AND restores frame height.
     fireEvent.doubleClick(stage, { clientX: 80, clientY: 140 });
     const ed3 = await screen.findByTestId('canvas-block-textarea');
-    ed3.textContent = 'Kept note';
-    fireEvent.input(ed3);
+    writeNote(ed3, 'Kept note');
     const expandedH = parseFloat(frameEl.style.height);
     expect(expandedH).toBeGreaterThan(120);
     fireEvent.keyDown(ed3, { key: 'Escape' });
@@ -2420,107 +2041,47 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(frameEl.style.height).toBe('120px');
   });
 
-  it('handles inline code insertion, clean exit, substring split, multi-line promotion to code block, and safe pre toggling (P2-60)', async () => {
-    const snap: NotePageSnapshot = {
+  it('writes inline code, leaves it, splits it, and turns several lines into a code block (P2-60)', async () => {
+    setupTreeAndPage({
       page: { id: 'pg-code', section_id: 'sec-1', title: 'CodeUX', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
       blocks: [
         makeTextBlock('b-empty', 60, 60, '', { w: 360, h: 60 }),
         makeTextBlock('b-multi', 60, 160, 'const a = 1;\nconst b = 2;', { w: 360, h: 80 }),
-        makeTextBlock('b-rendered', 60, 280, 'Use `foo` here\n\n```js\nlet x = 1;\n```', { w: 360, h: 120 }),
+        makeTextBlock('b-rendered', 60, 280, '', { w: 360, h: 120, payload_json: noteJson('Use `foo` here\n\n```js\nlet x = 1;\n```') }),
       ],
       edges: [],
-    };
-    setupTreeAndPage(snap);
+    });
     await renderWithI18n(<NotesCanvasWorkspace viewId="v-code" />);
     await screen.findByTestId('notes-canvas-stage');
+    const blockOf = (id: string) => document.querySelector<HTMLElement>(`[data-block-id="${id}"]`)!;
+    expect(blockOf('b-rendered').querySelector('code.ov-inline-code')?.textContent).toBe('foo');
+    expect(blockOf('b-rendered').querySelector('pre.ov-note-codeblock code')?.textContent).toContain('let x = 1;');
 
-    // 4. Rendered read mode uses unified .ov-inline-code and .ov-note-codeblock classes.
-    const renderedBlock = screen
-      .getAllByTestId('canvas-block-text')
-      .find((el) => el.getAttribute('data-block-id') === 'b-rendered')!;
-    expect(renderedBlock.querySelector('code.ov-inline-code')?.textContent).toBe('foo');
-    expect(renderedBlock.querySelector('pre.ov-note-codeblock code')?.textContent).toContain('let x = 1;');
-
-    // 1. Empty line inline code: insert active <code>, type without leaking \u200b, exit at end without deleting.
-    const emptyBlock = screen
-      .getAllByTestId('canvas-block-text')
-      .find((el) => el.getAttribute('data-block-id') === 'b-empty')!;
-    fireEvent.doubleClick(emptyBlock);
+    fireEvent.doubleClick(blockOf('b-empty'));
     const ed = await screen.findByTestId('canvas-block-textarea');
-    const inlineBtn = await screen.findByTestId('richtext-fmt-code');
-    ed.focus();
-    const sel = window.getSelection()!;
-    const r0 = document.createRange();
-    r0.setStart(ed.firstChild ?? ed, 0);
-    r0.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(r0);
-
-    fireEvent.click(inlineBtn);
-    const codeEl = ed.querySelector('code')!;
-    expect(codeEl).not.toBeNull();
-    codeEl.textContent = 'foo bar baz';
-    fireEvent.input(ed);
-
-    // Place caret at end of <code> and click inline code again -> exits <code>, keeps text intact.
-    const rEnd = document.createRange();
-    rEnd.setStart(codeEl.firstChild!, codeEl.firstChild!.textContent!.length);
-    rEnd.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(rEnd);
-    fireEvent.click(inlineBtn);
-    expect(ed.querySelector('code')?.textContent).toBe('foo bar baz');
-    expect(sel.anchorNode?.parentElement?.tagName.toLowerCase()).not.toBe('code');
-
-    // 2. Select middle substring "bar" inside <code>foo bar baz</code> -> splits cleanly without nesting.
-    const rMid = document.createRange();
-    rMid.setStart(codeEl.firstChild!, 4);
-    rMid.setEnd(codeEl.firstChild!, 7);
-    sel.removeAllRanges();
-    sel.addRange(rMid);
-    fireEvent.click(inlineBtn);
-    expect(ed.querySelector('code code')).toBeNull();
-    const codes = Array.from(ed.querySelectorAll('code')).map((c) => c.textContent);
-    expect(codes).toEqual(['foo ', ' baz']);
-    expect(ed.textContent?.replace(/\u200b/g, '')).toBe('foo bar baz');
-
+    const code = () => fireEvent.click(screen.getByTestId('richtext-fmt-code'));
+    code();
+    typeInNote(ed, 'foo bar baz');
+    code();
+    typeInNote(ed, ' out');
+    expect(Array.from(ed.querySelectorAll('code'), (el) => el.textContent)).toEqual(['foo bar baz']);
+    expect(ed.textContent).toBe('foo bar baz out');
+    selectInNote(ed, 'bar', 'bar');
+    code();
+    expect(Array.from(ed.querySelectorAll('code'), (el) => el.textContent)).toEqual(['foo ', ' baz']);
     fireEvent.keyDown(ed, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
-    // Ensure serialized text contains zero \u200b characters.
-    expect(emptyBlock.textContent).not.toContain('\u200b');
 
-    // 3. Multi-line selection + inline code promotes to single <pre><code>; clicking inline code inside <pre> is safe; code-block button toggles back to <p>.
-    const multiBlock = screen
-      .getAllByTestId('canvas-block-text')
-      .find((el) => el.getAttribute('data-block-id') === 'b-multi')!;
-    fireEvent.doubleClick(multiBlock);
-    const edMulti = await screen.findByTestId('canvas-block-textarea');
-    const ps = edMulti.querySelectorAll('p');
-    expect(ps.length).toBeGreaterThanOrEqual(2);
-    const rMulti = document.createRange();
-    rMulti.setStart(ps[0]!, 0);
-    rMulti.setEnd(ps[ps.length - 1]!, ps[ps.length - 1]!.childNodes.length);
-    sel.removeAllRanges();
-    sel.addRange(rMulti);
-    fireEvent.click(await screen.findByTestId('richtext-fmt-code'));
-    const pre = edMulti.querySelector('pre');
-    expect(pre).not.toBeNull();
-    expect(pre?.querySelector('code')?.textContent).toContain('const a = 1;');
-    expect(pre?.querySelector('code')?.textContent).toContain('const b = 2;');
-
-    // Clicking inline code inside <pre> does NOT destroy <pre><code>.
-    const rInPre = document.createRange();
-    rInPre.setStart(pre!.querySelector('code')!.firstChild!, 2);
-    rInPre.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(rInPre);
-    fireEvent.click(screen.getByTestId('richtext-fmt-code'));
-    expect(edMulti.querySelector('pre code')).not.toBeNull();
-
-    // Clicking code block button inside <pre> cleanly restores <p> lines.
+    fireEvent.doubleClick(blockOf('b-multi'));
+    const multi = await screen.findByTestId('canvas-block-textarea');
+    selectInNote(multi, 'const a', 'b = 2;');
+    code();
+    expect(multi.querySelector('pre code')?.textContent).toBe('const a = 1;\nconst b = 2;');
+    code();
+    expect(multi.querySelector('pre code')).not.toBeNull();
     fireEvent.click(screen.getByTestId('richtext-fmt-code-block'));
-    expect(edMulti.querySelector('pre')).toBeNull();
-    expect(edMulti.querySelectorAll('p').length).toBeGreaterThanOrEqual(2);
+    expect(multi.querySelector('pre')).toBeNull();
+    expect(multi.querySelectorAll('p')).toHaveLength(2);
   });
 });

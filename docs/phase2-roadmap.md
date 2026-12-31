@@ -9,7 +9,43 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
 - 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)（`b6ee2636`）已提交至本地 `master`（未推送/未发布）；[画布行内代码与代码块重构](#phase2-inline-code-ux)已完成实施与自动化自测，待 Windows 人工 QA（`P2-60` 本地提交，未推送/未发布）。
-- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）、[包 C 性能](#phase2-canvas-performance)（`4bc3cf59`）与[包 B 视口与操作手感](#phase2-canvas-handling)（`687980b3`）、[包 D 细节打磨](#phase2-canvas-details)均已实施并自测，待 Windows 人工 QA。触屏操作经用户确认暂不实施。
+- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）、[包 C 性能](#phase2-canvas-performance)（`4bc3cf59`）与[包 B 视口与操作手感](#phase2-canvas-handling)（`687980b3`）、[包 D 细节打磨](#phase2-canvas-details)（`10b91fd1`）均已实施并自测，待 Windows 人工 QA。触屏操作经用户确认暂不实施。
+- 笔记文字块：[结构化存储与编辑内核](#phase2-note-documents)已实施并自测，待 Windows 人工 QA。旧文字块按用户决定不转换。
+
+<a id="phase2-note-documents"></a>
+### P2-65 · 文字块结构化存储与编辑内核（2026-12-31，自测通过，待 Windows 人工 QA）
+
+键入的 `a==b && c==d`、`2*3*4` 等文字在退出编辑后会变成高亮或斜体，符号丢失。用户要求从根本上解决，不考虑旧数据兼容，并批准新增 9 个 `prosemirror-*` 依赖和 2 MiB 单块上限。实际用到 8 个，未引入 `prosemirror-inputrules`。决策与格式见 [ADR-028](adr/028-structured-note-documents.md)，[人工复验](manual-qa.md#phase2-note-documents)。
+
+| 方面 | 原来 | 现在 |
+| --- | --- | --- |
+| 存储 | 文字与格式同在一段 Markdown | 文字与格式分开，任何字符都只是文字 |
+| 编辑 | 自研，直接操作浏览器可编辑区 | ProseMirror，首次在画布按键或按下鼠标时加载 |
+| 撤销 | 文字与整块样式分别记录快照 | 同一条撤销链，拖动取色只占一步 |
+| 粘贴 Markdown | 退出编辑后才变样 | 明显的 Markdown 立即转换，撤销一次恢复原文，程序代码不变 |
+| 行内键入 `**重点**` | 退出后变粗体 | 保留原文，行首 `# `、`- ` 等照旧即时转换 |
+| 搜索 | 匹配含标记的原文 | 匹配可见文字，跨格式的词与链接地址也能找到 |
+| 导出 `.md` | 原样写出，带内部标签时清理 | 标准 Markdown，会被误读的符号加反斜杠 |
+| 更新版本创建的笔记 | 无此保护 | 只读显示并提示，原数据不改写 |
+
+- **自决细节**：
+  - 高亮、颜色在没有选区时仍作用于整行或光标所在的同色文字。
+  - 从其他页面复制的块内图片不随文字粘贴，因为图片只归原页面读取。
+  - 复制链接到其他程序时，纯文本附带网址。
+  - 光标刚移动就按快捷键时，先同步光标再执行命令。
+- **已知限制**：旧文字块按纯文本显示，会露出 `**`、`#` 和标签，旧块内图片不显示，图片文件保留。旧版本程序打不开新文字块的内容。
+- **契约**：无数据库迁移、IPC 命令或 DTO 变更。`payload_json` 中文字块的 `text` 由 `doc` 取代。新增词条 `notes.note_newer`，七语齐全。
+- **ADR-010** 01/04/07/10/14/15/16：格式定义不依赖内核，浏览画布不加载内核。引擎只读取文字、链接和图片引用。
+- **实测结果**：
+  - Rust：`core`、`notes`、`storage`、`engine`、`wiring`、`ffi` 测试通过，全工作区 `clippy -D warnings`、`fmt`、IPC 双端检查通过。
+  - 全量 Vitest 1897/1898。失败的一条是 `explorer.test.tsx` 的 50 ms 计时断言，单独运行该文件 27/27 通过。
+  - 画布、笔记与摘录 E2E 52 条连跑两遍 104/104，新增 `phase2-canvas-note-documents`，含重启、输入法组词与懒加载。
+  - 安装包 10,782,616 B（10.28 MiB），比 P2-61 之前的包多 75,886 B。内核分块压缩后 68 KB，编辑器 15 KB。
+  - 2,000 段长文中间输入，每键中位 7.5 至 8.1 ms，改动前 4.7 ms，均低于一帧。
+- **未运行项与剩余风险**：
+  - 真实输入法、光标手感和 Windows 真机未测，是本包最大的风险。
+  - 冷启动、空载内存和编辑时内存未测。
+  - `phase2-synergy-and-ux-regressions` 与 `phase2-deep-details-regression` 两条旧 E2E 失败，改动前的代码上同样失败，不在上述 52 条内。前者卡在跳转按钮位于窗口之外，后者找不到图片旋转按钮，原因未查。
 
 <a id="phase2-canvas-details"></a>
 ### P2-64 · 画布细节打磨 · 复审包 D（2026-12-31，自测通过，待 Windows 人工 QA）

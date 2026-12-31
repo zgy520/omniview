@@ -75,11 +75,17 @@ export default defineConfig({
           if (norm.includes('/node_modules/@codemirror/lang-sql/')) {
             return 'cm-lang-sql';
           }
+          // Used by both editors: in the file of either it would load that editor for the other.
+          if (norm.includes('/node_modules/w3c-keyname/')) {
+            return 'vendor-keyname';
+          }
+          if (/\/node_modules\/(?:prosemirror-|orderedmap\/|rope-sequence\/)/.test(norm)) {
+            return 'vendor-prosemirror';
+          }
           if (
             norm.includes('/node_modules/@codemirror/') ||
             norm.includes('/node_modules/@lezer/') ||
             norm.includes('/node_modules/style-mod/') ||
-            norm.includes('/node_modules/w3c-keyname/') ||
             norm.includes('/node_modules/crelt/')
           ) {
             return 'vendor-codemirror';

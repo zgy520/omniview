@@ -2151,7 +2151,8 @@
     "recovery_discard_all": "全部捨棄"
   },
   "notes": {
-    "text_too_large": "這項操作會使文字區塊超過 512 KiB。已保留原文，請分成多個區塊輸入。",
+    "text_too_large": "這項操作會使文字區塊超過 2 MiB。已保留原文，請分成多個區塊輸入。",
+    "note_newer": "此筆記由較新的版本建立，目前版本無法編輯，內容不會遺失。",
     "open_canvas": "自由畫布",
     "default_notebook": "我的筆記本",
     "default_section": "隨手記",

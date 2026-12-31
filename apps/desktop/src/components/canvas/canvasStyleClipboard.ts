@@ -1,5 +1,6 @@
 import type { CanvasBlockDto } from '../../generated/core';
-import { parseFramePayload, parseShapePayload, parseTextPayload, patchJson } from './blockSchemas';
+import { parseFramePayload, parseShapePayload, patchJson } from './blockSchemas';
+import { parseTextPayload } from './textPayload';
 
 type Style = Record<string, unknown>;
 

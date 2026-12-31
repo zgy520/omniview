@@ -5,9 +5,10 @@ import type { CanvasBlockDto, NotePageSnapshot } from '../generated/core';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
 import { copiedTable, pastedImages } from '../components/canvas/canvasClipboard';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
-import { cleanWysiwygForFileExport, markOmittedImages } from '../components/canvas/wysiwygMarkdown';
 import { notesClient } from '../services/notesClient';
 import { takeContextMenuContributions } from '../utils/contextMenuContributions';
+import type { DocNode } from '../components/canvas/noteDoc';
+import { markdownOf, noteJson, selectInNote } from './support/noteEditor';
 
 vi.mock('../services/notesClient', () => ({
   notesClient: {
@@ -155,9 +156,9 @@ describe('which form of a copy is pasted (R6)', () => {
     await settle();
     const [block] = await savedBlocks();
     expect(block!.block_type).toBe('text');
-    const saved = JSON.parse(block!.payload_json) as { text: string };
-    expect(saved.text).toBe(
-      '[**OmniView** <span data-ov-color="#f73131">高亮</span>内容](https://example.com/bd)',
+    expect(JSON.parse(block!.payload_json).doc.content[0].content.map((n: DocNode) => n.marks!.map((m) => m.type).join())).toEqual(['link,bold', 'link', 'link,color', 'link']);
+    expect(markdownOf(block!.payload_json)).toBe(
+      '[**OmniView** 高亮内容](https://example.com/bd)',
     );
   });
 
@@ -178,21 +179,19 @@ describe('which form of a copy is pasted (R6)', () => {
     expect(editor.querySelector('[data-ov-color="#f73131"]')?.textContent).toBe('Key');
     expect(editor.querySelector('strong')?.textContent).toBe('Key');
     const [block] = await savedBlocks();
-    const saved = JSON.parse(block!.payload_json) as { text: string };
-    expect(saved.text).toBe('Intro <span data-ov-color="#f73131">**Key**</span>');
+    expect(markdownOf(block!.payload_json)).toBe('Intro **Key**');
   });
 
   it('keeps HTML pasted inside a code block as plain text', async () => {
     await openPage([{
       id: 'code-1', page_id: PAGE, block_type: 'text', x: 0, y: 0, w: 320, h: 80, z_index: 1,
-      payload_json: JSON.stringify({ text: '```js\nlet a = 1;\n```' }), attachment_ids: [], file_id: null,
+      payload_json: noteJson('```js\nlet a = 1;\n```'), attachment_ids: [], file_id: null,
       canonical_key: null, source_uri: null, anchor_json: null, source_missing: false, fallback_text: null,
       schema_version: 1, updated_at: 100,
     }]);
     fireEvent.doubleClick(screen.getByTestId('canvas-block-text'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-    const codeText = editor.querySelector('pre code')!.firstChild!;
-    getSelection()!.collapse(codeText, codeText.textContent!.length);
+    selectInNote(editor, 'let a = 1;');
     fireEvent.paste(editor, {
       clipboardData: clipboard({
         'text/html': '<span style="color: rgb(247, 49, 49); font-weight: bold;">const b = 2;</span>',
@@ -262,16 +261,5 @@ describe('which form of a copy is pasted (R6)', () => {
         else Reflect.deleteProperty(navigator, 'permissions');
       }
     });
-  });
-});
-
-describe('a note saved as a file of its own (R8)', () => {
-  it('marks where pictures were left out', () => {
-    const md = 'Before\n![](ov-att://a1)\n![Plan **B**](ov-att://a2)\nAfter';
-    const marked = markOmittedImages(md, 'Image not included');
-    expect(cleanWysiwygForFileExport(marked, true))
-      .toBe('Before\n[Image not included]\n[Image not included] Plan **B**\nAfter');
-    expect(cleanWysiwygForFileExport(marked, false))
-      .toBe('Before\n[Image not included]\n[Image not included] Plan B\nAfter');
   });
 });

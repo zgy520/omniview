@@ -11,6 +11,7 @@
 - **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand；前端测试为 Vitest + jsdom + Testing Library
 - **包管理器**：前端 `pnpm`（CI 使用 Node 22，E2E 需 22.13+），Rust `cargo`
 - **轻量编辑**：CodeMirror 6 五个基础包与十个 `@codemirror/lang-*` 语法包按需加载；画布复用 React、DOM、SVG 和 Canvas。写操作与只读查看器隔离，参见 [IPC 边界](ipc-contracts.md#phase2)。
+- **笔记文字块编辑**：ProseMirror 8 个核心包，首次在画布按键或按下鼠标时懒加载。阅读视图与存储格式不依赖它，见 [ADR-028](adr/028-structured-note-documents.md)。
 - **IPC 类型生成（ADR-005）**：Rust DTO 为唯一来源；`ts-rs = 12.0.1` 仅在默认关闭的 `ipc-contract` 开发 feature 下启用（`default-features = false`，仅 `serde-compat` + `serde-json-impl`），不进入桌面默认发布依赖。已实现 M1–M12 全量收口：`CoreCommandMap` 覆盖 26 个通用命令（含 WS-06 有序阅读状态保存、WS-07 历史控制、WS-08 的 `doc_get_identity` 及 FILE-01 的 `doc_get_resource_status`），`doc_invoke` 和 `provider_invoke` 按格式生成动作映射。桌面契约由壳独立导出到 `generated/desktop/`，统一 pnpm 命令组合两端检查。命令与事件清单、`ErrorCode`/`AppError` 归一化、动态插件出口审计、资产路由和契约测试说明见 [`docs/ipc-contracts.md`](ipc-contracts.md)。
 - **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/common.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`；常规运行期由前端按当前语言渲染后经命令下发原生文字（`tray_set_labels`、`pin_snapshot`，见 ADR-002）；**例外（主窗口初始标题）**：桌面壳在创建 WebView2 前读取同源 `locales/` 词典解析主窗口/副窗口初始标题（无硬编码自然语言兜底），进入 React 后由前端接管；新增语种零代码改动
 - **本地存储**：SQLite（`rusqlite`，features 为 `bundled` + `modern_sqlite`；FTS5 随内置 SQLite 编入，由存储层测试断言；WAL 模式），严格顺序递增 SQL 迁移

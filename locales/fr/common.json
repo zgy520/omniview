@@ -2151,7 +2151,8 @@
     "recovery_discard_all": "Tout ignorer"
   },
   "notes": {
-    "text_too_large": "Ce bloc dépasserait 512 Kio. Le texte reste intact. Répartissez-le sur plusieurs blocs.",
+    "text_too_large": "Ce bloc dépasserait 2 Mio. Le texte reste intact. Répartissez-le sur plusieurs blocs.",
+    "note_newer": "Cette note provient d’une version plus récente et ne peut pas être modifiée ici. Rien n’est perdu.",
     "open_canvas": "Canevas de notes",
     "default_notebook": "Mon bloc-notes",
     "default_section": "Notes rapides",

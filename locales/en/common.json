@@ -2151,7 +2151,8 @@
     "recovery_discard_all": "Discard all"
   },
   "notes": {
-    "text_too_large": "This would exceed the 512 KiB text block limit. Your text is unchanged. Split it into smaller blocks.",
+    "text_too_large": "This would exceed the 2 MiB text block limit. Your text is unchanged. Split it into smaller blocks.",
+    "note_newer": "This note was made in a newer version and cannot be edited here. Nothing is lost.",
     "open_canvas": "Notes Canvas",
     "default_notebook": "My Notebook",
     "default_section": "Quick Notes",

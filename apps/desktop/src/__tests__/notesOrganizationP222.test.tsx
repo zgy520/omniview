@@ -7,6 +7,7 @@ import { NotesSidebarTree } from '../components/canvas/NotesSidebarTree';
 import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
 import type { NotesTreeSnapshot } from '../generated/core';
 import { pointerDrag } from './support/pointerDrag';
+import { markdownOf } from './support/noteEditor';
 
 async function renderWithI18n(ui: React.ReactElement, locale = 'en') {
   const instance = await initI18nWithManifest(undefined, undefined, locale);
@@ -291,7 +292,7 @@ describe('P2-22 RichTextBlock Ctrl+K inline link popover', () => {
       />,
     );
 
-    const editor = screen.getByTestId('canvas-block-textarea');
+    const editor = await screen.findByTestId('canvas-block-textarea');
     fireEvent.keyDown(editor, { key: 'k', ctrlKey: true });
 
     const popover = await screen.findByTestId('canvas-inline-link-popover');
@@ -316,10 +317,7 @@ describe('P2-22 RichTextBlock Ctrl+K inline link popover', () => {
       expect(screen.queryByTestId('canvas-inline-link-popover')).not.toBeInTheDocument();
     });
     expect(onChangePayload).toHaveBeenCalled();
-    const lastPayload = JSON.parse(
-      String(onChangePayload.mock.calls[onChangePayload.mock.calls.length - 1]?.[0]),
-    ) as { text: string };
-    expect(lastPayload.text).toContain('[Example](https://example.com)');
+    expect(markdownOf(String(onChangePayload.mock.calls[onChangePayload.mock.calls.length - 1]?.[0]))).toBe('Hello [Example](https://example.com)');
   });
 });
 

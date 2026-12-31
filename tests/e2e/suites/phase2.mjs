@@ -1,4 +1,5 @@
 import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { noteRuns, noteText } from '../noteText.mjs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -523,7 +524,7 @@ export const phase2 = [
       await ui.ctrl('s');
       await ui.wait(`${saveStatus}.includes('Saved') && visible(${preview})`);
       const saved = await ui.read(`window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`);
-      const md = JSON.parse(saved.blocks[0].payload_json).text;
+      const md = noteText(saved.blocks[0].payload_json);
       if (md !== '1. xx\n    1. child\n        1. next\n2. yy') throw Error(`Wrong saved hierarchy: ${JSON.stringify(md)}`);
       await ui.expect('preview uses same list markers', `getComputedStyle(${preview}.querySelector('ol ol > li')).listStyleType === 'lower-alpha' && getComputedStyle(${preview}.querySelector('${deep}')).listStyleType === 'lower-roman'`);
       await checkMarkers('1. a. i. 2.');
@@ -575,7 +576,6 @@ export const phase2 = [
       const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
       const stored = async () => (await call('notes_load_page', { pageId })).blocks;
 
-      // The first line is still loose text here, exactly as the browser leaves it.
       await ui.click(`id('canvas-add-text-btn')`);
       await ui.wait(`visible(id('canvas-block-textarea'))`);
       await ui.type('hello world');
@@ -584,8 +584,9 @@ export const phase2 = [
       await ui.key('Escape');
       await ui.ctrl('s');
       await ui.wait(saveStatus + `.includes('Saved')`);
-      const text = async () => JSON.parse((await stored())[0].payload_json).text;
-      if (await text() !== 'hello **world**') throw Error(`First line split: ${JSON.stringify(await text())}`);
+      const text = async () => noteText((await stored())[0].payload_json);
+      const runs = JSON.stringify(noteRuns((await stored())[0].payload_json));
+      if (runs !== '[["hello ",""],["world","bold"]]') throw Error(`Unexpected formats: ${runs}`);
 
       const at = await ui.read(`(() => { const r = id('canvas-block-text').getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })()`);
       const [before] = await stored();
@@ -1797,7 +1798,7 @@ export const phase2 = [
       await ui.expect('rendered inline link has https://example.com', `q('[data-testid="canvas-richtext-rendered"] a')?.getAttribute('href') === 'https://example.com'`, 2000);
 
       // Lock text block -> verify click & double-click do NOT enter edit mode
-      const txtBox = await ui.read(`(() => { const r = q('[data-testid="canvas-block-text"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      const txtBox = await ui.read(`(() => { const r = q('[data-testid="canvas-block-text"]').getBoundingClientRect(); return { x: Math.round(r.left + 14), y: Math.round(r.top + r.height / 2) }; })()`);
       await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...txtBox });
       await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...txtBox, button: 'right', clickCount: 1 });
       await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...txtBox, button: 'right', clickCount: 1 });
@@ -1820,14 +1821,14 @@ export const phase2 = [
         `id('canvas-block-image').querySelector('img')?.style.transform === 'rotate(90deg)' &&
           !!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`);
 
-      // Flush canvas save & verify Notebook Search strips internal <div data-ov-align> / <span data-ov-color> tags!
+      // Flush canvas save & verify Notebook Search finds text, not the names of its formats.
       await ui.ctrl('s');
       await new Promise((r) => setTimeout(r, 350));
       await ui.click(`id('notes-notebook-search-input')`);
-      await ui.type('data-ov-align');
+      await ui.type('paragraph');
       await new Promise((r) => setTimeout(r, 350));
       if ((await ui.read(`all('[data-testid="notes-notebook-search-hit"]').length`)) !== 0) {
-        throw Error('Notebook search falsely matched internal data-ov-align attribute');
+        throw Error('Notebook search matched the name of a format');
       }
       await ui.ctrl('a');
       await ui.type('Hello World');

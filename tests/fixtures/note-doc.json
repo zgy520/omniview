@@ -1,0 +1,640 @@
+[
+ {
+  "name": "program text keeps its characters",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "if a==b && c==d"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "*.ts 和 *.tsx, 2 * 3 * 4, a[0], snake_case, C:\\*\\a"
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "if a==b && c==d\n\n\\*.ts 和 \\*.tsx, 2 * 3 * 4, a[0], snake_case, C:\\\\\\*\\a",
+  "text": "if a==b && c==d\n*.ts 和 *.tsx, 2 * 3 * 4, a[0], snake_case, C:\\*\\a"
+ },
+ {
+  "name": "what looks like a mark is escaped",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "__init__ `x` ~~y~~ <b> &amp; [a](b) & 1 < 2"
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "\\_\\_init\\_\\_ \\`x\\` \\~~y\\~~ \\<b> \\&amp; [a\\](b) & 1 < 2",
+  "text": "__init__ `x` ~~y~~ <b> &amp; [a](b) & 1 < 2"
+ },
+ {
+  "name": "starts of lines stay text",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "# no"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "- no"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "2026. 年"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "> no"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "---"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "#tag"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "-5"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "[ ] no"
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "\tcode"
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "\\# no\n\n\\- no\n\n2026\\. 年\n\n\\> no\n\n\\---\n\n#tag\n\n-5\n\n\\[ ] no\n\n&nbsp;&nbsp;&nbsp;&nbsp;code",
+  "text": "# no\n- no\n2026. 年\n> no\n---\n#tag\n-5\n[ ] no\n\tcode"
+ },
+ {
+  "name": "formats and their combinations",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "before ",
+       "marks": [
+        {
+         "type": "bold"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "mid",
+       "marks": [
+        {
+         "type": "bold"
+        },
+        {
+         "type": "italic"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " after",
+       "marks": [
+        {
+         "type": "bold"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "s",
+       "marks": [
+        {
+         "type": "strike"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "u",
+       "marks": [
+        {
+         "type": "underline"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "h",
+       "marks": [
+        {
+         "type": "highlight"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "c",
+       "marks": [
+        {
+         "type": "color",
+         "attrs": {
+          "value": "red"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "**before *mid* after** ~~s~~ <u>u</u> ==h== c",
+  "text": "before mid after s u h c"
+ },
+ {
+  "name": "marks a reader would not take",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "重点。",
+       "marks": [
+        {
+         "type": "bold"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "后文"
+      },
+      {
+       "type": "text",
+       "text": "a",
+       "marks": [
+        {
+         "type": "italic"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "b",
+       "marks": [
+        {
+         "type": "bold"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": " x ",
+       "marks": [
+        {
+         "type": "bold"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "y"
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "<strong>重点。</strong>后文*a*<strong>b</strong>\n\n **x** y",
+  "text": "重点。后文ab\n x y"
+ },
+ {
+  "name": "inline code",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "a*b",
+       "marks": [
+        {
+         "type": "code"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "x`y",
+       "marks": [
+        {
+         "type": "code"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "`",
+       "marks": [
+        {
+         "type": "code"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "k",
+       "marks": [
+        {
+         "type": "bold"
+        },
+        {
+         "type": "code"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "`a*b` ``x`y`` `` ` `` **`k`**",
+  "text": "a*b x`y ` k"
+ },
+ {
+  "name": "links",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "见 ",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://a.b/c_(d)"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "it",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://a.b/c_(d)"
+         }
+        },
+        {
+         "type": "italic"
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "[1]",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://a.b/(x y"
+         }
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": " "
+      },
+      {
+       "type": "text",
+       "text": "https://a.b/",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://a.b/"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "[见 *it*](https://a.b/c_(d)) [\\[1\\]](https://a.b/%28x%20y) <https://a.b/>",
+  "text": "见 it [1] https://a.b/"
+ },
+ {
+  "name": "headings, quotes, checks and dividers",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "heading",
+     "attrs": {
+      "level": 2,
+      "align": "center"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "T"
+      }
+     ]
+    },
+    {
+     "type": "quote",
+     "content": [
+      {
+       "type": "text",
+       "text": "q"
+      },
+      {
+       "type": "hardBreak"
+      },
+      {
+       "type": "text",
+       "text": "r"
+      }
+     ]
+    },
+    {
+     "type": "todo",
+     "content": [
+      {
+       "type": "text",
+       "text": "a"
+      }
+     ]
+    },
+    {
+     "type": "todo",
+     "attrs": {
+      "checked": true
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "b"
+      }
+     ]
+    },
+    {
+     "type": "divider"
+    },
+    {
+     "type": "paragraph"
+    },
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "end"
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "## T\n\n> q<br>r\n\n- [ ] a\n- [x] b\n\n---\n\nend",
+  "text": "T\nq\nr\n- [ ] a\n- [x] b\n---\n\nend"
+ },
+ {
+  "name": "nested lists",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "orderedList",
+     "attrs": {
+      "start": 9
+     },
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "nine"
+          }
+         ]
+        },
+        {
+         "type": "bulletList",
+         "content": [
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph",
+             "content": [
+              {
+               "type": "text",
+               "text": "- x"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "listItem",
+           "content": [
+            {
+             "type": "paragraph"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "ten"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "markdown": "9. nine\n    - \\- x\n    - \n10. ten",
+  "text": "9. nine\n    - - x\n    - \n10. ten"
+ },
+ {
+  "name": "code blocks hold anything",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "codeBlock",
+     "attrs": {
+      "language": "md"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "```\n**a**\n\n\n\nb\n```"
+      }
+     ]
+    },
+    {
+     "type": "codeBlock"
+    }
+   ]
+  },
+  "markdown": "````md\n```\n**a**\n\n\n\nb\n```\n````\n\n```\n\n```",
+  "text": "```\n**a**\n\n\n\nb\n```\n"
+ },
+ {
+  "name": "pictures",
+  "doc": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "image",
+     "attrs": {
+      "attachmentId": "one",
+      "alt": "shot"
+     }
+    },
+    {
+     "type": "image",
+     "attrs": {
+      "attachmentId": "two"
+     }
+    }
+   ]
+  },
+  "markdown": "![shot](assets/one.png)\n\n![](assets/two.png)",
+  "text": "shot"
+ }
+]

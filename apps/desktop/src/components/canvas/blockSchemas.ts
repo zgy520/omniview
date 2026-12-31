@@ -107,19 +107,6 @@ export function svgDashArray(style: StrokeStyle, widthPx: number): string | unde
   return undefined;
 }
 
-export interface TextBlockPayload {
-  text: string;
-  bg?: TextCardBg;
-  fontFamily?: TextFontFamily;
-  fontSize?: number;
-  textAlign?: TextAlignKind;
-  verticalAlign?: TextVerticalAlignKind;
-  borderStyle?: TextBorderStyle;
-  borderColor?: TextColorValue;
-  borderWidth?: StrokeWidthPreset;
-  cornerStyle?: CornerStyle;
-}
-
 /** The part of a picture that is shown, as fractions of the whole. */
 export interface ImageCrop {
   x: number;
@@ -238,43 +225,6 @@ export function safeJsonParse<T>(raw: string, fallback: T): T {
   } catch {
     return fallback;
   }
-}
-
-export function parseTextPayload(raw: string): TextBlockPayload {
-  const obj = safeJsonParse<Partial<TextBlockPayload>>(raw, {});
-  const text = typeof obj.text === 'string' ? obj.text : '';
-  const bg =
-    obj.bg === 'yellow' || obj.bg === 'blue' || obj.bg === 'green' || obj.bg === 'rose'
-      ? obj.bg
-      : isHexColor(obj.bg) ? obj.bg.toLowerCase() as `#${string}` : 'default';
-  const fontFamily: TextFontFamily =
-    obj.fontFamily === 'serif' || obj.fontFamily === 'kai' || obj.fontFamily === 'mono'
-      ? obj.fontFamily
-      : 'sans';
-  const fontSize =
-    typeof obj.fontSize === 'number' && Number.isFinite(obj.fontSize)
-      ? Math.max(12, Math.min(28, Math.round(obj.fontSize)))
-      : 14;
-  const textAlign: TextAlignKind =
-    obj.textAlign === 'center' || obj.textAlign === 'right' || obj.textAlign === 'justify'
-      ? obj.textAlign
-      : 'left';
-  const verticalAlign: TextVerticalAlignKind =
-    obj.verticalAlign === 'middle' || obj.verticalAlign === 'bottom'
-      ? obj.verticalAlign
-      : 'top';
-  return {
-    text,
-    bg,
-    fontFamily,
-    fontSize,
-    textAlign,
-    verticalAlign,
-    borderStyle: readTextBorderStyle(obj.borderStyle),
-    borderColor: readCanvasColor(obj.borderColor),
-    borderWidth: readStrokeWidth(obj.borderWidth),
-    cornerStyle: readCornerStyle(obj.cornerStyle),
-  };
 }
 
 export function parseImagePayload(raw: string): ImageBlockPayload | null {
@@ -500,7 +450,7 @@ export function parseShapePayload(raw: string): ShapePayload {
 }
 
 // Matches omniview_core::MAX_CANVAS_PAYLOAD_BYTES. The stored JSON includes escaping.
-export const MAX_CANVAS_PAYLOAD_BYTES = 512 * 1024;
+export const MAX_CANVAS_PAYLOAD_BYTES = 2 * 1024 * 1024;
 export function fitsCanvasPayload(json: string): boolean {
   // A UTF-16 unit never contributes more than three UTF-8 bytes.
   return json.length * 3 <= MAX_CANVAS_PAYLOAD_BYTES ||
@@ -557,6 +507,8 @@ export function hasManagedCopy(block: { block_type: string; payload_json: string
 }
 
 export function isBlockLocked(payloadJson: string): boolean {
+  // Asked for every block on every change. Only a long note makes parsing worth avoiding.
+  if (!payloadJson.includes('"locked"')) return false;
   const obj = safeJsonParse<Record<string, unknown>>(payloadJson, {});
   return obj.locked === true;
 }

@@ -16,7 +16,8 @@ import { TableBlock, type TableUndoHandle } from './blocks/TableBlock';
 import { VideoBlock } from './blocks/VideoBlock';
 import { fileDisplayName } from '../../utils/directoryUri';
 import { parseTablePayload } from './blockSchemas';
-import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
+import { docSearchText, type NoteDoc } from './noteDoc';
+import { parseTextPayload } from './textPayload';
 
 export interface CanvasBlockRenderContext {
   pageId: string;
@@ -34,7 +35,7 @@ export interface CanvasBlockRenderContext {
   onLocalHistoryChange?: (state: { canUndo: boolean; canRedo: boolean }) => void;
   onChangePayload: (nextJson: string, coalesceKey?: string) => void;
   onExitEdit: () => void;
-  onExportTextToFile: (text: string) => void;
+  onExportTextToFile: (doc: NoteDoc) => void;
   onOpenLightbox: (
     url: string,
     caption: string,
@@ -146,7 +147,7 @@ function genericFallbackSearchText(block: CanvasBlockDto): string {
     for (const key of ['text', 'title', 'excerpt', 'url', 'note', 'uri', 'caption']) {
       const val = obj[key];
       if (typeof val === 'string' && val.trim()) {
-        parts.push(key === 'text' ? stripWysiwygInternalMarkup(val) : val);
+        parts.push(val);
       }
     }
     return parts.join('\n');
@@ -183,7 +184,7 @@ export function renderCanvasBlockContent(
 registerCanvasBlock({
   type: 'text',
   supportsInlineEdit: true,
-  extractSearchText: (block) => stripWysiwygInternalMarkup(readJsonFields(block, ['text'])),
+  extractSearchText: (block) => docSearchText(parseTextPayload(block.payload_json).doc),
   render: (ctx) => (
     <RichTextBlock
       pageId={ctx.pageId}

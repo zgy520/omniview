@@ -8,6 +8,7 @@ import { SpatialGridIndex } from '../components/canvas/spatialIndex';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { notesClient } from '../services/notesClient';
 import { setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+import { writeNote } from './support/noteEditor';
 
 vi.mock('../services/notesClient', () => ({
   notesClient: {
@@ -170,8 +171,7 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     await renderWithI18n(<NotesCanvasWorkspace viewId="failed-save" />);
     fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-    editor.textContent = 'only copy';
-    fireEvent.input(editor);
+    writeNote(editor, 'only copy');
     fireEvent.blur(editor);
     fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
     await waitFor(() => expect(screen.getByTestId('canvas-save-status')).toHaveTextContent(/failed/i));
@@ -235,8 +235,7 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     // Add a new text block, type into it, and wait for debounced savePagePatch.
     fireEvent.click(screen.getByTestId('canvas-add-text-btn'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-    editor.textContent = 'Hello infinite canvas!';
-    fireEvent.input(editor);
+    writeNote(editor, 'Hello infinite canvas!');
     fireEvent.blur(editor);
 
     await waitFor(

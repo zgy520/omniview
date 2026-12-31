@@ -58,6 +58,7 @@ import { assertNoLayoutViolations } from './support/layoutInvariants';
 import { mockCsvWindow } from './support/csvWindow';
 import { frameScreen } from './support/frames';
 import { mockImageSiblings } from './support/imageSiblings';
+import { noteJson } from './support/noteEditor';
 
 /**
  * Real-browser overflow regressions (rows wider than the window, panels pushed off-screen,
@@ -3005,10 +3006,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await renderWithI18n(
       <div dir="rtl" className="flex w-[180px] min-w-0 flex-col">
         <RichTextBlock pageId="list" editing={editing} onChangePayload={vi.fn()} onExitEdit={vi.fn()}
-          payloadJson={JSON.stringify({ text: `1. ${LONG_FILE}\n    1. ${LONG_KEY}\n        - ${LONG_ID}\n2. ${LONG_WORDS}` })} />
+          payloadJson={noteJson(`1. ${LONG_FILE}\n    1. ${LONG_KEY}\n        - ${LONG_ID}\n2. ${LONG_WORDS}`)} />
       </div>,
     );
-    const root = screen.getByTestId(editing ? 'canvas-block-textarea' : 'canvas-richtext-rendered');
+    const root = await screen.findByTestId(editing ? 'canvas-block-textarea' : 'canvas-richtext-rendered');
     expect(root.querySelector('ol ol ul li')?.textContent).toBe(LONG_ID);
     assertNoLayoutViolations();
   });

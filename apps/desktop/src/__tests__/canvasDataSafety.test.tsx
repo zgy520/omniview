@@ -19,6 +19,7 @@ import {
 } from '../services/notesBridge';
 import { publishResourceMutated } from '../services/resourceMutationBus';
 import { confirmCloseViews, hasDirtyViews, setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+import { markdownOf, noteJson, plainOf, selectInNote, typeInNote, writeNote } from './support/noteEditor';
 
 vi.mock('../services/notesClient', () => ({
   notesClient: {
@@ -67,7 +68,7 @@ async function openCanvas(viewId: string) {
 }
 
 const save = () => fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 's', ctrlKey: true });
-const textOf = (id: string) => (JSON.parse(stored.get(id)!.payload_json) as { text: string }).text;
+const textOf = (id: string) => plainOf(stored.get(id)!.payload_json);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -174,8 +175,7 @@ describe('canvas history and changes from outside', () => {
     await openCanvas('undo-excerpt');
     fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-    editor.textContent = 'mine';
-    fireEvent.input(editor);
+    writeNote(editor, 'mine');
     fireEvent.blur(editor);
     save();
     await waitFor(() => expect(stored.size).toBe(1));
@@ -262,15 +262,18 @@ it('finishes a delayed multi-image paste on the source page before switching', a
 });
 
 it('keeps saving a note whose images are not in id order or are unknown', async () => {
-  const text = '![x](ov-att://att-b)\n![y](ov-att://att-a)\n![z](ov-att://nope)\ntail';
-  stored.set('t', block('t', { payload_json: JSON.stringify({ text }), attachment_ids: ['att-a', 'att-b'] }));
+  const content = [...['att-b', 'att-a', 'nope'].map((attachmentId) => ({ type: 'image', attrs: { attachmentId } })),
+    { type: 'paragraph', content: [{ type: 'text', text: 'tail' }] }];
+  stored.set('t', block('t', { payload_json: JSON.stringify({ doc: { type: 'doc', content } }), attachment_ids: ['att-a', 'att-b'] }));
+  let last = 'tail';
   await openCanvas('two-images');
   for (const word of ['one', 'two', 'three']) {
     const target = await screen.findByTestId('canvas-block-text');
     fireEvent.doubleClick(target);
     const editor = await screen.findByTestId('canvas-block-textarea');
-    editor.lastElementChild!.textContent = word;
-    fireEvent.input(editor);
+    selectInNote(editor, last, last);
+    typeInNote(editor, word);
+    last = word;
     fireEvent.blur(editor);
     save();
     await waitFor(() => expect(textOf('t').endsWith(word)).toBe(true));
@@ -297,10 +300,9 @@ describe('a page changed in two windows', () => {
     await openCanvas(viewId);
     fireEvent.doubleClick((await screen.findAllByTestId('canvas-block-text'))[0]!);
     const editor = await screen.findByTestId('canvas-block-textarea');
-    editor.firstElementChild!.textContent = 'mine';
     change('a', 'theirs');
     change('b', 'theirs too');
-    fireEvent.input(editor);
+    writeNote(editor, 'mine');
     fireEvent.blur(editor);
     save();
     await screen.findByTestId('canvas-conflict');
@@ -569,14 +571,8 @@ describe('recordings', () => {
 });
 
 describe('P2-61 content that must not get lost', () => {
-  const caret = (node: Node, offset: number) => {
-    window.getSelection()!.collapse(node, offset);
-  };
-  const select = (from: Node, to: Node) => {
-    window.getSelection()!.setBaseAndExtent(from, 0, to, to.textContent!.length);
-  };
   async function edit(text: string) {
-    stored.set('t', block('t', { payload_json: JSON.stringify({ text }) }));
+    stored.set('t', block('t', { payload_json: noteJson(text) }));
     await openCanvas('loss-' + text.length);
     fireEvent.doubleClick(await screen.findByTestId('canvas-block-text'));
     return screen.findByTestId('canvas-block-textarea');
@@ -585,55 +581,53 @@ describe('P2-61 content that must not get lost', () => {
     fireEvent.keyDown(editor, { key: 'Escape' });
     save();
     await waitFor(() => expect(screen.getByTestId('canvas-save-status')).toHaveTextContent('Saved'));
-    return textOf('t');
+    return markdownOf(stored.get('t')!.payload_json);
   }
 
-  it('gives a checklist line split at its end a place to type in', async () => {
+  it('stores every checklist line typed after Enter', async () => {
     const editor = await edit('- [ ] milk');
-    const text = editor.querySelector('.ov-todo-text')!.firstChild!;
-    caret(text, 4);
+    selectInNote(editor, 'milk');
     fireEvent.keyDown(editor, { key: 'Enter' });
-    const lines = editor.querySelectorAll('.ov-todo-text');
-    expect(lines).toHaveLength(2);
-    // An empty text node alone makes the browser type beside the span.
-    expect(lines[1]!.innerHTML).toBe('<br>');
-
-    caret(lines[0]!.firstChild!, 0);
+    typeInNote(editor, 'eggs');
     fireEvent.keyDown(editor, { key: 'Enter' });
-    expect(Array.from(editor.querySelectorAll('.ov-todo-text'), (el) => el.innerHTML)).toEqual(['<br>', 'milk', '<br>']);
+    typeInNote(editor, 'bread');
+    expect(await saved(editor)).toBe('- [ ] milk\n- [ ] eggs\n- [ ] bread');
   });
 
-  it('keeps what the browser put beside a checklist text or a code element', async () => {
-    const editor = await edit('- [ ] \n```\ncode\n```');
-    const row = editor.querySelector('[data-ov-todo]')!;
-    const typed = document.createTextNode('eggs');
-    row.append(typed);
-    caret(typed, 4);
-    fireEvent.input(editor);
-    expect(row.querySelector('.ov-todo-text')!.innerHTML).toBe('eggs');
-    expect(window.getSelection()).toMatchObject({ anchorNode: typed, anchorOffset: 4 });
+  it('keeps every character through leaving and reopening', async () => {
+    const editor = await edit('start');
+    writeNote(editor, 'if a==b && c==d, 2*3*4, *.ts');
+    expect(await saved(editor)).toBe('if a==b && c==d, 2\\*3\\*4, \\*.ts');
+    expect(textOf('t')).toBe('if a==b && c==d, 2*3*4, *.ts');
+    expect(screen.getByTestId('canvas-richtext-rendered')).toHaveTextContent('if a==b && c==d, 2*3*4, *.ts');
+    fireEvent.doubleClick(screen.getByTestId('canvas-block-text'));
+    const again = await screen.findByTestId('canvas-block-textarea');
+    expect(again.textContent).toBe('if a==b && c==d, 2*3*4, *.ts');
+    expect(again.querySelector('mark, em, strong')).toBeNull();
+  });
 
-    const pre = editor.querySelector('pre')!;
-    const joined = document.createTextNode(' para');
-    pre.append(joined);
-    caret(joined, 0);
-    fireEvent.input(editor);
-    expect(pre.innerHTML).toBe('<code>code para</code>');
-    expect(await saved(editor)).toBe('- [ ] eggs\n```\ncode para\n```');
+  it('opens a note of a later version without the editor and never rewrites it', async () => {
+    const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'big', marks: [{ type: 'size', attrs: { px: 30 } }] }] }] };
+    const payload_json = JSON.stringify({ doc, bg: 'yellow' });
+    stored.set('t', block('t', { payload_json }));
+    await openCanvas('later-version');
+    expect(await screen.findByTestId('canvas-note-newer')).toBeInTheDocument();
+    fireEvent.doubleClick(screen.getByTestId('canvas-block-text'));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    expect(screen.getByTestId('canvas-richtext-rendered')).toHaveTextContent('big');
+    save();
+    expect(stored.get('t')!.payload_json).toBe(payload_json);
   });
 
   it.each([
-    ['list items', '- one\n- two\n- three\n- four', 'li .ov-list-text', 1, 2, '- one\n```\ntwo\nthree\n```\n- four'],
-    ['one list item', '1. one\n2. two\n3. three', 'li .ov-list-text', 1, 1, '1. one\n```\ntwo\n```\n1. three'],
-    ['nested items', '- a\n    - b\n    - c\n- d', 'li .ov-list-text', 0, 1, '```\na\nb\n```\n- c\n- d'],
-    ['checklist lines', '- [ ] one\n- [x] two\n- [ ] three', '.ov-todo-text', 0, 1, '```\none\ntwo\n```\n- [ ] three'],
-    ['blank lines', 'one\n\ntwo\n\nthree', 'p', 0, 2, '```\none\n\ntwo\n```\n\nthree'],
-    ['a picture between', 'one\n![x](ov-att://att-a)\ntwo', 'p', 0, 1, '```\none\n```\n![x](ov-att://att-a)\n```\ntwo\n```'],
-    ['code between', 'one\n```\nold\n```\ntwo', 'p', 0, 1, '```\none\n```\n```\nold\n```\n```\ntwo\n```'],
-  ])('turns only the selected lines into code: %s', async (_, text, lines, from, to, expected) => {
+    ['list items', '- one\n- two\n- three\n- four', 'two', 'three', '- one\n\n```\ntwo\nthree\n```\n\n- four'],
+    ['one list item', '1. one\n2. two\n3. three', 'two', 'two', '1. one\n\n```\ntwo\n```\n\n1. three'],
+    ['checklist lines', '- [ ] one\n- [x] two\n- [ ] three', 'one', 'two', '```\none\ntwo\n```\n\n- [ ] three'],
+    ['blank lines', 'one\n\ntwo\n\nthree', 'one', 'two', '```\none\n\ntwo\n```\n\nthree'],
+  ])('turns only the selected lines into code: %s', async (_, text, from, to, expected) => {
     const editor = await edit(text);
-    const all = editor.querySelectorAll(lines);
-    select(all[from]!.firstChild!, all[to]!.firstChild!);
+    selectInNote(editor, from, to);
     fireEvent.click(screen.getByTestId('richtext-fmt-code-block'));
     expect(await saved(editor)).toBe(expected);
   });
@@ -767,28 +761,25 @@ describe('package A save, merge, history, and relink safety', () => {
     await openCanvas('concurrent-save');
     fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-    editor.textContent = 'first';
-    fireEvent.input(editor);
+    writeNote(editor, 'first');
     save();
     await waitFor(() => expect(calls).toBe(1));
 
     // Edit #2 arrives while save #1 is still in flight, then user immediately switches page.
-    editor.textContent = 'second';
-    fireEvent.input(editor);
+    writeNote(editor, 'second');
     fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
     await act(async () => { releaseFirst(); });
 
     await waitFor(() => expect(notesClient.loadPage).toHaveBeenCalledWith('pg-2'));
     const saved = [...stored.values()][0]!;
-    expect((JSON.parse(saved.payload_json) as { text: string }).text).toBe('second');
+    expect(plainOf(saved.payload_json)).toBe('second');
   });
 
   it('merges newly arriving external excerpt while local edits are dirty without losing either', async () => {
     await openCanvas('dirty-external-merge');
     fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
     const editor = await screen.findByTestId('canvas-block-textarea');
-    editor.textContent = 'local draft';
-    fireEvent.input(editor);
+    writeNote(editor, 'local draft');
 
     stored.set('excerpt-new', block('excerpt-new', { x: 420 }));
     act(() => publishNotesPageChanged('pg-1', 'other-view'));

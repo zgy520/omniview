@@ -1,4 +1,5 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { line, marked, noteOf, noteRuns, noteText } from '../noteText.mjs';
 import { join } from 'node:path';
 import { root } from '../support/app.mjs';
 
@@ -616,10 +617,11 @@ export const canvas = [
       await ui.ctrl('s');
       await ui.wait(`${saveStatus}.includes('Saved')`);
       const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
-      const stored = async () => JSON.parse((await ui.read(
-        `window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`)).blocks[0].payload_json).text;
+      const stored = async () => (await ui.read(
+        `window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`)).blocks[0].payload_json;
       const saved = await stored();
-      if (saved !== `**before *mid* after see 2 * 3 * 4 [Java\\]](${address})**`) throw Error(`Unexpected note: ${JSON.stringify(saved)}`);
+      const runs = JSON.stringify(noteRuns(saved));
+      if (runs !== JSON.stringify([['before ', 'bold'], ['mid', 'bold,italic'], [' after see 2 * 3 * 4 ', 'bold'], ['Java]', `bold,${address}`]])) throw Error(`Unexpected note: ${runs}`);
 
       await ui.restart();
       await ui.expect('formats and address survive a restart', shown(reader), 12000);
@@ -637,12 +639,95 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-note-documents',
+    checks: ['P2-65:1', 'P2-65:2', 'P2-65:7'],
+    async run(ui, app) {
+      const editorFile = "performance.getEntriesByType('resource').some(e => /RichTextEditor|prosemirror/.test(e.name))";
+      await openCanvas(ui);
+      const pageId = await ui.read("id('notes-canvas-stage').dataset.fileCanvas");
+      const payloads = async () => (await ui.read(`window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`))
+        .blocks.map((b) => b.payload_json);
+      const body = "id('canvas-block-textarea')";
+      const reader = "id('canvas-richtext-rendered')";
+      const add = async () => {
+        await ui.hit('canvas-add-text-btn');
+        await ui.wait(`active() === ${body}`);
+      };
+      const enter = async () => {
+        const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+        await app.send('Input.dispatchKeyEvent', { ...key, type: 'keyDown', text: '\r' });
+        await app.send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+      };
+      const saved = async () => {
+        await ui.key('Escape');
+        await ui.ctrl('s');
+        await ui.wait(`${saveStatus}.includes('Saved')`);
+      };
+
+      // Every line below used to lose its signs to a format when the note was left.
+      const lines = ['if a==b && c==d', '2*3*4', '*.ts 和 *.tsx', 'cp ~~a ~~b', '**重点** `x` <u>y</u>', 'C:\\*\\a*'];
+      await add();
+      for (const [i, value] of lines.entries()) {
+        if (i > 0) await enter();
+        await ui.type(value);
+      }
+      await saved();
+      const shown = (root) => `JSON.stringify(Array.from(${root}.querySelectorAll('p'), p => p.textContent)) === ${JSON.stringify(JSON.stringify(lines))} && !${root}.querySelector('mark, em, strong, s, del, u, code')`;
+      await ui.expect('what was typed is what is read', shown(reader));
+      if (noteText((await payloads())[0]) !== lines.join('\n')) throw Error(`Stored: ${(await payloads())[0]}`);
+      await ui.click("id('canvas-block-text')");
+      await ui.wait(`active() === ${body}`);
+      await ui.expect('and what is edited again', shown(body));
+      await ui.key('Escape');
+      await ui.hit('notes-notebook-search-input');
+      await ui.type('a==b && c');
+      await ui.expect('the notebook search finds it', "text(id('notes-notebook-search-hit')).includes('if a==b && c==d')");
+      await ui.restart();
+      await ui.expect('it survives a restart', shown(reader), 12000);
+      await ui.expect('reading a page does not load the editor', `!(${editorFile})`);
+
+      // An input method hands over the whole trigger at once.
+      await add();
+      await ui.expect('writing does', editorFile);
+      await app.send('Input.imeSetComposition', { text: '1、', selectionStart: 2, selectionEnd: 2 });
+      await ui.type('1、');
+      await ui.expect('a composed marker begins a list', `!!${body}.querySelector('ol > li')`);
+      for (const [pinyin, word] of [['di yi', '第一'], ['xiang', '项']]) {
+        await app.send('Input.imeSetComposition', { text: pinyin, selectionStart: pinyin.length, selectionEnd: pinyin.length });
+        await ui.type(word);
+      }
+      await ui.ctrl('b');
+      await app.send('Input.imeSetComposition', { text: 'cu ti', selectionStart: 5, selectionEnd: 5 });
+      await ui.type('粗体');
+      await ui.expect('composing in a list and in a format leaves no pinyin behind',
+        `${body}.textContent === '第一项粗体' && ${body}.querySelector('strong')?.textContent === '粗体'`);
+      await saved();
+      if (!(await payloads()).some((p) => JSON.stringify(noteRuns(p)) === '[["第一项",""],["粗体","bold"]]')) throw Error('Composed text is stored differently');
+
+      await add();
+      await ui.type('x');
+      const answer = '## 小结\n- [ ] 核对 **a==b**\n```js\nif (a == b) {}\n```';
+      await ui.paste(answer);
+      await ui.expect('copied Markdown becomes formats', `${body}.querySelector('[data-ov-todo] strong')?.textContent === 'a==b' && ${body}.querySelector('pre')?.textContent === 'if (a == b) {}'`);
+      await ui.ctrl('z');
+      await ui.expect('one undo brings back what was copied',
+        `Array.from(${body}.querySelectorAll('p'), p => p.textContent).join('\\n') === ${JSON.stringify('x' + answer)}`);
+      await ui.ctrl('z');
+      await ui.expect('and another takes it away', `${body}.textContent === 'x'`);
+      const code = 'def f(*args, **kw):\n    # note\n    return a[0] == b * 2 * c';
+      await ui.paste(code);
+      await ui.expect('program text stays as it is',
+        `Array.from(${body}.querySelectorAll('p'), p => p.textContent).join('\\n') === ${JSON.stringify('x' + code)}`);
+      await ui.key('Escape');
+    },
+  },
+  {
     name: 'phase2-canvas-paste-bounds',
     checks: ['P2-37:8'],
     async run(ui) {
       await openCanvas(ui);
       await ui.read("id('notes-canvas-stage-root').focus()");
-      const huge = '中'.repeat(180000);
+      const huge = '中'.repeat(720000);
       await ui.paste(huge);
       await ui.expect('oversize plain paste is rejected before creating a block',
         "visible(id('canvas-notice-error')) && !id('canvas-block-text') && !id('titlebar-dirty-dot')");
@@ -651,12 +736,12 @@ export const canvas = [
       await ui.wait("visible(id('canvas-block-text')) && !id('canvas-block-link')");
       await copy(ui, 'copy');
       await ui.expect('multiline clipboard content keeps its whitespace and is not a link',
-        `JSON.parse(JSON.parse(window.qaClip.clip).blocks[0].payload_json).text === ${JSON.stringify(body.replace('\r\n', '\n'))}`);
+        `JSON.parse(JSON.parse(window.qaClip.clip).blocks[0].payload_json).doc.content.map(p => p.content[0].text).join('\\n') === ${JSON.stringify(body.replace('\r\n', '\n'))}`);
       await ui.hit('canvas-add-text-btn');
       await ui.wait("active() === id('canvas-block-textarea')");
       await ui.type('Do not replace');
       await ui.ctrl('a');
-      await ui.paste('"'.repeat(270000));
+      await ui.paste('"'.repeat(1080000));
       await ui.expect('escaped payload limit preserves the selected text',
         "visible(id('canvas-notice-error')) && id('canvas-block-textarea').textContent === 'Do not replace'");
       await ui.key('Escape');
@@ -731,13 +816,16 @@ export const canvas = [
         await ui.key('Escape');
         await ui.ctrl('s');
         await ui.wait(`${saveStatus}.includes('Saved')`);
-        const texts = (await load()).blocks.map((b) => JSON.parse(b.payload_json).text);
+        const texts = (await load()).blocks.map((b) => noteText(b.payload_json));
         if (!texts.includes(expected)) throw Error(`${label}: ${JSON.stringify(texts)}`);
         ui.steps.push(label);
       };
       const add = async () => {
         await ui.hit('canvas-add-text-btn');
         await ui.wait("active() === id('canvas-block-textarea')");
+        // For 200 ms after it gets the focus, the editor takes a caret that jumps to the start
+        // for the doing of the browser. No hand is that fast.
+        await ui.read('new Promise(done => setTimeout(done, 250))');
       };
 
       await add();
@@ -770,11 +858,15 @@ export const canvas = [
       await ui.wait("!id('canvas-block-text')");
 
       await add();
-      await ui.paste('- one\n- two\n- three\n- four\n- five');
+      await chars('- one');
+      for (const item of ['two', 'three', 'four', 'five']) {
+        await enter();
+        await chars(item);
+      }
       await ui.key('Escape');
       await ui.click("id('canvas-block-text')");
       await ui.wait("active() === id('canvas-block-textarea')");
-      await ui.read(`(() => { const li = all('.ov-list-text', active());
+      await ui.read(`(() => { const li = all('li > p', active());
         getSelection().setBaseAndExtent(li[1].firstChild, 0, li[2].firstChild, 5); })()`);
       await ui.hit('richtext-fmt-code-block');
       await stored('unselected list items survive', '- one\n```\ntwo\nthree\n```\n- four\n- five');
@@ -1264,10 +1356,10 @@ export const canvas = [
     async run(ui, app) {
       await openCanvas(ui);
       const source = Array.from({ length: 2000 }, (_, i) =>
-        `第 ${i} 段记录，包含**粗体内容**和==高亮文字==以及[参考链接](https://example.org/${i})。`).join('\n');
+        line(`第 ${i} 段记录，包含`, marked('粗体内容', 'bold'), '和', marked('高亮文字', 'highlight'), '以及', marked('参考链接', 'link', { href: `https://example.org/${i}` }), '。'));
       await ui.read(`(() => {
         const blocks = [{ id: 'long', block_type: 'text', x: 0, y: 0, w: 460, h: 400, z_index: 1,
-          payload_json: JSON.stringify({ text: ${JSON.stringify(source)} }), attachment_ids: [], schema_version: 1 }];
+          payload_json: ${JSON.stringify(noteOf(...source))}, attachment_ids: [], schema_version: 1 }];
         window.qaClip = { clip: JSON.stringify({ version: 1, pageId: '', blocks, edges: [] }), text: '' };
       })()`);
       await paste(ui);
@@ -1290,17 +1382,16 @@ export const canvas = [
       for (const ch of typed) await ui.type(ch);
       const keys = await ui.read('window.qaKeys');
       if (keys.length !== typed.length) throw Error(`Expected ${typed.length} input events, got ${keys.length}`);
-      // The first key converts the whole note once.
+      // The first key writes the whole note once.
       ui.metrics.canvasLongNoteFirstKey = keys[0];
       ui.metrics.canvasLongNoteKeyP50 = keys.slice(1).sort((a, b) => a - b)[14];
       await ui.ctrl('s');
       await ui.wait(`${saveStatus}.includes('Saved')`, 'saved', 15000);
       const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
       const stored = JSON.parse((await ui.read(
-        `window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`)).blocks[0].payload_json).text;
-      const lines = source.split('\n');
-      lines[1000] = typed + lines[1000];
-      if (stored !== lines.join('\n')) throw Error('The stored note differs from what was typed');
+        `window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`)).blocks[0].payload_json).doc.content;
+      source[1000].content[0].text = typed + source[1000].content[0].text;
+      if (JSON.stringify(stored) !== JSON.stringify(source)) throw Error('The stored note differs from what was typed');
       ui.steps.push('stores what was typed and leaves 1,999 paragraphs unchanged');
     },
   },
@@ -1361,7 +1452,7 @@ export const canvas = [
       // Pressing on the selected text drags it instead, which ends without a mouseup.
       await ui.read(`addEventListener('dragstart', () => { window.qaDragged = true; }, true)`);
       await mouse('mousePressed', view.x + 20, view.y + 60, 1);
-      for (let i = 1; i <= 4; i++) await mouse('mouseMoved', view.x + 20 + i * 10, view.y + 60 + i * 10, 1);
+      for (let i = 1; i <= 12; i++) await mouse('mouseMoved', view.x + 20 + i * 3, view.y + 60 + i * 3, 1);
       await ui.wait('window.qaDragged', 'text drag');
       await ui.expect('dragging selected text leaves the toolbar usable', works);
       await mouse('mouseReleased', view.x + 60, view.y + 100, 0);

@@ -7,6 +7,7 @@ import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace'
 import { notesClient } from '../services/notesClient';
 import { systemClient } from '../services/systemClient';
 import { setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+import { markdownToDoc } from '../components/canvas/markdownToDoc';
 
 vi.mock('../services/notesClient', () => ({
   notesClient: {
@@ -104,7 +105,7 @@ describe('P2-07 Notes all-media canvas blocks', () => {
         makeBlock(
           'b-txt',
           'text',
-          { text: '# Heading\n**Bold** ==Glow==\n- [ ] Ship P2-07', bg: 'yellow' },
+          { doc: markdownToDoc('# Heading\n**Bold** Glow\n- [ ] Ship P2-07'), bg: 'yellow' },
           0,
           0,
         ),
@@ -177,7 +178,7 @@ describe('P2-07 Notes all-media canvas blocks', () => {
     );
     const patch = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)?.[0];
     expect(patch?.upsertBlocks.some((b) => b.id === 'b-unk')).toBe(false);
-    expect(patch?.upsertBlocks.find((b) => b.id === 'b-txt')?.payload_json).toContain('[x] Ship P2-07');
+    expect(patch?.upsertBlocks.find((b) => b.id === 'b-txt')?.payload_json).toContain('"attrs":{"checked":true}');
     expect(patch?.upsertEdges[0]?.label).toBe('depends');
     expect(patch?.upsertEdges[0]?.style_json).toContain('straight');
   });

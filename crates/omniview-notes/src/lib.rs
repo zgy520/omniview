@@ -1,17 +1,18 @@
 pub mod cas;
+mod doc_markdown;
 pub mod doc_ref;
 pub mod export;
 mod reading_order;
 
 use omniview_core::{
-    AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto,
-    CanvasEdgeDto, CanvasViewport, HlcClock, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
-    NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesAttachmentMode,
-    NotesCasPort, NotesCheckSourcesArgs, NotesCreateNotebookArgs, NotesCreatePageArgs,
-    NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
-    NotesDuplicatePageArgs, NotesEmptyTrashResult, NotesEnsureDefaultPageArgs,
-    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesImportOvnoteArgs,
-    NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    note_attachment_ids, AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome,
+    ByteRangeSpec, CanvasBlockDto, CanvasEdgeDto, CanvasViewport, HlcClock, NotePageSnapshot,
+    NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAppendBlockResult,
+    NotesAppendDocRefArgs, NotesAttachmentMode, NotesCasPort, NotesCheckSourcesArgs,
+    NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
+    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs, NotesEmptyTrashResult,
+    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
+    NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
     NotesListReferencesArgs, NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs, NotesPort,
     NotesProbeFileResult, NotesProbeFileUriArgs, NotesReference, NotesRegisterLinkedAttachmentArgs,
     NotesRelinkResult, NotesRelinkScope, NotesRelinkSourceArgs, NotesRenameNotebookArgs,
@@ -207,15 +208,7 @@ fn collect_persisted_att_ids(blocks: &[CanvasBlockDto]) -> BTreeSet<String> {
         }
         if block.block_type == "text" {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&block.payload_json) {
-                if let Some(text) = val.get("text").and_then(serde_json::Value::as_str) {
-                    for rest in text.split("](ov-att://").skip(1) {
-                        if let Some((att_id, _)) = rest.split_once(')') {
-                            if !att_id.is_empty() {
-                                ids.insert(att_id.to_string());
-                            }
-                        }
-                    }
-                }
+                ids.extend(note_attachment_ids(&val));
             }
         }
     }
@@ -2408,7 +2401,11 @@ mod tests {
                     w: 200.0,
                     h: 100.0,
                     z_index: 1,
-                    payload_json: serde_json::json!({ "text": "Hello **World**" }).to_string(),
+                    payload_json: serde_json::json!({"doc": {"type": "doc", "content": [{"type": "paragraph", "content": [
+                        {"type": "text", "text": "Hello "},
+                        {"type": "text", "text": "World", "marks": [{"type": "bold"}]}
+                    ]}]}})
+                    .to_string(),
                     attachment_ids: Vec::new(),
                     file_id: None,
                     canonical_key: None,
@@ -3634,7 +3631,11 @@ mod tests {
                 h: 120.0,
                 z_index: 1,
                 payload_json: serde_json::json!({
-                    "text": format!("Before\n![shot](ov-att://{old_att_id})\nAfter"),
+                    "doc": {"type": "doc", "content": [
+                        {"type": "paragraph", "content": [{"type": "text", "text": "Before"}]},
+                        {"type": "image", "attrs": {"attachmentId": old_att_id, "alt": "shot"}},
+                        {"type": "paragraph", "content": [{"type": "text", "text": "After"}]}
+                    ]},
                     "bg": "default"
                 })
                 .to_string(),
@@ -3656,7 +3657,7 @@ mod tests {
         })
         .unwrap();
 
-        // Markdown export rewrites `ov-att://<id>` to `assets/...`.
+        // The Markdown export points to the exported picture.
         let md_dir = "file:///D:/exports/inline_md/";
         let md_res = svc
             .export_markdown_dir(NotesExportMarkdownArgs {
@@ -3676,10 +3677,9 @@ mod tests {
             .map(|(_, v)| v.clone())
             .expect("markdown file written");
         let md_text = String::from_utf8(md_bytes).unwrap();
-        assert!(!md_text.contains("ov-att://"));
-        assert!(md_text.contains("![shot](assets/"));
+        assert!(md_text.contains("Before\n\n![shot](assets/"));
 
-        // `.ovnote` roundtrip remaps inline `ov-att://<old>` to new attachment id.
+        // An `.ovnote` round trip gives the picture the id it has in the new notebook.
         let ovnote_uri = "file:///D:/exports/inline_rt.ovnote";
         svc.export_ovnote(NotesExportOvnoteArgs {
             scope: omniview_core::NotesExportScope::Notebook,
@@ -3704,7 +3704,7 @@ mod tests {
         assert_eq!(new_att_id, &old_att_id);
         assert!(imported_txt
             .payload_json
-            .contains(&format!("ov-att://{new_att_id}")));
+            .contains(&format!("\"attachmentId\":\"{new_att_id}\"")));
 
         // Exports say how many attachments they had to leave out, each counted once.
         let mut block = svc
@@ -3715,7 +3715,11 @@ mod tests {
             .blocks
             .remove(0);
         block.payload_json = serde_json::json!({
-            "text": format!("![a](ov-att://{old_att_id})\n![b](ov-att://{old_att_id})\n![c](ov-att://nope)"),
+            "doc": {"type": "doc", "content": [
+                {"type": "image", "attrs": {"attachmentId": old_att_id}},
+                {"type": "image", "attrs": {"attachmentId": old_att_id}},
+                {"type": "image", "attrs": {"attachmentId": "nope"}}
+            ]},
         })
         .to_string();
         svc.save_page_patch(NotesSavePagePatchArgs {
@@ -3785,7 +3789,7 @@ mod tests {
 
         // 2. Build a notebook with aligned/colored text (plus fenced code block) & an image,
         //    delete + restore the page so its CAS blob is GC'd, and verify both Markdown and
-        //    .ovnote exports succeed cleanly and strip `data-ov-*` outside code fences.
+        //    .ovnote exports succeed, with colors and alignment left out of the Markdown.
         let nb = svc
             .create_notebook(NotesCreateNotebookArgs {
                 title: "Clean Export".into(),
@@ -3821,7 +3825,14 @@ mod tests {
                     h: 120.0,
                     z_index: 1,
                     payload_json: serde_json::json!({
-                        "text": "<div data-ov-align=\"center\"># <span data-ov-color=\"red\">Heading</span></div>\n```html\n<span data-ov-color=\"blue\">KeepInFence</span>\n```",
+                        "doc": {"type": "doc", "content": [
+                            {"type": "heading", "attrs": {"level": 1, "align": "center"}, "content": [
+                                {"type": "text", "text": "Heading", "marks": [{"type": "color", "attrs": {"value": "red"}}]}
+                            ]},
+                            {"type": "codeBlock", "attrs": {"language": "html"}, "content": [
+                                {"type": "text", "text": "<b>KeepInFence</b>"}
+                            ]}
+                        ]}
                     })
                     .to_string(),
                     attachment_ids: vec![],
@@ -3956,10 +3967,11 @@ mod tests {
             .map(|(_, v)| v.clone())
             .expect("markdown written");
         let md_str = String::from_utf8(md_bytes).unwrap();
-        assert!(md_str.contains("# Heading"));
-        assert!(!md_str.contains("data-ov-align"));
-        assert!(!md_str.contains("color=\"red\""));
-        assert!(md_str.contains("<span data-ov-color=\"blue\">KeepInFence</span>"));
+        assert!(
+            md_str.contains("# Heading\n\n```html\n<b>KeepInFence</b>\n```"),
+            "{md_str}"
+        );
+        assert!(!md_str.contains("center") && !md_str.contains("red"));
 
         let post_restore_ovnote = "file:///D:/exports/after_restore.ovnote";
         svc.export_ovnote(NotesExportOvnoteArgs {
