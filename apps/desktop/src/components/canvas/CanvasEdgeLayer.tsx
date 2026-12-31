@@ -24,6 +24,8 @@ export interface CanvasEdgeLayerProps {
   blockMap: Map<string, CanvasBlockDto>;
   selectedEdgeId: string | null;
   reconnectingEdgeId?: string | null;
+  searchMatchEdgeIds?: ReadonlySet<string> | null;
+  activeSearchEdgeId?: string | null;
   onSelectEdge: (edgeId: string) => void;
   onEditEdgeLabel?: (edgeId: string) => void;
 }
@@ -34,6 +36,7 @@ interface EdgeProps {
   to: CanvasBlockDto;
   selected: boolean;
   reconnecting: boolean;
+  searchMatch?: 'active' | 'match';
   arrowId: string;
   onSelect: (edgeId: string) => void;
   onEditLabel?: (edgeId: string) => void;
@@ -46,6 +49,7 @@ const CanvasEdge = memo(function CanvasEdge({
   to,
   selected,
   reconnecting,
+  searchMatch,
   arrowId,
   onSelect,
   onEditLabel,
@@ -62,15 +66,18 @@ const CanvasEdge = memo(function CanvasEdge({
   );
   const stroke = selected
     ? 'var(--ov-log-info)'
-    : canvasColor(style.color ?? 'default', 'var(--ov-muted)');
+    : searchMatch
+      ? 'var(--ov-log-warn)'
+      : canvasColor(style.color ?? 'default', 'var(--ov-muted)');
   const baseWidth = strokeWidthToPx(style.strokeWidth ?? 'thin', 'line');
-  const width = baseWidth + (selected ? 1 : 0);
+  const width = baseWidth + (selected || searchMatch === 'active' ? 1 : 0);
   const dashArray = svgDashArray(style.strokeStyle ?? 'solid', width);
   return (
     <g
       data-edge-id={edge.id}
       opacity={reconnecting ? 0.25 : undefined}
       data-reconnecting={reconnecting ? 'true' : undefined}
+      data-search-match={searchMatch}
     >
       {style.arrows !== 'none' && (
         <marker
@@ -127,7 +134,7 @@ const CanvasEdge = memo(function CanvasEdge({
           y={midY - 6}
           textAnchor="middle"
           fontSize="11"
-          fill="var(--ov-fg)"
+          fill={searchMatch ? 'var(--ov-log-warn)' : 'var(--ov-fg)'}
           // An outline in the page color keeps the text legible where the line runs through it.
           stroke="var(--ov-bg)"
           strokeWidth="4"
@@ -156,6 +163,8 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
   blockMap,
   selectedEdgeId,
   reconnectingEdgeId,
+  searchMatchEdgeIds,
+  activeSearchEdgeId,
   onSelectEdge,
   onEditEdgeLabel,
 }: CanvasEdgeLayerProps) {
@@ -171,6 +180,11 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
         const from = blockMap.get(edge.from_block_id);
         const to = blockMap.get(edge.to_block_id);
         if (!from || !to) return null;
+        const searchMatch = !searchMatchEdgeIds?.has(edge.id)
+          ? undefined
+          : activeSearchEdgeId === edge.id
+            ? 'active'
+            : 'match';
         return (
           <CanvasEdge
             key={edge.id}
@@ -179,6 +193,7 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
             to={to}
             selected={selectedEdgeId === edge.id}
             reconnecting={reconnectingEdgeId === edge.id}
+            searchMatch={searchMatch}
             arrowId={`ov-arrow-${scopeId}-${pageId}-${edge.id}`}
             onSelect={onSelectEdge}
             onEditLabel={onEditEdgeLabel}

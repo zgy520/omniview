@@ -386,6 +386,134 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     expect(line()).toHaveAttribute('stroke', 'var(--ov-tc-red)');
   });
 
+  it('shows real shape and arrow previews while dragging (P2-72)', async () => {
+    await openPage([]);
+    fireEvent.click(screen.getByTestId('canvas-shape-ellipse-btn'));
+    fireEvent.mouseDown(stage(), { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.mouseMove(stage(), { clientX: 260, clientY: 200 });
+    expect(screen.getByTestId('canvas-shape-preview').querySelector('ellipse')).not.toBeNull();
+    fireEvent.mouseUp(stage(), { clientX: 260, clientY: 200 });
+
+    fireEvent.click(screen.getByTestId('canvas-shape-diamond-btn'));
+    fireEvent.mouseDown(stage(), { button: 0, clientX: 100, clientY: 240 });
+    fireEvent.mouseMove(stage(), { clientX: 220, clientY: 320 });
+    expect(screen.getByTestId('canvas-shape-preview').querySelector('polygon')).not.toBeNull();
+    fireEvent.mouseUp(stage(), { clientX: 220, clientY: 320 });
+
+    fireEvent.click(screen.getByTestId('canvas-shape-arrow-btn'));
+    fireEvent.mouseDown(stage(), { button: 0, clientX: 300, clientY: 100 });
+    fireEvent.mouseMove(stage(), { clientX: 460, clientY: 180 });
+    const previewLine = screen.getByTestId('canvas-shape-preview').querySelector('line')!;
+    expect(previewLine.getAttribute('marker-end')).toBeTruthy();
+    fireEvent.mouseUp(stage(), { clientX: 460, clientY: 180 });
+  });
+
+  it('exposes line endpoint handles instead of a box frame and ignores double-click edit (P2-72)', async () => {
+    const arrow = block('arr-1', 100, 100, {
+      block_type: 'shape',
+      w: 160,
+      h: 24,
+      payload_json: JSON.stringify({
+        kind: 'arrow',
+        text: '',
+        color: 'default',
+        filled: false,
+        from: { x: 0, y: 0.5 },
+        to: { x: 1, y: 0.5 },
+      }),
+    });
+    await openPage([arrow]);
+    fireEvent.mouseDown(byId('arr-1'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    expect(screen.getByTestId('canvas-line-end-from')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-line-end-to')).toBeInTheDocument();
+    expect(screen.queryByTestId('canvas-block-resize')).toBeNull();
+    expect(screen.queryByTestId('canvas-resize-e')).toBeNull();
+    expect(byId('arr-1').className).toContain('border-transparent');
+
+    fireEvent.doubleClick(byId('arr-1'));
+    expect(screen.queryByTestId('canvas-shape-text-input')).toBeNull();
+
+    // Drag the 'to' endpoint downward to slant the arrow.
+    fireEvent.mouseDown(screen.getByTestId('canvas-line-end-to'), { button: 0, clientX: 260, clientY: 112 });
+    fireEvent.mouseMove(stage(), { clientX: 260, clientY: 232 });
+    fireEvent.mouseUp(stage(), { clientX: 260, clientY: 232 });
+    expect(parseFloat(byId('arr-1').style.height)).toBeGreaterThan(100);
+  });
+
+  it('expands a frame when insert_space drags through its middle (P2-72)', async () => {
+    const frame = block('f1', 0, 0, {
+      block_type: 'frame',
+      w: 400,
+      h: 240,
+      payload_json: JSON.stringify({ title: 'Section' }),
+    });
+    await openPage([frame, block('top', 24, 24), block('bot', 24, 150)]);
+    fireEvent.click(screen.getByTestId('canvas-insert-space-toggle'));
+    fireEvent.mouseDown(stage(), { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.mouseMove(stage(), { clientX: 100, clientY: 180 });
+    fireEvent.mouseUp(stage(), { clientX: 100, clientY: 180 });
+    expect(byId('top').style.top).toBe('24px');
+    expect(byId('bot').style.top).toBe('230px');
+    expect(byId('f1').style.height).toBe('320px');
+  });
+
+  it('exits image caption on Enter/Escape and returns focus to the canvas root (P2-72)', async () => {
+    const img = block('img-1', 40, 40, {
+      block_type: 'image',
+      w: 320,
+      h: 240,
+      payload_json: JSON.stringify({ attachmentId: 'att-1', mime: 'image/png', caption: 'Hi' }),
+    });
+    await openPage([img]);
+    fireEvent.mouseDown(byId('img-1'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    const caption = await screen.findByTestId('canvas-image-caption-input');
+    caption.focus();
+    fireEvent.keyDown(caption, { key: 'Enter' });
+    expect(document.activeElement).toBe(root());
+    caption.focus();
+    fireEvent.keyDown(caption, { key: 'Escape' });
+    expect(document.activeElement).toBe(root());
+  });
+
+  it('preserves unknown link payload fields and commits on Ctrl+Enter in note textarea (P2-72)', async () => {
+    const lnk = block('lnk-1', 40, 40, {
+      block_type: 'link',
+      w: 280,
+      h: 160,
+      payload_json: JSON.stringify({ url: 'https://example.com', title: 'Ex', note: '', customTag: 42 }),
+    });
+    await openPage([lnk]);
+    fireEvent.doubleClick(byId('lnk-1'));
+    const urlInput = await screen.findByTestId('canvas-link-url-input');
+    fireEvent.change(urlInput, { target: { value: 'https://omniview.dev' } });
+    const noteArea = byId('lnk-1').querySelector('textarea')!;
+    fireEvent.change(noteArea, { target: { value: 'Saved note' } });
+    fireEvent.keyDown(noteArea, { key: 'Enter', ctrlKey: true });
+    expect(screen.queryByTestId('canvas-link-url-input')).toBeNull();
+
+    fireEvent.keyDown(root(), { key: 's', ctrlKey: true });
+    await waitFor(() => expect(notesClient.savePagePatch).toHaveBeenCalled());
+    const saved = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)![0].upsertBlocks[0]!;
+    expect(JSON.parse(saved.payload_json)).toMatchObject({
+      url: 'https://omniview.dev',
+      note: 'Saved note',
+      customTag: 42,
+    });
+  });
+
+  it('searches connector labels and highlights the matching edge (P2-72)', async () => {
+    const labeled = { ...edge('e1', 'a', 'b'), label: 'triggers' };
+    await openPage([block('a', 0, 0), block('b', 400, 0)], [labeled]);
+    fireEvent.click(screen.getByTestId('canvas-search-btn'));
+    const input = await screen.findByTestId('canvas-search-input');
+    fireEvent.change(input, { target: { value: 'triggers' } });
+    expect(await screen.findByTestId('canvas-search-count')).toHaveTextContent('1 / 1');
+    expect(document.querySelector('[data-edge-id="e1"]')).toHaveAttribute('data-search-match', 'active');
+    expect(screen.getByTestId('canvas-edge-end-to')).toBeInTheDocument();
+  });
+
   it('rejects overflowing cell ranges before changing any cells', () => {
     const rows = [['keep']];
     expect(pasteCells(rows, { row: 199, col: 25 }, [['a', 'b'], ['c', 'd']])).toBeNull();

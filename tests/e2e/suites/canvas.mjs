@@ -1644,6 +1644,14 @@ export const canvas = [
         const da = q('[data-shape-kind="double_arrow"] [data-shape-line]');
         return !!tri && !!da && da.hasAttribute('marker-start') && da.hasAttribute('marker-end');
       })()`);
+      // P2-72: selected arrow exposes endpoint handles and drags to slant without box resize grips.
+      await ui.expect('selected double_arrow shows line endpoint handles',
+        `visible(id('canvas-line-end-from')) && visible(id('canvas-line-end-to')) && !id('canvas-block-resize')`);
+      const arrEnd = await ui.point(`id('canvas-line-end-to')`);
+      await drag(app, arrEnd, { x: arrEnd.x, y: arrEnd.y + 80 });
+      await ui.expect('dragging arrow endpoint updates line box height',
+        `q('[data-shape-kind="double_arrow"]').closest('[data-block-id]').offsetHeight > 60`);
+      await ui.ctrl('z');
       await ui.ctrl('z');
       await ui.ctrl('z');
       await ui.wait(`all('[data-testid=canvas-block-shape]').length === 2`);

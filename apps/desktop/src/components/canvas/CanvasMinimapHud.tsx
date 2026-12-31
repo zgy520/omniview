@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { CanvasBlockDto, CanvasViewport } from '../../generated/core';
+import type { CanvasBlockDto, CanvasEdgeDto, CanvasViewport } from '../../generated/core';
 import { ViewerZoomCapsule } from '../ViewerZoomCapsule';
 import { isFrame } from './canvasFrames';
+import { portPoint } from './canvasGeometry';
 
 export interface CanvasMinimapHudProps {
   blocks: CanvasBlockDto[];
+  edges?: readonly CanvasEdgeDto[];
   viewport: CanvasViewport;
   stageSize: { w: number; h: number };
   minimapOpen: boolean;
@@ -37,6 +39,12 @@ function blockColor(type: string): string {
       return '#34d399';
     case 'file':
       return '#94a3b8';
+    case 'shape':
+      return '#38bdf8';
+    case 'table':
+      return '#2dd4bf';
+    case 'frame':
+      return '#94a3b8';
     default:
       return '#64748b';
   }
@@ -44,6 +52,7 @@ function blockColor(type: string): string {
 
 export function CanvasMinimapHud({
   blocks,
+  edges,
   viewport,
   stageSize,
   minimapOpen,
@@ -114,6 +123,30 @@ export function CanvasMinimapHud({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, MAP_W, MAP_H);
 
+    if (edges && edges.length > 0) {
+      const byId = new Map(blocks.map((b) => [b.id, b]));
+      ctx.strokeStyle = '#94a3b8';
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1;
+      for (const ed of edges) {
+        const from = byId.get(ed.from_block_id);
+        const to = byId.get(ed.to_block_id);
+        if (!from || !to) continue;
+        const p1 = portPoint(from, ed.from_port);
+        const p2 = portPoint(to, ed.to_port);
+        ctx.beginPath();
+        ctx.moveTo(
+          bounds.offsetX + (p1.x - bounds.minX) * bounds.scale,
+          bounds.offsetY + (p1.y - bounds.minY) * bounds.scale,
+        );
+        ctx.lineTo(
+          bounds.offsetX + (p2.x - bounds.minX) * bounds.scale,
+          bounds.offsetY + (p2.y - bounds.minY) * bounds.scale,
+        );
+        ctx.stroke();
+      }
+    }
+
     for (const b of blocks) {
       const mx = bounds.offsetX + (b.x - bounds.minX) * bounds.scale;
       const my = bounds.offsetY + (b.y - bounds.minY) * bounds.scale;
@@ -123,7 +156,9 @@ export function CanvasMinimapHud({
         ctx.globalAlpha = 0.8;
         ctx.strokeStyle = blockColor(b.block_type);
         ctx.lineWidth = 1;
+        ctx.setLineDash([2, 2]);
         ctx.strokeRect(mx, my, mw, mh);
+        ctx.setLineDash([]);
         continue;
       }
       ctx.fillStyle = blockColor(b.block_type);
@@ -143,7 +178,7 @@ export function CanvasMinimapHud({
     ctx.lineWidth = 1.5;
     ctx.fillRect(vx, vy, vw, vh);
     ctx.strokeRect(vx, vy, vw, vh);
-  }, [blocks, bounds, minimapOpen]);
+  }, [blocks, bounds, edges, minimapOpen]);
 
   const panFromPointer = useCallback(
     (clientX: number, clientY: number) => {

@@ -16,6 +16,30 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 连线细节收口：[预览层级、重连去重、斜边锚点、分区框目标与就地标签](#phase2-canvas-connector-polish)已实施并自测，待 Windows 人工 QA。
 - 轻量编辑器：[专项 E2E](#phase2-editor-e2e-review)查出另存冲突框误报文件名、含 `#` 的文件语言误判，待修复。
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
+- 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
+
+<a id="phase2-canvas-round2-polish"></a>
+### P2-72 · 画布图形预览、线条端点、插入空间与卡片细节打磨（2026-12-31，自测通过，待 Windows 人工 QA）
+
+集中修复第二轮排查出的 7 项画布细节（零新增依赖、零迁移、零 IPC/词条变更），[人工复验](manual-qa.md#phase2-canvas-round2-polish)。
+
+| 编号 | 原来 | 现在 | 涉及文件 |
+| --- | --- | --- | --- |
+| 1 | 拖画图形与箭头时预览仅为矩形框或无箭头直线 | 按当前 `shapeKind` 实时渲染椭圆、胶囊、菱形、三角形、平行四边形及单/双向箭头预览 | `CanvasViewportStage.tsx` |
+| 2 | 独立直线/箭头选中带大蓝框且不能拖端点斜拉，双击会进幽灵编辑态 | 隐藏矩形框与框缩放手柄，改为两端圆形端点手柄（`Shift` 吸附 45°），禁止双击进编辑态 | `CanvasViewportStage.tsx` |
+| 3 | 「插入空间」穿过分区框内部时下方块被顶出框底 | 横跨分割线的未锁定分区框随拖拽同步伸缩高度（保底 `96px`） | `CanvasViewportStage.tsx` |
+| 4 | 图片说明框按 `Enter`/`Escape` 无法退出或直接取消图片选中 | `Enter` 与首次 `Escape`（接入 `DISMISS_PRIORITY.BAR` 栈）均失焦说明栏并归还画布焦点，再按 `Escape` 才取消选中 | `ImageBlock.tsx`、`CanvasViewportStage.tsx` |
+| 5 | 链接卡片编辑整包重写 JSON 丢扩展字段，备注框无快捷键完成 | 改为 `patchJson` 无损更新，备注框支持 `Ctrl+Enter` 提交退出 | `LinkBlock.tsx` |
+| 6 | 画布内搜索不匹配连线标签；选中连线不能 `Shift+2` | 搜索纳入连线标签并高亮跳转（`data-search-match`）；选中连线时 `Shift+2`/缩放菜单适配两端块 | `CanvasEdgeLayer.tsx`、`CanvasViewportStage.tsx` |
+| 7 | 小地图无连线，图形/表格/分区框同为灰色 | 小地图绘制细连线，分区框虚线描边，区分图形与表格配色 | `CanvasMinimapHud.tsx`、`CanvasViewportStage.tsx` |
+
+- **ADR-010** 01/04/07/10/14/15/16：改动全部局限于按需加载的画布视图模块，不影响冷启动与纯查看路径（安装包体积未单独重测）。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：通过（exit 0）。
+  - `python tests/scripts/check_architecture.py`：通过（0 违规）。
+  - Vitest（`canvasObjectOps`、`canvasPerformance`、`canvasOneNoteUx`、`notesMediaBlocks`、`notesCanvas`）：5/5 文件，106/106 通过（含新增 6 条 P2-72 用例及 P2-62 性能断言）。
+  - E2E（`phase2-canvas-selection-zoom`、`phase2-canvas-grips-on-demand`、`phase2-canvas-details`、`phase2-canvas-frames-and-shapes`、`phase2-text-port-resize`、`phase2-canvas-connectors`）：**6/6 通过**。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件；未运行全量 Vitest/E2E；Windows WebView2 真机手感与输入法待人工 QA 验收。
 
 <a id="phase2-shell-error-tab-scoping"></a>
 ### P2-71 · 修复休眠/刷新失败横幅跨标签残留（2026-12-31，自测通过，待 Windows 人工 QA）

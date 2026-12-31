@@ -288,6 +288,20 @@ export function ImageBlock({
             if (locked) return;
             onChangePayload(patchJson(payloadJson, { caption: ev.target.value }), 'caption');
           }}
+          onKeyDown={(ev) => {
+            if (ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229 || ev.key === 'Process') {
+              return;
+            }
+            if (ev.key === 'Enter' || ev.key === 'Escape') {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const stageRoot = ev.currentTarget.closest<HTMLElement>(
+                '[data-testid="notes-canvas-stage-root"]',
+              );
+              ev.currentTarget.blur();
+              stageRoot?.focus({ preventScroll: true });
+            }
+          }}
           className="pointer-events-auto w-full shrink-0 select-text border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60 px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
         />
       )}

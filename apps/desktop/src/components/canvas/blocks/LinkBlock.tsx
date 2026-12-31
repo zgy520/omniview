@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { systemClient } from '../../../services/systemClient';
-import { isSafeExternalHttpUrl, parseLinkPayload } from '../blockSchemas';
+import { isSafeExternalHttpUrl, parseLinkPayload, patchJson } from '../blockSchemas';
 
 export interface LinkBlockProps {
   payloadJson: string;
@@ -82,7 +82,7 @@ export function LinkBlock({
           placeholder="https://..."
           onChange={(ev) => {
             setUrlError(false);
-            onChangePayload(JSON.stringify({ ...payload, url: ev.target.value }));
+            onChangePayload(patchJson(payloadJson, { url: ev.target.value }));
           }}
           onKeyDown={(ev) => {
             if (ev.nativeEvent.isComposing) return;
@@ -100,7 +100,7 @@ export function LinkBlock({
           value={payload.title ?? ''}
           placeholder={t('notes.link_title_placeholder')}
           onChange={(ev) =>
-            onChangePayload(JSON.stringify({ ...payload, title: ev.target.value }))
+            onChangePayload(patchJson(payloadJson, { title: ev.target.value }))
           }
           onKeyDown={(ev) => {
             if (ev.nativeEvent.isComposing) return;
@@ -116,8 +116,15 @@ export function LinkBlock({
           value={payload.note ?? ''}
           placeholder={t('notes.link_note_placeholder')}
           onChange={(ev) =>
-            onChangePayload(JSON.stringify({ ...payload, note: ev.target.value }))
+            onChangePayload(patchJson(payloadJson, { note: ev.target.value }))
           }
+          onKeyDown={(ev) => {
+            if (ev.nativeEvent.isComposing) return;
+            if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+              ev.preventDefault();
+              handleCommitEdit();
+            }
+          }}
           className="min-h-0 flex-1 resize-none rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none"
         />
         <div className="flex shrink-0 items-center justify-between gap-2">
