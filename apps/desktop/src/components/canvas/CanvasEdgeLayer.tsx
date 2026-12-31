@@ -1,13 +1,17 @@
 import { memo, useId, type MouseEvent } from 'react';
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
-import { canvasColor, parseEdgeStyle, strokeWidthToPx, svgDashArray } from './blockSchemas';
-import { buildEdgePath, portPoint } from './canvasGeometry';
+import { canvasColor, parseEdgeStyle, strokeWidthToPx, svgDashArray, type EdgeCurveKind } from './blockSchemas';
+import { buildEdgePath, PORT_SIDES, portPoint, type PortSide } from './canvasGeometry';
 
 export interface CanvasEdgePreview {
   x1: number;
   y1: number;
   x2: number;
   y2: number;
+  fromPort: PortSide;
+  toPort?: PortSide;
+  curve?: EdgeCurveKind;
+  target?: { block: CanvasBlockDto; port: PortSide };
 }
 
 export type EdgeEnd = 'from' | 'to';
@@ -148,20 +152,91 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
           />
         );
       })}
-      {edgePreview && (
-        <line
-          x1={edgePreview.x1}
-          y1={edgePreview.y1}
-          x2={edgePreview.x2}
-          y2={edgePreview.y2}
-          stroke="var(--ov-log-info)"
-          strokeWidth="1.5"
-          strokeDasharray="5 4"
-        />
-      )}
+      {edgePreview && Math.hypot(edgePreview.x2 - edgePreview.x1, edgePreview.y2 - edgePreview.y1) >= 4 && (() => {
+        const previewArrowId = `ov-preview-arrow-${scopeId}`;
+        const snapped = Boolean(edgePreview.target);
+        const d = edgePreview.target
+          ? buildEdgePath(
+              { x: edgePreview.x1, y: edgePreview.y1 },
+              { x: edgePreview.x2, y: edgePreview.y2 },
+              edgePreview.curve ?? 'bezier',
+              edgePreview.fromPort,
+              edgePreview.toPort ?? 'left',
+            ).d
+          : `M ${edgePreview.x1} ${edgePreview.y1} L ${edgePreview.x2} ${edgePreview.y2}`;
+        return (
+          <g>
+            <marker
+              id={previewArrowId}
+              markerUnits="userSpaceOnUse"
+              markerWidth="14"
+              markerHeight="10"
+              viewBox="0 0 10 7"
+              refX="9"
+              refY="3.5"
+              orient="auto"
+            >
+              <polygon points="0 0, 10 3.5, 0 7" fill="var(--ov-log-info)" />
+            </marker>
+            <path
+              data-testid="canvas-edge-preview"
+              data-snapped={snapped ? 'true' : 'false'}
+              d={d}
+              fill="none"
+              stroke="var(--ov-log-info)"
+              strokeWidth={snapped ? 2 : 1.5}
+              strokeDasharray={snapped ? '6 3' : '5 4'}
+              markerEnd={`url(#${previewArrowId})`}
+            />
+          </g>
+        );
+      })()}
     </svg>
   );
 });
+
+export interface CanvasEdgeTargetOverlayProps {
+  target: { block: CanvasBlockDto; port: PortSide };
+}
+
+/** Highlight ring and four circular anchors drawn over the approached target during connector drag. */
+export function CanvasEdgeTargetOverlay({ target }: CanvasEdgeTargetOverlayProps) {
+  const { block, port } = target;
+  return (
+    <>
+      <div
+        role="presentation"
+        data-testid="canvas-edge-target-ring"
+        data-target-block-id={block.id}
+        style={{ left: block.x, top: block.y, width: block.w, height: block.h, zIndex: 1_000_000 }}
+        className="pointer-events-none absolute rounded-xl border-2 border-[var(--ov-log-info)]/55"
+      />
+      {PORT_SIDES.map((side) => {
+        const p = portPoint(block, side);
+        const active = side === port;
+        return (
+          <div
+            key={side}
+            role="presentation"
+            data-testid={`canvas-edge-target-port-${side}`}
+            data-active={active ? 'true' : 'false'}
+            style={{
+              left: p.x,
+              top: p.y,
+              zIndex: 1_000_001,
+              transform: 'translate(-50%, -50%) scale(var(--canvas-grip-scale, 1))',
+            }}
+            className={
+              active
+                ? 'pointer-events-none absolute h-4 w-4 rounded-full border-2 border-[var(--ov-bg)] bg-[var(--ov-log-info)] shadow-[0_0_0_4px_color-mix(in_srgb,var(--ov-log-info)_28%,transparent)]'
+                : 'pointer-events-none absolute h-3.5 w-3.5 rounded-full border-2 border-[var(--ov-log-info)]/80 bg-[var(--ov-bg)] shadow-xs'
+            }
+          />
+        );
+      })}
+    </>
+  );
+}
 
 export interface CanvasEdgeHandlesProps {
   edge: CanvasEdgeDto;

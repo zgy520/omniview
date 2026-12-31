@@ -347,6 +347,80 @@ export function nearestPortSide(from: { x: number; y: number }, target: CanvasBl
   return dy >= 0 ? 'bottom' : 'top';
 }
 
+export interface EdgeDropTarget {
+  block: CanvasBlockDto;
+  port: PortSide;
+  point: { x: number; y: number };
+}
+
+/**
+ * Resolves the connectable target block and anchor side for a connector drop/preview point.
+ * Used by both drag-move preview and drag-up commit so preview and final attachment match.
+ */
+export function resolveEdgeDropTarget(args: {
+  point: { x: number; y: number };
+  candidates: readonly CanvasBlockDto[];
+  excludeBlockId: string;
+  snapRadius: number;
+  compareOrder: (a: CanvasBlockDto, b: CanvasBlockDto) => number;
+  fallbackOrigin?: { x: number; y: number };
+}): EdgeDropTarget | null {
+  const { point, candidates, excludeBlockId, snapRadius, compareOrder, fallbackOrigin } = args;
+  const connectable = candidates
+    .filter((b) => {
+      if (b.id === excludeBlockId) return false;
+      if (isFrame(b)) return false;
+      if (b.block_type === 'shape' && isLineShape(parseShapePayload(b.payload_json).kind)) {
+        return false;
+      }
+      return true;
+    })
+    .sort(compareOrder);
+
+  // Pass 1: pointer is inside a connectable block.
+  for (const b of connectable) {
+    if (point.x < b.x || point.x > b.x + b.w || point.y < b.y || point.y > b.y + b.h) continue;
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    let port: PortSide;
+    if (
+      fallbackOrigin &&
+      Math.abs(point.x - cx) <= Math.max(4, b.w * 0.1) &&
+      Math.abs(point.y - cy) <= Math.max(4, b.h * 0.1)
+    ) {
+      port = nearestPortSide(fallbackOrigin, b);
+    } else {
+      const innerSnap = Math.min(snapRadius, Math.min(b.w, b.h) * 0.35);
+      let closestSide: PortSide | null = null;
+      let closestDist = Infinity;
+      for (const side of PORT_SIDES) {
+        const p = portPoint(b, side);
+        const d = Math.hypot(point.x - p.x, point.y - p.y);
+        if (d < closestDist) {
+          closestDist = d;
+          closestSide = side;
+        }
+      }
+      port = closestSide && closestDist <= innerSnap ? closestSide : nearestPortSide(point, b);
+    }
+    return { block: b, port, point: portPoint(b, port) };
+  }
+
+  // Pass 2: outer magnetic halo around the four circular anchors.
+  let best: { block: CanvasBlockDto; side: PortSide; point: { x: number; y: number }; dist: number } | null = null;
+  for (const b of connectable) {
+    for (const side of PORT_SIDES) {
+      const p = portPoint(b, side);
+      const dist = Math.hypot(point.x - p.x, point.y - p.y);
+      if (dist <= snapRadius && (!best || dist < best.dist)) {
+        best = { block: b, side, point: p, dist };
+      }
+    }
+  }
+  if (!best) return null;
+  return { block: best.block, port: best.side, point: best.point };
+}
+
 export function makeId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;

@@ -73,11 +73,18 @@ import {
   placeTextBoxWithoutOverlap,
   portPoint,
   pushBlocksDownOnGrowth,
+  resolveEdgeDropTarget,
   SNAP_GRID,
   SNAP_THRESHOLD,
   type PortSide,
 } from './canvasGeometry';
-import { CanvasEdgeHandles, CanvasEdgeLayer, type EdgeEnd } from './CanvasEdgeLayer';
+import {
+  CanvasEdgeHandles,
+  CanvasEdgeLayer,
+  CanvasEdgeTargetOverlay,
+  type CanvasEdgePreview,
+  type EdgeEnd,
+} from './CanvasEdgeLayer';
 import { CanvasFrame } from './CanvasFrame';
 import { CanvasPorts } from './CanvasPorts';
 import { CanvasStyleBar } from './CanvasStyleBar';
@@ -359,7 +366,13 @@ interface DragState {
   /** Alt was held: the drag moves a copy and leaves the originals. */
   copyOnMove?: boolean;
   /** The connector whose `end` is being attached elsewhere. */
-  reconnect?: { edgeId: string; end: EdgeEnd };
+  reconnect?: {
+    edgeId: string;
+    end: EdgeEnd;
+    curve: EdgeCurveKind;
+    origBlockId: string;
+    origPort: PortSide;
+  };
 }
 
 /**
@@ -451,7 +464,7 @@ export function CanvasViewportStage({
   const [capturing, setCapturing] = useState(false);
   const sceneBusy = useRef(false);
   const worldRef = useRef<HTMLDivElement | null>(null);
-  const [edgePreview, setEdgePreview] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [edgePreview, setEdgePreview] = useState<CanvasEdgePreview | null>(null);
   const [lightbox, setLightbox] = useState<{
     url: string;
     caption: string;
@@ -2962,10 +2975,56 @@ export function CanvasViewportStage({
     if (drag.kind === 'edge' && drag.fromBlockId) {
       const source = blockMap.get(drag.fromBlockId);
       if (!source) return;
-      const p1 = portPoint(source, drag.fromPort ?? 'right');
+      const snapRadius = 14 * Math.min(2, 1 / viewportRef.current.zoom);
+      const candidates = spatialRef.current
+        .queryRect({
+          x: cur.wx - snapRadius,
+          y: cur.wy - snapRadius,
+          w: snapRadius * 2,
+          h: snapRadius * 2,
+        })
+        .map((id) => blockMap.get(id))
+        .filter((b): b is CanvasBlockDto => Boolean(b));
+      const fallbackOrigin = drag.fromPort
+        ? portPoint(source, drag.fromPort)
+        : { x: source.x + source.w / 2, y: source.y + source.h / 2 };
+      const hit = resolveEdgeDropTarget({
+        point: { x: cur.wx, y: cur.wy },
+        candidates,
+        excludeBlockId: source.id,
+        snapRadius,
+        compareOrder: (a, b) => spatialRef.current.compare(b, a),
+        fallbackOrigin,
+      });
+      const effectiveFromPort: PortSide =
+        drag.fromPort ?? nearestPortSide(hit ? hit.point : { x: cur.wx, y: cur.wy }, source);
+      const p1 = portPoint(source, effectiveFromPort);
+      const endPt = hit ? hit.point : { x: cur.wx, y: cur.wy };
       drag.curWorldX = cur.wx;
       drag.curWorldY = cur.wy;
-      setEdgePreview({ x1: p1.x, y1: p1.y, x2: cur.wx, y2: cur.wy });
+      if (drag.reconnect?.end === 'from') {
+        setEdgePreview({
+          x1: endPt.x,
+          y1: endPt.y,
+          x2: p1.x,
+          y2: p1.y,
+          fromPort: hit?.port ?? OPPOSITE_SIDE[effectiveFromPort],
+          toPort: effectiveFromPort,
+          curve: drag.reconnect.curve,
+          target: hit ? { block: hit.block, port: hit.port } : undefined,
+        });
+      } else {
+        setEdgePreview({
+          x1: p1.x,
+          y1: p1.y,
+          x2: endPt.x,
+          y2: endPt.y,
+          fromPort: effectiveFromPort,
+          toPort: hit?.port,
+          curve: drag.reconnect?.curve ?? 'bezier',
+          target: hit ? { block: hit.block, port: hit.port } : undefined,
+        });
+      }
     }
   };
 
@@ -3061,29 +3120,40 @@ export function CanvasViewportStage({
 
     if (drag.kind === 'edge' && drag.fromBlockId) {
       const cur = screenToWorld(e.clientX, e.clientY);
+      const source = blockMap.get(drag.fromBlockId);
+      const snapRadius = 14 * Math.min(2, 1 / viewportRef.current.zoom);
       const candidates = spatialRef.current
-        .queryRect({ x: cur.wx, y: cur.wy, w: 1, h: 1 })
-        .map((id) => blockMap.get(id))
-        .filter((b): b is CanvasBlockDto => {
-          if (!b) return false;
-          if (cur.wx < b.x || cur.wx > b.x + b.w || cur.wy < b.y || cur.wy > b.y + b.h) return false;
-          if (isFrame(b)) return false;
-          if (b.block_type === 'shape' && isLineShape(parseShapePayload(b.payload_json).kind)) {
-            return false;
-          }
-          return true;
+        .queryRect({
+          x: cur.wx - snapRadius,
+          y: cur.wy - snapRadius,
+          w: snapRadius * 2,
+          h: snapRadius * 2,
         })
-        .sort((a, b) => spatialRef.current.compare(b, a));
-      const targetId = candidates[0]?.id ?? null;
+        .map((id) => blockMap.get(id))
+        .filter((b): b is CanvasBlockDto => Boolean(b));
+      const fallbackOrigin = source
+        ? drag.fromPort
+          ? portPoint(source, drag.fromPort)
+          : { x: source.x + source.w / 2, y: source.y + source.h / 2 }
+        : undefined;
+      const hit = source
+        ? resolveEdgeDropTarget({
+            point: { x: cur.wx, y: cur.wy },
+            candidates,
+            excludeBlockId: source.id,
+            snapRadius,
+            compareOrder: (a, b) => spatialRef.current.compare(b, a),
+            fallbackOrigin,
+          })
+        : null;
       const origin = dragOrigin(drag);
-      const farEnough =
-        Math.hypot(cur.wx - origin.wx, cur.wy - origin.wy) * viewportRef.current.zoom >= 24;
+      const movedPx =
+        Math.hypot(cur.wx - origin.wx, cur.wy - origin.wy) * viewportRef.current.zoom;
+      const farEnough = movedPx >= 24;
       if (drag.reconnect) {
-        const { edgeId, end } = drag.reconnect;
-        const target = targetId ? blockMap.get(targetId) : undefined;
-        const fixed = blockMap.get(drag.fromBlockId);
-        if (target && fixed && target.id !== fixed.id && farEnough) {
-          const side = nearestPortSide({ x: cur.wx, y: cur.wy }, target);
+        const { edgeId, end, origBlockId, origPort } = drag.reconnect;
+        const changed = Boolean(hit && (hit.block.id !== origBlockId || hit.port !== origPort));
+        if (hit && source && hit.block.id !== source.id && movedPx >= (changed ? 8 : 24)) {
           pushHistory();
           commitEdges((prev) =>
             prev.map((ed) =>
@@ -3091,8 +3161,8 @@ export function CanvasViewportStage({
                 ? {
                     ...ed,
                     ...(end === 'to'
-                      ? { to_block_id: target.id, to_port: side }
-                      : { from_block_id: target.id, from_port: side }),
+                      ? { to_block_id: hit.block.id, to_port: hit.port }
+                      : { from_block_id: hit.block.id, from_port: hit.port }),
                     updated_at: Date.now(),
                   }
                 : ed,
@@ -3103,11 +3173,10 @@ export function CanvasViewportStage({
         setEdgePreview(null);
         return;
       }
-      if (!targetId && farEnough) {
+      if (!hit && farEnough) {
         // Dropped on the page: continue the thought in a new note at the end of the line.
-        const fromBlock = blockMap.get(drag.fromBlockId);
-        const fromSide = drag.fromPort ?? (fromBlock
-          ? nearestPortSide({ x: cur.wx, y: cur.wy }, fromBlock)
+        const fromSide = drag.fromPort ?? (source
+          ? nearestPortSide({ x: cur.wx, y: cur.wy }, source)
           : 'right');
         const w = 240;
         const h = 44;
@@ -3136,21 +3205,13 @@ export function CanvasViewportStage({
         setEdgePreview(null);
         return;
       }
-      if (targetId && targetId !== drag.fromBlockId) {
-        const fromBlock = blockMap.get(drag.fromBlockId);
-        const toBlock = blockMap.get(targetId);
+      if (hit && hit.block.id !== drag.fromBlockId) {
         const chosenFromPort: PortSide =
-          drag.fromPort ??
-          (fromBlock && toBlock
-            ? nearestPortSide({ x: toBlock.x + toBlock.w / 2, y: toBlock.y + toBlock.h / 2 }, fromBlock)
-            : 'right');
-        const chosenToPort: PortSide =
-          fromBlock && toBlock
-            ? nearestPortSide({ x: fromBlock.x + fromBlock.w / 2, y: fromBlock.y + fromBlock.h / 2 }, toBlock)
-            : 'left';
+          drag.fromPort ?? (source ? nearestPortSide(hit.point, source) : 'right');
+        const chosenToPort: PortSide = hit.port;
         // The same line again would lie unseen on top of the first one.
         const same = edgesRef.current.find((ed) =>
-          ed.from_block_id === drag.fromBlockId && ed.to_block_id === targetId &&
+          ed.from_block_id === drag.fromBlockId && ed.to_block_id === hit.block.id &&
           ed.from_port === chosenFromPort && ed.to_port === chosenToPort);
         if (same) {
           setSelectedEdgeId(same.id);
@@ -3163,7 +3224,7 @@ export function CanvasViewportStage({
           id: makeId('edg'),
           page_id: pageId,
           from_block_id: drag.fromBlockId,
-          to_block_id: targetId,
+          to_block_id: hit.block.id,
           from_port: chosenFromPort,
           to_port: chosenToPort,
           style_json: JSON.stringify({ curve: 'bezier' }),
@@ -4172,7 +4233,7 @@ export function CanvasViewportStage({
       fromBlockId: block.id,
       fromPort: side,
     };
-    setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y });
+    setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y, fromPort: side });
   }, []);
 
   const beginReconnect = (e: React.MouseEvent, edge: CanvasEdgeDto, end: EdgeEnd) => {
@@ -4180,8 +4241,11 @@ export function CanvasViewportStage({
     // The other end stays where it is, so the preview starts there.
     const fixedId = end === 'to' ? edge.from_block_id : edge.to_block_id;
     const fixedPort = (end === 'to' ? edge.from_port : edge.to_port) as PortSide;
+    const origBlockId = end === 'to' ? edge.to_block_id : edge.from_block_id;
+    const origPort = (end === 'to' ? edge.to_port : edge.from_port) as PortSide;
     const fixed = blockMap.get(fixedId);
     if (!fixed) return;
+    const curve = parseEdgeStyle(edge.style_json).curve ?? 'bezier';
     const p = portPoint(fixed, fixedPort);
     dragRef.current = {
       kind: 'edge',
@@ -4190,9 +4254,9 @@ export function CanvasViewportStage({
       startViewport: viewportRef.current,
       fromBlockId: fixedId,
       fromPort: fixedPort,
-      reconnect: { edgeId: edge.id, end },
+      reconnect: { edgeId: edge.id, end, curve, origBlockId, origPort },
     };
-    setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y });
+    setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y, fromPort: fixedPort, curve });
   };
 
   const beginResize = useCallback((e: React.MouseEvent, block: CanvasBlockDto, handle: ResizeHandle) => {
@@ -4233,7 +4297,7 @@ export function CanvasViewportStage({
         startViewport: viewportRef.current,
         fromBlockId: block.id,
       };
-      setEdgePreview({ x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y });
+      setEdgePreview({ x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y, fromPort: 'right' });
       return;
     }
     e.stopPropagation();
@@ -5337,6 +5401,7 @@ export function CanvasViewportStage({
               onStart={(ev, end) => beginReconnect(ev, selectedEdge, end)}
             />
           )}
+          {edgePreview?.target && <CanvasEdgeTargetOverlay target={edgePreview.target} />}
         </div>
 
         {blocks.length === 0 && (

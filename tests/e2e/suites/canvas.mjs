@@ -1771,6 +1771,34 @@ export const canvas = [
       await ui.type('Next step');
       await ui.key('Escape');
       await ui.expect('a line dropped on the page starts a note', `text(id('canvas-block-text')).includes('Next step') && all('[data-testid=canvas-edge-path]').length === 2`);
+
+      // P2-67: target block displays 4 circular anchors, snaps preview, and accepts drops on the outer halo.
+      const mouse = (type, p, buttons) => app.send('Input.dispatchMouseEvent', {
+        type, x: p.x, y: p.y, button: type === 'mouseMoved' && !buttons ? 'none' : 'left', buttons, clickCount: 1, modifiers: 0,
+      });
+      await ui.click(`all('[data-testid=canvas-block-shape]')[0]`);
+      const fromPort = await port('right');
+      const targetTopOuter = await ui.read(`(() => { const r = all('[data-testid=canvas-block-shape]')[1].getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top - 6 }; })()`);
+      await mouse('mouseMoved', fromPort, 0);
+      await mouse('mousePressed', fromPort, 1);
+      await mouse('mouseMoved', targetTopOuter, 1);
+      await ui.expect('four target anchors shown with top highlighted and preview snapped',
+        `visible(id('canvas-edge-target-ring'))
+          && ['top','right','bottom','left'].every(s => visible(id('canvas-edge-target-port-' + s)))
+          && id('canvas-edge-target-port-top').dataset.active === 'true'
+          && id('canvas-edge-preview').dataset.snapped === 'true'`);
+      await mouse('mouseMoved', at(300, 420), 1);
+      await ui.expect('target anchors hide when moving back to empty space',
+        `!id('canvas-edge-target-ring') && id('canvas-edge-preview').dataset.snapped === 'false'`);
+      await mouse('mouseMoved', targetTopOuter, 1);
+      await ui.wait(`visible(id('canvas-edge-target-ring'))`);
+      await mouse('mouseReleased', targetTopOuter, 0);
+      await ui.expect('outer top halo drop connects to top anchor without adding a note',
+        `all('[data-testid=canvas-edge-path]').length === 3 && all('[data-testid=canvas-block-text]').length === 1 && !id('canvas-edge-target-ring') && (() => {
+          const endTo = id('canvas-edge-end-to').getBoundingClientRect();
+          const b = all('[data-testid=canvas-block-shape]')[1].getBoundingClientRect();
+          return Math.abs(endTo.left + endTo.width / 2 - (b.left + b.width / 2)) < 4 && Math.abs(endTo.top + endTo.height / 2 - b.top) < 4;
+        })()`);
     },
   },
   {

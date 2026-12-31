@@ -11,6 +11,26 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)（`b6ee2636`）已提交至本地 `master`（未推送/未发布）；[画布行内代码与代码块重构](#phase2-inline-code-ux)已完成实施与自动化自测，待 Windows 人工 QA（`P2-60` 本地提交，未推送/未发布）。
 - 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）、[包 C 性能](#phase2-canvas-performance)（`4bc3cf59`）与[包 B 视口与操作手感](#phase2-canvas-handling)（`687980b3`）、[包 D 细节打磨](#phase2-canvas-details)（`10b91fd1`）均已实施并自测，待 Windows 人工 QA。触屏操作经用户确认暂不实施。
 - 笔记文字块：[结构化存储与编辑内核](#phase2-note-documents)已实施并自测，待 Windows 人工 QA。旧文字块按用户决定不转换。
+- 画布连线：[目标锚点显现与磁吸预览](#phase2-canvas-connector-anchors)已实施并自测，待 Windows 人工 QA。
+
+<a id="phase2-canvas-connector-anchors"></a>
+### P2-67 · 画布连线目标锚点与磁吸预览（2026-12-31，自测通过，待 Windows 人工 QA）
+
+连线拖动时目标组件不显示 4 个锚点、预览线不吸附且新建落点忽略鼠标位置（始终按起点中心算侧面），导致用户看不清连到哪。现仅改按需加载的画布视图模块（零新增依赖、零迁移、零 IPC 变更、零新增词条），[人工复验](manual-qa.md#phase2-canvas-connector-anchors)。
+
+| 方面 | 原来 | 现在 | 涉及文件 |
+| --- | --- | --- | --- |
+| 目标锚点 | 普通选择模式下拖线或重连时，目标组件无圆点 | 拖线进入目标或外扩约 14 px 屏幕像素磁吸圈时，在目标四边中点显示 4 个圆点与高亮框 | `CanvasEdgeLayer.tsx`、`CanvasViewportStage.tsx` |
+| 预览线 | 始终画跟随鼠标的直线虚线 | 靠近锚点时放大高亮最近圆点，按最终曲线走向绘制带箭头的磁吸预览虚线；移回空白处隐藏锚点并恢复直线 | `CanvasEdgeLayer.tsx` |
+| 落点判定 | 新建连线按起点中心选侧面；边框外松手误建便笺 | 预览与松手共用 `resolveEdgeDropTarget`，所见即所得；支持外圈磁吸；重连两端同样生效 | `canvasGeometry.ts`、`CanvasViewportStage.tsx` |
+
+- **ADR-010** 01/04/07/10/14/15/16：目标锚点渲染在覆盖层，不传给 `CanvasBlockItem`，保持 P2-62 拖动连线期间无关块零重渲染。不影响冷启动、纯查看路径及安装包体积（未单独重测体积）。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：通过（exit 0）。
+  - `python tests/scripts/check_architecture.py`：通过（0 违规）。
+  - Vitest（`canvasObjectOps`、`canvasPerformance`、`canvasOneNoteUx`、`notesMediaBlocks`）：4/4 文件，86/86 通过（含新增 3 条锚点/空白清除/重连用例及 P2-62 性能断言）。
+  - E2E（`phase2-canvas-grips-on-demand`、`phase2-canvas-details`、`phase2-text-port-resize`、`phase2-canvas-connectors`）：4/4 通过（含真实 Chromium 中途悬停四锚点/高亮/磁吸及外圈松手校验）。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件；未做 Windows WebView2 真机手感复验。未运行全量 E2E 与全量 Vitest。
 
 <a id="phase2-workspace-restart"></a>
 ### P2-66 · 文件夹、未保存草稿与画布跨重启恢复（2026-12-31，自测通过，待 Windows 人工 QA）

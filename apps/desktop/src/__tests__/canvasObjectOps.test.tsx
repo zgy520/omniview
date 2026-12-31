@@ -490,6 +490,75 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     expect(screen.getByTestId('canvas-resize-w')).toBeInTheDocument();
   });
 
+  it('shows four target anchors, snaps preview, and attaches to the highlighted port (P2-67)', async () => {
+    await openPage([block('a', 0, 0), block('b', 400, 0)]);
+    fireEvent.mouseDown(byId('a'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    const rightPort = byId('a').querySelector('[data-testid="canvas-block-port-right"]')!;
+
+    // Drag to outer halo of b's top port: (500, -6) is 6px above (500, 0).
+    fireEvent.mouseDown(rightPort, { button: 0, clientX: 200, clientY: 24 });
+    fireEvent.mouseMove(stage(), { clientX: 500, clientY: -6 });
+    expect(screen.getByTestId('canvas-edge-target-ring')).toHaveAttribute('data-target-block-id', 'b');
+    for (const side of ['top', 'right', 'bottom', 'left']) {
+      expect(screen.getByTestId(`canvas-edge-target-port-${side}`)).toHaveAttribute(
+        'data-active',
+        side === 'top' ? 'true' : 'false',
+      );
+    }
+    expect(screen.getByTestId('canvas-edge-preview')).toHaveAttribute('data-snapped', 'true');
+
+    // Release on the outer halo -> attaches to b's top port instead of creating a new note.
+    fireEvent.mouseUp(stage(), { clientX: 500, clientY: -6 });
+    expect(texts()).toHaveLength(2);
+    expect(screen.queryByTestId('canvas-edge-target-ring')).toBeNull();
+    fireEvent.keyDown(root(), { key: 's', ctrlKey: true });
+    await waitFor(() => expect(notesClient.savePagePatch).toHaveBeenCalled());
+    const saved = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)![0].upsertEdges[0]!;
+    expect(saved.to_block_id).toBe('b');
+    expect(saved.to_port).toBe('top');
+  });
+
+  it('clears target anchors when moving back to empty space and creates a note on drop (P2-67)', async () => {
+    await openPage([block('a', 0, 0), block('b', 400, 0)]);
+    fireEvent.mouseDown(byId('a'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    const rightPort = byId('a').querySelector('[data-testid="canvas-block-port-right"]')!;
+
+    fireEvent.mouseDown(rightPort, { button: 0, clientX: 200, clientY: 24 });
+    fireEvent.mouseMove(stage(), { clientX: 410, clientY: 24 });
+    expect(screen.getByTestId('canvas-edge-target-ring')).toHaveAttribute('data-target-block-id', 'b');
+    expect(screen.getByTestId('canvas-edge-target-port-left')).toHaveAttribute('data-active', 'true');
+
+    // Pull away to empty space: overlay clears and preview unsnaps.
+    fireEvent.mouseMove(stage(), { clientX: 500, clientY: 240 });
+    expect(screen.queryByTestId('canvas-edge-target-ring')).toBeNull();
+    expect(screen.getByTestId('canvas-edge-preview')).toHaveAttribute('data-snapped', 'false');
+
+    fireEvent.mouseUp(stage(), { clientX: 500, clientY: 240 });
+    expect(texts()).toHaveLength(3);
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(1);
+  });
+
+  it('shows four target anchors and snaps when reconnecting an edge endpoint to another port (P2-67)', async () => {
+    await openPage([block('a', 0, 0), block('b', 400, 0)], [edge('e1', 'a', 'b')]);
+    fireEvent.click(screen.getByTestId('canvas-edge-path'));
+    const endTo = screen.getByTestId('canvas-edge-end-to');
+
+    fireEvent.mouseDown(endTo, { button: 0, clientX: 400, clientY: 24 });
+    fireEvent.mouseMove(stage(), { clientX: 500, clientY: 48 });
+    expect(screen.getByTestId('canvas-edge-target-ring')).toHaveAttribute('data-target-block-id', 'b');
+    expect(screen.getByTestId('canvas-edge-target-port-bottom')).toHaveAttribute('data-active', 'true');
+    expect(screen.getByTestId('canvas-edge-preview')).toHaveAttribute('data-snapped', 'true');
+
+    fireEvent.mouseUp(stage(), { clientX: 500, clientY: 48 });
+    fireEvent.keyDown(root(), { key: 's', ctrlKey: true });
+    await waitFor(() => expect(notesClient.savePagePatch).toHaveBeenCalled());
+    const saved = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)![0].upsertEdges[0]!;
+    expect(saved.to_block_id).toBe('b');
+    expect(saved.to_port).toBe('bottom');
+  });
+
   it('skips enclosing frame and line shapes when dropping a connector (Package C)', async () => {
     const frameBg = block('f-bg', 0, 0, {
       block_type: 'frame',
@@ -508,7 +577,10 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     fireEvent.mouseUp(stage());
     // Drop over empty area inside the frame & inside the line's bounding box -> spawns new note instead of attaching to frame/line.
     const srcRightPort = byId('src').querySelector('[data-testid="canvas-block-port-right"]')!;
-    drag([240, 64], [520, 60], srcRightPort);
+    fireEvent.mouseDown(srcRightPort, { button: 0, clientX: 240, clientY: 64 });
+    fireEvent.mouseMove(stage(), { clientX: 520, clientY: 60 });
+    expect(screen.queryByTestId('canvas-edge-target-ring')).toBeNull();
+    fireEvent.mouseUp(stage(), { clientX: 520, clientY: 60 });
     expect(texts()).toHaveLength(2);
     expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(1);
   });
