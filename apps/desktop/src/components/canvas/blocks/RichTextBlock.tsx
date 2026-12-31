@@ -31,6 +31,7 @@ import {
   createListItem,
   createMarkdownReader,
   createTodoRow,
+  gatherLooseText,
   listText,
   type MarkdownList,
   type MarkdownReaderFn,
@@ -38,6 +39,7 @@ import {
   normalizeMultilineAlignBlocks,
   parseAlignedLine,
   parseListRun,
+  plainBlockText,
 } from '../wysiwygMarkdown';
 import { clipboardHtmlToMarkdown } from './htmlToRichMarkdown';
 import { changeListLevel, enterListItem, listItemAt, mergeAdjacentLists, replaceListItem } from './richTextList';
@@ -673,6 +675,57 @@ function collectTextTargetsInRange(root: HTMLElement, range: Range): HTMLElement
   return targets;
 }
 
+/**
+ * Turns the given lines into code. List items leave their list, whose other items stay. Whatever
+ * lies between and is not a line of text, such as a picture, stays and separates two code blocks.
+ * Returns the last `<code>`.
+ */
+function blocksToCode(targets: HTMLElement[]): HTMLElement {
+  // A pasted quote or bare list item can hold paragraphs of its own: take those once, with it.
+  let outer: HTMLElement | null = null;
+  const lines = targets.filter((target) => {
+    if (outer?.contains(target) && (outer.nodeName !== 'LI' || target.closest('li') === outer)) return false;
+    outer = target;
+    return true;
+  });
+  const blocks = lines.map((target) => {
+    const row = target.closest<HTMLElement>('[data-ov-todo="true"]');
+    const item = target.closest('li');
+    if (!row && !item) return target;
+    const line = document.createElement('p');
+    line.append(...Array.from(target.childNodes).filter((node) => !node.nodeName.match(/^[OU]L$/)));
+    if (row) row.replaceWith(line);
+    else replaceListItem(item!, [line]);
+    return line;
+  });
+  const isBlank = (node: ChildNode) =>
+    node.nodeName === 'P' && !(node.textContent ?? '').trim() && !(node as HTMLElement).querySelector('img');
+
+  let code!: HTMLElement;
+  for (let i = 0; i < blocks.length;) {
+    const run: ChildNode[] = [blocks[i]!];
+    let length = 1;
+    i += 1;
+    for (let next = run[0]!.nextSibling; next && i < blocks.length; next = next.nextSibling) {
+      if (next !== blocks[i] && !isBlank(next)) break;
+      run.push(next);
+      if (next !== blocks[i]) continue;
+      i += 1;
+      length = run.length;
+    }
+    // Blank lines that lead to nothing selected are not part of the code.
+    run.length = length;
+    const pre = document.createElement('pre');
+    code = document.createElement('code');
+    const text = run.map((node) => plainBlockText(node as HTMLElement)).join('\n');
+    code.appendChild(text ? document.createTextNode(text) : document.createElement('br'));
+    pre.appendChild(code);
+    run[0]!.before(pre);
+    for (const node of run) node.remove();
+  }
+  return code;
+}
+
 function colorBlockInlineContents(
   target: HTMLElement,
   color: string,
@@ -1024,6 +1077,12 @@ export const RichTextBlock = memo(function RichTextBlock({
     },
     [measureHeight, notifyLocalHistory, onChangePayload, onTextTooLarge, recordLocalSnapshot, resolveImageUrl, t],
   );
+
+  function gatherAtCaret() {
+    const el = editorRef.current;
+    const block = el && findDirectBlock(el, window.getSelection()?.anchorNode ?? null);
+    if (block) gatherLooseText(block);
+  }
 
   function commitListChange() {
     syncDomToPayload(true);
@@ -1429,9 +1488,7 @@ export const RichTextBlock = memo(function RichTextBlock({
         ? (sel.anchorNode as HTMLElement).closest('pre')
         : sel.anchorNode?.parentElement?.closest('pre');
     if (existingPre && el.contains(existingPre)) {
-      const codeRoot = (existingPre.querySelector('code') as HTMLElement | null) ?? existingPre;
-      const raw = (codeRoot.textContent ?? '').replace(/\r\n/g, '\n').replace(/\u200b/g, '');
-      const lines = raw.split('\n');
+      const lines = plainBlockText(existingPre).split('\n');
       const frag = document.createDocumentFragment();
       let lastP: HTMLParagraphElement | null = null;
       for (const line of lines.length > 0 ? lines : ['']) {
@@ -1450,37 +1507,17 @@ export const RichTextBlock = memo(function RichTextBlock({
 
     if (!range.collapsed) {
       const targets = collectTextTargetsInRange(el, range);
-      if (targets.length > 1) {
-        const startDirect = findDirectChild(el, targets[0]!);
-        const endDirect = findDirectChild(el, targets[targets.length - 1]!);
-        if (startDirect && endDirect) {
-          const textLines = targets.map((tNode) =>
-            (tNode.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\u200b/g, ''),
-          );
-          const pre = document.createElement('pre');
-          const code = document.createElement('code');
-          const joined = textLines.join('\n');
-          if (joined) code.appendChild(document.createTextNode(joined));
-          else code.appendChild(document.createElement('br'));
-          pre.appendChild(code);
-
-          const toRemove: ChildNode[] = [];
-          let cur: ChildNode | null = startDirect;
-          while (cur) {
-            toRemove.push(cur);
-            if (cur === endDirect) break;
-            cur = cur.nextSibling;
-          }
-          startDirect.parentNode?.insertBefore(pre, startDirect);
-          for (const node of toRemove) node.remove();
-          placeCaretAtEnd(code);
-          syncDomToPayload(true);
-          syncActiveFormats();
-          return;
-        }
+      if (targets.length > 0) {
+        placeCaretAtEnd(blocksToCode(targets));
+        syncDomToPayload(true);
+        syncActiveFormats();
+        return;
       }
     }
 
+    // Pictures and dividers hold no text to turn into code.
+    const block = resolveBlockAtSelection(el, sel.anchorNode, sel.anchorOffset);
+    if (block?.matches('figure, hr')) return;
     convertActiveBlock('code', false);
     syncActiveFormats();
   }, [convertActiveBlock, syncActiveFormats, syncDomToPayload]);
@@ -3116,11 +3153,13 @@ export const RichTextBlock = memo(function RichTextBlock({
           }}
           onCompositionEnd={() => {
             composingRef.current = false;
+            gatherAtCaret();
             if (runLiveMarkdownTrigger()) return;
             syncDomToPayload(false);
           }}
           onInput={() => {
             if (composingRef.current) return;
+            gatherAtCaret();
             if (runLiveMarkdownTrigger()) return;
 
             const el = editorRef.current;
@@ -3369,12 +3408,10 @@ export const RichTextBlock = memo(function RichTextBlock({
                       tailRange.setStart(curRange.startContainer, curRange.startOffset);
                       tailRange.setEnd(span, span.childNodes.length);
                       const tailFrag = tailRange.extractContents();
-                      if (!span.hasChildNodes()) span.appendChild(document.createElement('br'));
-                      if (nextSpan) {
-                        nextSpan.replaceChildren();
-                        nextSpan.appendChild(tailFrag);
-                        if (!nextSpan.hasChildNodes()) nextSpan.appendChild(document.createElement('br'));
-                      }
+                      // Splitting at an edge leaves an empty text node. Without a `<br>` the
+                      // browser then types beside the span instead of in it.
+                      if (!span.textContent) span.replaceChildren(document.createElement('br'));
+                      if (nextSpan && tailFrag.textContent) nextSpan.replaceChildren(tailFrag);
                     }
                     block.after(nextRow);
                     if (nextSpan) placeCaretAtStart(nextSpan);

@@ -712,6 +712,111 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-content-safety',
+    checks: ['P2-61:1', 'P2-61:2', 'P2-61:3', 'P2-61:4', 'P2-61:6', 'P2-61:7'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      const pageId = await ui.read("id('notes-canvas-stage').dataset.fileCanvas");
+      const load = () => ui.read(`window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`);
+      // A real Enter carries text. Without it the browser does not break the line by itself.
+      const enter = async () => {
+        const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+        await app.send('Input.dispatchKeyEvent', { ...key, type: 'keyDown', text: '\r' });
+        await app.send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+      };
+      const chars = async (value) => {
+        for (const c of value) await (/[a-z ]/.test(c) ? ui.key(c) : ui.type(c));
+      };
+      const stored = async (label, expected) => {
+        await ui.key('Escape');
+        await ui.ctrl('s');
+        await ui.wait(`${saveStatus}.includes('Saved')`);
+        const texts = (await load()).blocks.map((b) => JSON.parse(b.payload_json).text);
+        if (!texts.includes(expected)) throw Error(`${label}: ${JSON.stringify(texts)}`);
+        ui.steps.push(label);
+      };
+      const add = async () => {
+        await ui.hit('canvas-add-text-btn');
+        await ui.wait("active() === id('canvas-block-textarea')");
+      };
+
+      await add();
+      await chars('[] milk');
+      await enter();
+      await chars('eggs');
+      // An input method writes through the composition events instead of key presses.
+      await enter();
+      await app.send('Input.imeSetComposition', { text: 'niu', selectionStart: 3, selectionEnd: 3 });
+      await ui.type('牛奶');
+      await stored('every checklist line typed after Enter is stored', '- [ ] milk\n- [ ] eggs\n- [ ] 牛奶');
+      await ui.ctrl('a');
+      await ui.key('Delete');
+      await ui.wait("!id('canvas-block-text')");
+
+      await add();
+      await ui.paste('para');
+      await ui.key('Home');
+      await enter();
+      await ui.key('ArrowUp');
+      await ui.hit('richtext-fmt-code-block');
+      await chars('code');
+      await ui.key('ArrowDown');
+      await ui.key('Home');
+      await ui.key('Backspace');
+      await ui.expect('the paragraph joins the code', "q('pre', active())?.textContent === 'codepara' && !q('p', active())");
+      await stored('text joined to a code block is stored', '```\ncodepara\n```');
+      await ui.ctrl('a');
+      await ui.key('Delete');
+      await ui.wait("!id('canvas-block-text')");
+
+      await add();
+      await ui.paste('- one\n- two\n- three\n- four\n- five');
+      await ui.key('Escape');
+      await ui.click("id('canvas-block-text')");
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.read(`(() => { const li = all('.ov-list-text', active());
+        getSelection().setBaseAndExtent(li[1].firstChild, 0, li[2].firstChild, 5); })()`);
+      await ui.hit('richtext-fmt-code-block');
+      await stored('unselected list items survive', '- one\n```\ntwo\nthree\n```\n- four\n- five');
+
+      await add();
+      await ui.type('second');
+      await ui.key('Escape');
+      await ui.ctrl('a');
+      const blocks = "all('[data-testid=canvas-block-text]')";
+      await ui.wait(`${blocks}.length === 2 && visible(id('canvas-multi-align-bar'))`);
+      await ui.click(`find('[data-testid=canvas-block-text]', 'second')`);
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.key('Escape');
+      await ui.key('Delete');
+      await ui.expect('only the edited note is deleted', `${blocks}.length === 1 && text(${blocks}[0]).includes('three')`);
+
+      for (let n = 0; n < 6; n++) {
+        await app.send('Input.dispatchMouseEvent',
+          { type: 'mouseWheel', ...at(400, 300), deltaX: 0, deltaY: n % 2 ? 10 : -20, modifiers: 2 });
+        await ui.read('new Promise(done => setTimeout(done, 150))');
+      }
+      await ui.read('new Promise(done => setTimeout(done, 1500))');
+      const shown = await ui.read(`(() => { const m = new DOMMatrix(getComputedStyle(${blocks}[0].parentElement).transform); return [m.a, m.e, m.f]; })()`);
+      const { viewport } = await load();
+      if ([viewport.zoom, viewport.x, viewport.y].some((v, i) => Math.abs(v - shown[i]) > 0.01)) {
+        throw Error(`Stored view ${JSON.stringify(viewport)} differs from ${JSON.stringify(shown)}`);
+      }
+      ui.steps.push('the view on screen is the stored one after separate zoom steps');
+
+      await ui.read(`(() => { const api = window.__TAURI_INTERNALS__, invoke = api.invoke; window.qaBusy = true;
+        api.invoke = (command, ...rest) => window.qaBusy && command === 'notes_save_page_patch'
+          ? Promise.reject({ code: 'INTERNAL_ERROR', params: { detail: 'database is locked' } }) : invoke(command, ...rest); })()`);
+      await ui.click(blocks + '[0]');
+      await ui.key('Escape');
+      await ui.ctrl('a');
+      await ui.key('ArrowRight');
+      await ui.wait(`${saveStatus}.includes('failed')`);
+      await ui.read('(() => { window.qaBusy = false; })()');
+      await ui.expect('a failed save recovers without any action', `${saveStatus}.includes('Saved') && !id('titlebar-dirty-dot')`, 9000);
+    },
+  },
+  {
     name: 'phase2-canvas-drag-blur',
     checks: ['P2-37:5'],
     async run(ui, app) {

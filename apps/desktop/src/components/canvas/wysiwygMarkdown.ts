@@ -535,15 +535,61 @@ function plainNodeText(node: Node): string {
   return Array.from(node.childNodes, plainNodeText).join('');
 }
 
-function serializePreText(el: HTMLElement): string {
-  const root = (el.querySelector('code') as HTMLElement | null) ?? el;
-  const raw = plainNodeText(root).replace(/\r\n/g, '\n');
-  const last = root.lastChild;
-  if (last && last.nodeType === 1 && (last as HTMLElement).tagName.toLowerCase() === 'br') {
-    // Drop a single browser-sentinel trailing `<br>` while preserving real internal `<br>` breaks.
-    return raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+/**
+ * The unformatted lines of one block. For a code block this is everything in it: joining a
+ * paragraph to it natively leaves the text beside the `<code>`, where the user still sees it.
+ */
+export function plainBlockText(el: HTMLElement): string {
+  const nodes = Array.from(el.childNodes).flatMap((node) =>
+    el.nodeName === 'PRE' && node.nodeName === 'CODE' ? Array.from(node.childNodes) : [node],
+  );
+  while (nodes.length > 0 && nodes.at(-1)!.nodeType === 3 && !nodes.at(-1)!.textContent) nodes.pop();
+  // Drop a single browser-sentinel trailing `<br>` while preserving real internal `<br>` breaks.
+  if (nodes.at(-1)?.nodeName === 'BR') nodes.pop();
+  let raw = '';
+  for (const node of nodes) {
+    if (isBlockNode(node) && raw && !raw.endsWith('\n')) raw += '\n';
+    raw += plainNodeText(node);
   }
-  return raw;
+  return raw.replace(/\r\n/g, '\n');
+}
+
+/**
+ * Native editing can put text beside the element that holds a checklist line or a code block.
+ * Moves it inside, so that formatting, Enter and Backspace see it. The caret stays in place.
+ */
+export function gatherLooseText(block: HTMLElement): boolean {
+  const todo = isTodoRow(block);
+  if (!todo && block.nodeName !== 'PRE') return false;
+  let holder = Array.from(block.children).find((el) =>
+    todo ? el.classList.contains('ov-todo-text') : el.nodeName === 'CODE') as HTMLElement | undefined;
+  if (!holder && !todo) return false;
+  const loose = Array.from(block.childNodes).filter((node) => node !== holder && node.nodeName !== 'INPUT');
+  if (!loose.some((node) => node.textContent)) return false;
+
+  const sel = block.ownerDocument.getSelection();
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = sel ?? {};
+  if (!holder) {
+    holder = block.ownerDocument.createElement('span');
+    holder.className = 'ov-todo-text';
+    block.insertBefore(holder, loose[0]!);
+  }
+  if (!holder.textContent) holder.replaceChildren();
+  const first = holder.firstChild;
+  for (const node of loose) {
+    const before = Boolean(node.compareDocumentPosition(holder) & Node.DOCUMENT_POSITION_FOLLOWING);
+    holder.insertBefore(node, before ? first : null);
+  }
+  // Moving a node resets the live selection to its old parent.
+  if (sel && anchorNode && focusNode && block.contains(focusNode)) {
+    if (anchorNode !== block && focusNode !== block && block.contains(anchorNode)) {
+      sel.setBaseAndExtent(anchorNode, anchorOffset!, focusNode, focusOffset!);
+    } else {
+      sel.selectAllChildren(holder);
+      sel.collapseToEnd();
+    }
+  }
+  return true;
 }
 
 function collectInlinePieces(
@@ -705,7 +751,7 @@ function blockMarkdown(el: HTMLElement): string[] {
     }
   }
   if (tag === 'pre') {
-    const raw = serializePreText(el);
+    const raw = plainBlockText(el);
     const fenceLang = (el.getAttribute('data-lang') ?? '').trim();
     const fence = '`'.repeat(Math.max(3, maxBacktickRun(raw) + 1));
     return [`${fence}${fenceLang}\n${raw}\n${fence}`];
@@ -717,10 +763,8 @@ function blockMarkdown(el: HTMLElement): string[] {
   if (isTodoRow(el)) {
     const cb = el.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
     const checked = cb ? cb.checked : el.getAttribute('data-checked') === 'true';
-    const span = el.querySelector('.ov-todo-text') as HTMLElement | null;
-    const text = span
-      ? serializeBlockChildren(span, span.childNodes.length, '<br>')
-      : serializeBlockChildren(el, el.childNodes.length, '<br>');
+    // The whole row: a browser may type beside the text element, for example while composing.
+    const text = serializeBlockChildren(el, el.childNodes.length, '<br>');
     return [wrapAlignedLine(el, `- [${checked ? 'x' : ' '}] ${text}`)];
   }
   if (tag === 'ul' || tag === 'ol') {

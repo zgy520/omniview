@@ -136,7 +136,7 @@ import {
   extractInlineAttachmentIds,
 } from './wysiwygMarkdown';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
-import { CanvasConflictError, isCanvasConflict, mergeConflict, type ConflictChoice } from './canvasConflict';
+import { CanvasConflictError, isCanvasConflict, mergeConflict, notesErrorDetail, type ConflictChoice } from './canvasConflict';
 import { CanvasHistoryStack } from './canvasHistory';
 import { readingOrder } from './readingOrder';
 import { SpatialGridIndex } from './spatialIndex';
@@ -230,6 +230,8 @@ export const pendingCanvasSaves = new Map<string, {
 }>();
 
 const AUTOSAVE_DEBOUNCE_MS = 600;
+/** Waits after a failed save. The last one repeats until a save succeeds. */
+const SAVE_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 
 // Text grows with its content, so only its width is dragged. Its right edge and the bottom
 // right corner of every block have visible grips of their own.
@@ -508,8 +510,8 @@ export function CanvasViewportStage({
   blocksRef.current = blocks;
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
+  // Written with the state, never while rendering: saving and the next wheel step read it at once.
   const viewportRef = useRef(viewport);
-  viewportRef.current = viewport;
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -532,6 +534,14 @@ export function CanvasViewportStage({
       edgesRef.current = next;
       setEdges(next);
       return next;
+    },
+    [],
+  );
+  const commitViewport = useCallback(
+    (updater: CanvasViewport | ((prev: CanvasViewport) => CanvasViewport)) => {
+      const next = typeof updater === 'function' ? updater(viewportRef.current) : updater;
+      viewportRef.current = next;
+      setViewport(next);
     },
     [],
   );
@@ -567,6 +577,9 @@ export function CanvasViewportStage({
   const revision = useRef(0);
   const lastSubmitted = useRef(0);
   const inFlight = useRef<Promise<boolean> | null>(null);
+  const failedSaves = useRef(0);
+  const retryable = useRef(false);
+  const retryingRef = useRef(false);
   const saveSnapshot = useCallback(async (): Promise<boolean> => {
     const submitted = revision.current;
     lastSubmitted.current = submitted;
@@ -640,7 +653,8 @@ export function CanvasViewportStage({
       return true;
     }
 
-    if (mountedRef.current) setSaveState('saving');
+    // A retry in the background keeps saying that saving failed until it no longer does.
+    if (mountedRef.current && !retryingRef.current) setSaveState('saving');
     try {
       const write = async () => {
         const changingContent = upsertBlocks.some((b) => prev.blocks.has(b.id)) ||
@@ -671,6 +685,7 @@ export function CanvasViewportStage({
         viewport: { ...curVp },
       };
       const clean = submitted === revision.current;
+      failedSaves.current = 0;
       dirtyRef.current = !clean;
       if (mountedRef.current) {
         setConflict(false);
@@ -683,6 +698,11 @@ export function CanvasViewportStage({
       // Save succeeded even if a newer edit arrived while it was in flight.
       return true;
     } catch (err) {
+      const hasEdits = upsertBlocks.length + deleteBlockIds.length + upsertEdges.length + deleteEdgeIds.length > 0;
+      // A conflict needs a decision and a deleted page cannot take anything. Edits the user has
+      // discarded meanwhile must not be written after all.
+      retryable.current = !isCanvasConflict(err) && notesErrorDetail(err) !== 'note_page_not_found' &&
+        (dirtyRef.current || !hasEdits);
       if (mountedRef.current) {
         setSaveState('error');
         if (isCanvasConflict(err)) setConflict(true);
@@ -725,7 +745,19 @@ export function CanvasViewportStage({
       } finally {
         inFlight.current = null;
       }
-      if (!ok) return false;
+      if (!ok) {
+        // The disk may be busy or full only for a while. A newer edit saves sooner by itself.
+        if (retryable.current && mountedRef.current && saveTimerRef.current === null) {
+          const wait = SAVE_RETRY_MS[Math.min(failedSaves.current, SAVE_RETRY_MS.length - 1)];
+          failedSaves.current += 1;
+          saveTimerRef.current = window.setTimeout(() => {
+            saveTimerRef.current = null;
+            retryingRef.current = true;
+            void flushSave(false).finally(() => { retryingRef.current = false; });
+          }, wait);
+        }
+        return false;
+      }
       if (!needsMore()) return true;
       if (!drainAll) {
         scheduleRetry();
@@ -1490,6 +1522,11 @@ export function CanvasViewportStage({
       x: Math.round(pos.wx / SNAP_GRID) * SNAP_GRID,
       y: Math.round(pos.wy / SNAP_GRID) * SNAP_GRID,
       zIndex: blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0) + 1,
+      defaults: {
+        defaultNotebookTitle: t('notes.default_notebook'),
+        defaultSectionTitle: t('notes.default_section'),
+        defaultPageTitle: t('notes.default_page'),
+      },
       insert: (block) => {
         if (!stageAliveRef.current) return false;
         pushHistory();
@@ -1529,8 +1566,7 @@ export function CanvasViewportStage({
     const initViewport = restored?.viewport ?? snap.viewport;
     commitBlocks(initBlocks);
     commitEdges(initEdges);
-    viewportRef.current = initViewport;
-    setViewport(initViewport);
+    commitViewport(initViewport);
     setSelectedBlockIds(new Set());
     setSelectedEdgeId(null);
     setEditingBlockId(null);
@@ -1592,7 +1628,7 @@ export function CanvasViewportStage({
         saveTimerRef.current = null;
       }
     };
-  }, [commitBlocks, commitEdges, pageId, flushSave, scheduleSave, viewId]);
+  }, [commitBlocks, commitEdges, commitViewport, pageId, flushSave, scheduleSave, viewId]);
 
   // Expose flushSave to parent workspace so page switches never lose pending debounced edits.
   useEffect(() => {
@@ -1899,13 +1935,13 @@ export function CanvasViewportStage({
     pendingTextCenter.current = target.block_type === 'text' ? target.id : null;
     setSelectedBlockIds(new Set([target.id]));
     setSelectedEdgeId(null);
-    setViewport((vp) => ({
+    commitViewport((vp) => ({
       ...vp,
       x: w / 2 - (target.x + target.w / 2) * vp.zoom,
       y: h / 2 - (target.y + target.h / 2) * vp.zoom,
     }));
     scheduleViewportSave();
-  }, [scheduleViewportSave, stageSize.h, stageSize.w]);
+  }, [commitViewport, scheduleViewportSave, stageSize.h, stageSize.w]);
 
   const revealTableCell = (cell: HTMLElement) => {
     const stage = stageRef.current;
@@ -1947,7 +1983,7 @@ export function CanvasViewportStage({
       }
     }
     if (!dx && !finalDy) return;
-    setViewport((vp) => ({ ...vp, x: vp.x + dx, y: vp.y + finalDy }));
+    commitViewport((vp) => ({ ...vp, x: vp.x + dx, y: vp.y + finalDy }));
     scheduleViewportSave();
   };
 
@@ -1965,7 +2001,7 @@ export function CanvasViewportStage({
     const rect = el.getBoundingClientRect();
     const area = stage.getBoundingClientRect();
     const dy = area.top + area.height / 2 - rect.top - rect.height / 2;
-    if (rect.height && Math.abs(dy) >= 1) setViewport((vp) => ({ ...vp, y: vp.y + dy }));
+    if (rect.height && Math.abs(dy) >= 1) commitViewport((vp) => ({ ...vp, y: vp.y + dy }));
   }, [selectedBlockIds]);
 
   // Apply after page initialization, which restores its previously saved viewport.
@@ -2361,24 +2397,17 @@ export function CanvasViewportStage({
 
   const zoomAt = useCallback(
     (target: number | ((current: number) => number), anchorSx?: number, anchorSy?: number) => {
-      let changed = false;
-      setViewport((vp) => {
-        const nextZoom = clampZoom(typeof target === 'number' ? target : target(vp.zoom));
-        if (Math.abs(nextZoom - vp.zoom) < 1e-6) return vp;
-        changed = true;
-        const sx = anchorSx ?? stageSize.w / 2;
-        const sy = anchorSy ?? stageSize.h / 2;
-        const wx = (sx - vp.x) / vp.zoom;
-        const wy = (sy - vp.y) / vp.zoom;
-        return {
-          x: sx - wx * nextZoom,
-          y: sy - wy * nextZoom,
-          zoom: nextZoom,
-        };
-      });
-      if (changed) scheduleViewportSave();
+      const vp = viewportRef.current;
+      const nextZoom = clampZoom(typeof target === 'number' ? target : target(vp.zoom));
+      if (Math.abs(nextZoom - vp.zoom) < 1e-6) return;
+      const sx = anchorSx ?? stageSize.w / 2;
+      const sy = anchorSy ?? stageSize.h / 2;
+      const wx = (sx - vp.x) / vp.zoom;
+      const wy = (sy - vp.y) / vp.zoom;
+      commitViewport({ x: sx - wx * nextZoom, y: sy - wy * nextZoom, zoom: nextZoom });
+      scheduleViewportSave();
     },
-    [scheduleViewportSave, stageSize.h, stageSize.w],
+    [commitViewport, scheduleViewportSave, stageSize.h, stageSize.w],
   );
 
   /** Shows all the given blocks, centred and as large as fits. */
@@ -2389,14 +2418,14 @@ export function CanvasViewportStage({
       const bw = Math.max(100, bounds.w + 120);
       const bh = Math.max(100, bounds.h + 120);
       const zoom = clampZoom(Math.min(stageSize.w / bw, stageSize.h / bh, 1.5));
-      setViewport({
+      commitViewport({
         x: (stageSize.w - bounds.w * zoom) / 2 - bounds.x * zoom,
         y: (stageSize.h - bounds.h * zoom) / 2 - bounds.y * zoom,
         zoom,
       });
       scheduleViewportSave();
     },
-    [scheduleViewportSave, stageSize.h, stageSize.w],
+    [commitViewport, scheduleViewportSave, stageSize.h, stageSize.w],
   );
 
   const fitView = useCallback(() => {
@@ -2404,9 +2433,9 @@ export function CanvasViewportStage({
       fitBlocks(blocksRef.current);
       return;
     }
-    setViewport({ x: 0, y: 0, zoom: 1 });
+    commitViewport({ x: 0, y: 0, zoom: 1 });
     scheduleViewportSave();
-  }, [fitBlocks, scheduleViewportSave]);
+  }, [commitViewport, fitBlocks, scheduleViewportSave]);
 
   const zoomToSelection = useCallback(() => {
     fitBlocks(blocksRef.current.filter((b) => selectedBlockIds.has(b.id)));
@@ -2609,7 +2638,7 @@ export function CanvasViewportStage({
 
     if (drag.kind === 'pan') {
       drag.moved = true;
-      setViewport({
+      commitViewport({
         ...drag.startViewport,
         x: drag.startViewport.x + dxScreen,
         y: drag.startViewport.y + dyScreen,
@@ -2837,6 +2866,8 @@ export function CanvasViewportStage({
           x: e.clientX,
           y: e.clientY,
         };
+        // The other selected blocks would be deleted along with this one after leaving the text.
+        setSelectedBlockIds(new Set([drag.clickToEditBlockId]));
         setEditingBlockId(drag.clickToEditBlockId);
       } else if (drag.snapshotTaken) {
         scheduleSave();
@@ -2964,7 +2995,7 @@ export function CanvasViewportStage({
     setEdgePreview(null);
     setShapePreview(null);
     if (drag.kind === 'pan') {
-      setViewport(drag.startViewport);
+      commitViewport(drag.startViewport);
     } else if (drag.snapshotTaken) {
       const prev = historyRef.current.discardLast();
       if (prev) {
@@ -2979,7 +3010,7 @@ export function CanvasViewportStage({
       }
     }
     return true;
-  }, [commitBlocks, commitEdges]);
+  }, [commitBlocks, commitEdges, commitViewport]);
 
   // Release drags cleanly even when mouse is released outside the stage or window blurs.
   useEffect(() => {
@@ -3470,7 +3501,7 @@ export function CanvasViewportStage({
         zoomAt((zoom) => zoom * factor, sx, sy);
       } else if (e.shiftKey && Math.abs(dx) < 0.5 && dy !== 0) {
         e.preventDefault();
-        setViewport((vp) => ({
+        commitViewport((vp) => ({
           ...vp,
           x: vp.x - dy,
         }));
@@ -3480,7 +3511,7 @@ export function CanvasViewportStage({
         if (scroll && el.contains(scroll) && (scroll.scrollHeight > scroll.clientHeight ||
             scroll.scrollWidth > scroll.clientWidth)) return;
         e.preventDefault();
-        setViewport((vp) => ({
+        commitViewport((vp) => ({
           ...vp,
           x: vp.x - dx,
           y: vp.y - dy,
@@ -3490,7 +3521,7 @@ export function CanvasViewportStage({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [scheduleViewportSave, stageSize.h, zoomAt]);
+  }, [commitViewport, scheduleViewportSave, stageSize.h, zoomAt]);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -5294,7 +5325,7 @@ export function CanvasViewportStage({
               minimapOpen={minimapOpen}
               onToggleMinimap={() => setMinimapOpen((v) => !v)}
               onPanToWorld={(wx, wy) => {
-                setViewport((vp) => ({
+                commitViewport((vp) => ({
                   ...vp,
                   x: stageSize.w / 2 - wx * vp.zoom,
                   y: stageSize.h / 2 - wy * vp.zoom,

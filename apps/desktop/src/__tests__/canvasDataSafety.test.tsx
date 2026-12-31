@@ -11,13 +11,19 @@ import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace'
 import { notesClient } from '../services/notesClient';
 import { systemClient } from '../services/systemClient';
 import { deliverRecording } from '../components/canvas/recordingDelivery';
-import { publishNotesPageChanged } from '../services/notesBridge';
+import {
+  publishNotesPageChanged,
+  setActiveNotesPageId,
+  subscribeNotesToast,
+  type NotesToastPayload,
+} from '../services/notesBridge';
 import { publishResourceMutated } from '../services/resourceMutationBus';
 import { confirmCloseViews, hasDirtyViews, setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
 
 vi.mock('../services/notesClient', () => ({
   notesClient: {
     listTree: vi.fn(),
+    ensureDefaultPage: vi.fn(),
     loadPage: vi.fn(),
     savePagePatch: vi.fn(),
     ingestAttachment: vi.fn(),
@@ -513,10 +519,201 @@ describe('recordings', () => {
       x: 0,
       y: 0,
       zIndex: 1,
+      defaults: { defaultNotebookTitle: 'N', defaultSectionTitle: 'S', defaultPageTitle: 'P' },
       insert: () => false,
     });
     expect(ok).toBe(false);
     expect(hasDirtyViews('all')).toBe(false);
+  });
+
+  // The engine rejects with a plain object. Only `params.detail` says why.
+  const gone = { code: 'INTERNAL_ERROR', params: { detail: 'note_page_not_found' }, recoverable: false };
+
+  it('puts a recording on the open page once its own page is deleted, and says where', async () => {
+    stored.set('b', block('b', { page_id: 'pg-2', x: 40, y: 60, h: 100, z_index: 4 }));
+    const ingest = vi.mocked(notesClient.ingestAttachment).getMockImplementation()!;
+    vi.mocked(notesClient.ingestAttachment).mockImplementation(async (id, ...rest) => {
+      if (id === 'pg-1') throw gone;
+      return ingest(id, ...rest);
+    });
+    const toasts: NotesToastPayload[] = [];
+    const stop = subscribeNotesToast((toast) => toasts.push(toast));
+    await startRecording('rec-deleted');
+    fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+    await waitFor(() => expect(stored.size).toBe(2));
+    const audio = [...stored.values()].find((b) => b.block_type === 'audio')!;
+    expect(audio).toMatchObject({ page_id: 'pg-2', x: 40, y: 192, z_index: 5, attachment_ids: ['att-a'] });
+    await waitFor(() => expect(hasDirtyViews('all')).toBe(false));
+    expect(toasts).toMatchObject([{ kind: 'success', excerpt: { pageId: 'pg-2', blockIds: [audio.id] } }]);
+    stop();
+  });
+
+  it('makes a page for the recording when none is left, and gives up on one that can never be stored', async () => {
+    setActiveNotesPageId(null);
+    const defaults = { defaultNotebookTitle: 'N', defaultSectionTitle: 'S', defaultPageTitle: 'P' };
+    const rec = {
+      pageId: 'pg-1', pageTitle: 'pg-1', title: 'r.webm', bytes: new Uint8Array([1]), mime: 'audio/webm',
+      x: 0, y: 0, zIndex: 1, defaults, insert: () => false,
+    };
+    vi.mocked(notesClient.ensureDefaultPage).mockImplementation(async () => notesClient.loadPage('pg-new'));
+    vi.mocked(notesClient.ingestAttachment).mockRejectedValueOnce(gone);
+    expect(await deliverRecording(rec)).toBe(true);
+    expect(notesClient.ensureDefaultPage).toHaveBeenCalledWith(defaults);
+    expect([...stored.values()]).toMatchObject([{ page_id: 'pg-new', block_type: 'audio', x: 80, y: 80 }]);
+
+    vi.mocked(notesClient.ingestAttachment).mockRejectedValueOnce(
+      { ...gone, params: { detail: 'attachment_exceeds_managed_limit' } });
+    expect(await deliverRecording(rec)).toBe(false);
+    expect(hasDirtyViews('all')).toBe(false);
+  });
+});
+
+describe('P2-61 content that must not get lost', () => {
+  const caret = (node: Node, offset: number) => {
+    window.getSelection()!.collapse(node, offset);
+  };
+  const select = (from: Node, to: Node) => {
+    window.getSelection()!.setBaseAndExtent(from, 0, to, to.textContent!.length);
+  };
+  async function edit(text: string) {
+    stored.set('t', block('t', { payload_json: JSON.stringify({ text }) }));
+    await openCanvas('loss-' + text.length);
+    fireEvent.doubleClick(await screen.findByTestId('canvas-block-text'));
+    return screen.findByTestId('canvas-block-textarea');
+  }
+  async function saved(editor: HTMLElement) {
+    fireEvent.keyDown(editor, { key: 'Escape' });
+    save();
+    await waitFor(() => expect(screen.getByTestId('canvas-save-status')).toHaveTextContent('Saved'));
+    return textOf('t');
+  }
+
+  it('gives a checklist line split at its end a place to type in', async () => {
+    const editor = await edit('- [ ] milk');
+    const text = editor.querySelector('.ov-todo-text')!.firstChild!;
+    caret(text, 4);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    const lines = editor.querySelectorAll('.ov-todo-text');
+    expect(lines).toHaveLength(2);
+    // An empty text node alone makes the browser type beside the span.
+    expect(lines[1]!.innerHTML).toBe('<br>');
+
+    caret(lines[0]!.firstChild!, 0);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(Array.from(editor.querySelectorAll('.ov-todo-text'), (el) => el.innerHTML)).toEqual(['<br>', 'milk', '<br>']);
+  });
+
+  it('keeps what the browser put beside a checklist text or a code element', async () => {
+    const editor = await edit('- [ ] \n```\ncode\n```');
+    const row = editor.querySelector('[data-ov-todo]')!;
+    const typed = document.createTextNode('eggs');
+    row.append(typed);
+    caret(typed, 4);
+    fireEvent.input(editor);
+    expect(row.querySelector('.ov-todo-text')!.innerHTML).toBe('eggs');
+    expect(window.getSelection()).toMatchObject({ anchorNode: typed, anchorOffset: 4 });
+
+    const pre = editor.querySelector('pre')!;
+    const joined = document.createTextNode(' para');
+    pre.append(joined);
+    caret(joined, 0);
+    fireEvent.input(editor);
+    expect(pre.innerHTML).toBe('<code>code para</code>');
+    expect(await saved(editor)).toBe('- [ ] eggs\n```\ncode para\n```');
+  });
+
+  it.each([
+    ['list items', '- one\n- two\n- three\n- four', 'li .ov-list-text', 1, 2, '- one\n```\ntwo\nthree\n```\n- four'],
+    ['one list item', '1. one\n2. two\n3. three', 'li .ov-list-text', 1, 1, '1. one\n```\ntwo\n```\n1. three'],
+    ['nested items', '- a\n    - b\n    - c\n- d', 'li .ov-list-text', 0, 1, '```\na\nb\n```\n- c\n- d'],
+    ['checklist lines', '- [ ] one\n- [x] two\n- [ ] three', '.ov-todo-text', 0, 1, '```\none\ntwo\n```\n- [ ] three'],
+    ['blank lines', 'one\n\ntwo\n\nthree', 'p', 0, 2, '```\none\n\ntwo\n```\n\nthree'],
+    ['a picture between', 'one\n![x](ov-att://att-a)\ntwo', 'p', 0, 1, '```\none\n```\n![x](ov-att://att-a)\n```\ntwo\n```'],
+    ['code between', 'one\n```\nold\n```\ntwo', 'p', 0, 1, '```\none\n```\n```\nold\n```\n```\ntwo\n```'],
+  ])('turns only the selected lines into code: %s', async (_, text, lines, from, to, expected) => {
+    const editor = await edit(text);
+    const all = editor.querySelectorAll(lines);
+    select(all[from]!.firstChild!, all[to]!.firstChild!);
+    fireEvent.click(screen.getByTestId('richtext-fmt-code-block'));
+    expect(await saved(editor)).toBe(expected);
+  });
+
+  it('edits one note out of a selection without keeping the others selected', async () => {
+    for (const id of ['a', 'b', 'c']) stored.set(id, block(id, { y: 200 * stored.size }));
+    await openCanvas('multi-edit');
+    const root = await screen.findByTestId('notes-canvas-stage-root');
+    await waitFor(() => expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(3));
+    fireEvent.keyDown(root, { key: 'a', ctrlKey: true });
+    const target = screen.getAllByTestId('canvas-block-text')[1]!;
+    fireEvent.mouseDown(target, { button: 0, clientX: 20, clientY: 220 });
+    fireEvent.mouseUp(window, { clientX: 20, clientY: 220 });
+    fireEvent.keyDown(await screen.findByTestId('canvas-block-textarea'), { key: 'Escape' });
+    fireEvent.keyDown(root, { key: 'Delete' });
+    save();
+    await waitFor(() => expect([...stored.keys()]).toEqual(['a', 'c']));
+  });
+
+  it('saves the last of several zoom steps', async () => {
+    await openCanvas('zoom-steps');
+    const stage = await screen.findByTestId('notes-canvas-stage');
+    act(() => {
+      for (const deltaY of [-20, 10, -20]) fireEvent.wheel(stage, { ctrlKey: true, deltaY, clientX: 50, clientY: 50 });
+    });
+    await waitFor(() => expect(notesClient.savePagePatch).toHaveBeenCalled());
+    expect(vi.mocked(notesClient.savePagePatch).mock.lastCall![0].viewport!.zoom).toBeCloseTo(Math.exp(0.15), 3);
+  });
+
+  describe('after a failed save', () => {
+    const busy = { code: 'INTERNAL_ERROR', params: { detail: 'database is locked' }, recoverable: false };
+    const status = () => screen.getByTestId('canvas-save-status');
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    async function moveBlock(viewId: string) {
+      stored.set('a', block('a', { block_type: 'shape', payload_json: '{"kind":"rect"}' }));
+      await openCanvas(viewId);
+      const target = await screen.findByTestId('canvas-block-shape');
+      vi.useFakeTimers();
+      fireEvent.mouseDown(target, { button: 0, clientX: 20, clientY: 20 });
+      fireEvent.mouseUp(window, { clientX: 20, clientY: 20 });
+      fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'ArrowRight' });
+    }
+    afterEach(() => vi.useRealTimers());
+
+    it('tries again by itself, waiting longer each time, and keeps showing the failure', async () => {
+      vi.mocked(notesClient.savePagePatch).mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+      await moveBlock('save-retry');
+      await tick(600);
+      expect(status()).toHaveTextContent(/failed/i);
+      await tick(2000);
+      expect(notesClient.savePagePatch).toHaveBeenCalledTimes(2);
+      expect(status()).toHaveTextContent(/failed/i);
+      await tick(4900);
+      expect(notesClient.savePagePatch).toHaveBeenCalledTimes(2);
+      await tick(200);
+      expect(status()).toHaveTextContent('Saved');
+      expect(stored.get('a')!.x).toBe(8);
+      await tick(120_000);
+      expect(notesClient.savePagePatch).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['note_block_conflict', 'note_page_not_found'])('does not repeat a save refused with %s', async (detail) => {
+      vi.mocked(notesClient.savePagePatch).mockRejectedValue({ ...busy, params: { detail } });
+      await moveBlock('save-refused-' + detail);
+      await tick(120_000);
+      expect(notesClient.savePagePatch).toHaveBeenCalledTimes(1);
+      vi.mocked(notesClient.savePagePatch).mockResolvedValue(undefined);
+    });
+
+    it('does not write edits the user has discarded', async () => {
+      vi.mocked(notesClient.savePagePatch).mockRejectedValue(busy);
+      await moveBlock('save-discarded');
+      await tick(600);
+      setDirtyPromptResolver(async () => 'discard');
+      await act(async () => { expect(await confirmCloseViews(['save-discarded'], 'tab')).toBe(true); });
+      vi.mocked(notesClient.savePagePatch).mockClear();
+      await tick(120_000);
+      expect(notesClient.savePagePatch).not.toHaveBeenCalled();
+    });
   });
 });
 

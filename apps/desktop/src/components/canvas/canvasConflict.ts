@@ -7,9 +7,15 @@ export type ConflictChoice = 'mine' | 'theirs';
 /** Raised before writing, when the page differs from what this view last saved or loaded. */
 export class CanvasConflictError extends Error {}
 
+/** The reason the engine gives. It rejects with a plain object, not with an `Error`. */
+export function notesErrorDetail(err: unknown): string {
+  const detail = (err as { params?: { detail?: unknown } } | null)?.params?.detail;
+  return typeof detail === 'string' ? detail : err instanceof Error ? err.message : '';
+}
+
 export function isCanvasConflict(err: unknown): boolean {
   if (err instanceof CanvasConflictError) return true;
-  const detail = (err as { params?: { detail?: unknown } } | null)?.params?.detail;
+  const detail = notesErrorDetail(err);
   return detail === 'note_block_conflict' || detail === 'note_edge_conflict';
 }
 

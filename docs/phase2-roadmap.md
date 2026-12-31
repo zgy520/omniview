@@ -9,6 +9,34 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
 - 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)（`b6ee2636`）已提交至本地 `master`（未推送/未发布）；[画布行内代码与代码块重构](#phase2-inline-code-ux)已完成实施与自动化自测，待 Windows 人工 QA（`P2-60` 本地提交，未推送/未发布）。
+- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)已实施并自测，待 Windows 人工 QA。复审提出的包 B（视口与操作手感）、包 C（性能）、包 D（细节打磨）尚未批准。
+
+<a id="phase2-canvas-content-safety"></a>
+### P2-61 · 画布内容防丢失 · 复审包 A（2026-12-31，自测通过，待 Windows 人工 QA）
+
+用户批准包 A 后实施，修复会丢内容、误删或漏存的 7 处问题（零新增依赖、零迁移、零 IPC 契约变更、零新增词条）。[人工复验](manual-qa.md#phase2-canvas-content-safety)。
+
+| 编号 | 原因 | 现在的行为 | 涉及文件 |
+| --- | --- | --- | --- |
+| A1 | 待办行尾回车留下空文本节点，浏览器把字写到文字容器外，序列化读不到 | 空行补 `<br>`，序列化读取整行，容器外的文字在输入后归位 | `RichTextBlock.tsx`、`wysiwygMarkdown.ts` |
+| A2 | 段落并入代码块后，文字落在 `<code>` 外，只存 `<code>` 内的部分 | 保存整个代码块，并把外面的文字移入 `<code>`，光标不变 | 同上 |
+| A3 | 「代码块」按顶层节点整段删除，只收集选中行 | 只转换选中的行，列表其余项、图片和已有代码块保留 | `RichTextBlock.tsx` |
+| A4 | 多选后单击文字进入编辑，其他块仍为选中，随后 Delete 全部删除 | 进入编辑时只选中这一块 | `CanvasViewportStage.tsx` |
+| A5 | 引擎以普通对象返回错误，录音投递读不到原因，原页面删除后永远重试失败 | 改存到当前打开的页面，没有则用默认页，并提示去向，可换页 | `recordingDelivery.ts`、`canvasConflict.ts` |
+| A6 | 缩放是否变化在 React 延后执行的更新函数里判断，后几次缩放不触发保存 | 视口与引用同步写入，每次变化都会保存 | `CanvasViewportStage.tsx` |
+| A7 | 保存失败后不再重试，直到下次编辑 | 按 2、5、15、30、60 秒重试，之后每 60 秒一次，期间一直显示失败。冲突、页面已删除、用户已放弃的修改不重试 | `CanvasViewportStage.tsx` |
+
+- **自决细节**：
+  - A3 选区内的空行保留为代码空行。夹着图片、分割线或已有代码块时，分成多个代码块。有序列表被拆开后，后半段从 1 重新编号，与原有拆分规则一致。
+  - A5 的录音放在目标页已有内容下方，复用「已添加到…」提示和换页入口。
+- **契约与依赖**：无新增 Rust/npm 依赖、数据库迁移、IPC 命令或 DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动局限于按需加载的画布视图模块，不影响冷启动与纯查看路径。安装包体积未测量。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py`：通过，0 违规。
+  - `canvasDataSafety.test.tsx`：45/45 通过，其中新增 17 条。临时还原源码后，有 12 条新用例失败，新 E2E 也失败，证明能检出原缺陷。
+  - 全量 Vitest：1854 通过、14 失败、24 跳过。失败的 11 个文件限制为 2 个并发后重跑，只剩 `phase2Integration.test.tsx` 1 条失败，改动前同样失败（P2-57 已记录）。
+  - 画布、笔记与摘录 E2E 47 条，43 条通过。`excerpt-return-office` 首次超时，重跑通过。`phase2-canvas-failed-switch-retry`、`excerpt-office-and-picture`、`notes-beside-reading` 失败，改动前同样失败，未在本包处理。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件。未做 WebView2 真机、真实中文输入法和真实麦克风复验。录音改投只有组件测试，未覆盖 E2E。
 
 <a id="phase2-inline-code-ux"></a>
 ### P2-60 · 画布行内代码与代码块重构（2026-12-30，自测通过，待 Windows 人工 QA）
