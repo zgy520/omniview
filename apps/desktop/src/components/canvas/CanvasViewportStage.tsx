@@ -139,7 +139,7 @@ import { htmlToDoc } from './blocks/htmlToDoc';
 import type { TableUndoHandle } from './blocks/TableBlock';
 import { looksLikeMarkdown, markdownToDoc } from './markdownToDoc';
 import { docToMarkdown, docToText, isEmptyDoc, noteAttachmentIds, textToDoc, type NoteDoc } from './noteDoc';
-import { isBlankNote, newTextPayload, parseTextPayload, withDoc } from './textPayload';
+import { effectiveTextBorderStyle, isBlankNote, newTextPayload, parseTextPayload, withDoc } from './textPayload';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
 import { CanvasConflictError, isCanvasConflict, mergeConflict, notesErrorDetail, type ConflictChoice } from './canvasConflict';
 import { CanvasHistoryStack } from './canvasHistory';
@@ -275,6 +275,7 @@ interface BlockState {
   alone: boolean;
   editing: boolean;
   connecting: boolean;
+  connected: boolean;
   searchMatch?: 'active' | 'match';
   /** Changes when media has to be loaded again. */
   mediaKey: string;
@@ -2019,6 +2020,14 @@ export function CanvasViewportStage({
   }, [capturing, indexedBlocks, editingBlockId, playingMediaIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
+  const connectedBlockIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const ed of edges) {
+      ids.add(ed.from_block_id);
+      ids.add(ed.to_block_id);
+    }
+    return ids;
+  }, [edges]);
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
   const searchMatches = useMemo(() => {
     if (!normalizedSearchQuery) return [] as CanvasBlockDto[];
@@ -3181,7 +3190,7 @@ export function CanvasViewportStage({
         const w = 240;
         const h = 44;
         const toSide = OPPOSITE_SIDE[fromSide];
-        const noteId = insertBlock('text', newTextPayload(), {
+        const noteId = insertBlock('text', { ...newTextPayload(), borderStyle: 'solid' }, {
           wx: toSide === 'left' ? cur.wx : toSide === 'right' ? cur.wx - w : cur.wx - w / 2,
           wy: toSide === 'top' ? cur.wy : toSide === 'bottom' ? cur.wy - h : cur.wy - h / 2,
           w,
@@ -4761,18 +4770,23 @@ export function CanvasViewportStage({
   ]);
 
   const renderBlock = useCallback<RenderBlock>((block, state, hovered, onHover) => {
-    const { selected, alone, editing, connecting, searchMatch, mediaKey } = state;
+    const { selected, alone, editing, connecting, connected, searchMatch, mediaKey } = state;
     const locked = isBlockLocked(block.payload_json);
     const isTextBlock = block.block_type === 'text';
     const isImageBlock = block.block_type === 'image';
     const textPayload = isTextBlock ? parseTextPayload(block.payload_json) : null;
     const textBg = textPayload?.bg ?? 'default';
-    const hasTextBorder = Boolean(
-      isTextBlock && textPayload && textPayload.borderStyle && textPayload.borderStyle !== 'none',
-    );
+    const effectiveBorderStyle = textPayload
+      ? effectiveTextBorderStyle(textPayload, connected)
+      : 'none';
+    const hasTextBorder = Boolean(isTextBlock && effectiveBorderStyle !== 'none');
     const textSharp = Boolean(isTextBlock && textPayload?.cornerStyle === 'sharp');
     const isEmptyBlankNote = Boolean(
-      isTextBlock && editing && textBg === 'default' && textPayload?.doc.content.length === 0,
+      isTextBlock &&
+        editing &&
+        textBg === 'default' &&
+        !hasTextBorder &&
+        textPayload?.doc.content.length === 0,
     );
     const emptyClearance = isEmptyBlankNote
       ? analyzeEmptyTextClearance(block, blocksRef.current)
@@ -4849,7 +4863,7 @@ export function CanvasViewportStage({
                 zIndex: editing ? Math.max(block.z_index, 999) : block.z_index,
                 ...(hasTextBorder && !isEmptyBlankNote
                   ? {
-                      borderStyle: textPayload!.borderStyle,
+                      borderStyle: effectiveBorderStyle,
                       borderWidth: strokeWidthToPx(textPayload!.borderWidth ?? 'thin'),
                       borderColor: selected
                         ? 'var(--ov-log-info)'
@@ -4875,9 +4889,9 @@ export function CanvasViewportStage({
           isEmptyBlankNote
             ? 'rounded-lg border-transparent bg-transparent shadow-none'
             : isTextBlock && editing
-              ? textBg === 'default'
+              ? textBg === 'default' && !hasTextBorder
                 ? `${textSharp ? 'rounded-none' : 'rounded-lg'} border-[var(--ov-border-subtle)] bg-transparent shadow-none`
-                : `${textSharp ? 'rounded-none' : 'rounded-xl'} border-[var(--ov-border)]/60 bg-[var(--ov-surface)]/40 shadow-xs`
+                : `${textSharp ? 'rounded-none' : 'rounded-xl'} ${hasTextBorder ? 'border-[var(--ov-border)]/80 bg-[var(--ov-surface)]/95' : 'border-[var(--ov-border)]/60 bg-[var(--ov-surface)]/40'} shadow-xs`
               : selected
                 ? isImageBlock || isShapeBlock
                   ? 'rounded-lg border-[var(--ov-log-info)]/70 bg-transparent shadow-none'
@@ -5354,6 +5368,7 @@ export function CanvasViewportStage({
                 alone={selected && selectedBlockIds.size === 1}
                 editing={editingBlockId === block.id}
                 connecting={connectMode}
+                connected={connectedBlockIds.has(block.id)}
                 searchMatch={
                   !searchOpen || !searchMatchIdSet?.has(block.id)
                     ? undefined
@@ -5448,7 +5463,7 @@ export function CanvasViewportStage({
             }
             if (styledBlock.block_type === 'text') {
               const tp = parseTextPayload(styledBlock.payload_json);
-              const curBorder = tp.borderStyle ?? 'none';
+              const curBorder = effectiveTextBorderStyle(tp, connectedBlockIds.has(styledBlock.id));
               return (
                 <CanvasStyleBar
                   color={tp.borderColor ?? 'default'}
@@ -5457,7 +5472,7 @@ export function CanvasViewportStage({
                       styledBlock.id,
                       patchJson(styledBlock.payload_json, {
                         borderColor,
-                        ...(curBorder === 'none' ? { borderStyle: 'solid' } : {}),
+                        ...(curBorder === 'none' || !tp.borderStyleExplicit ? { borderStyle: 'solid' } : {}),
                       }),
                     )
                   }
@@ -5472,7 +5487,7 @@ export function CanvasViewportStage({
                       styledBlock.id,
                       patchJson(styledBlock.payload_json, {
                         borderWidth,
-                        ...(curBorder === 'none' ? { borderStyle: 'solid' } : {}),
+                        ...(curBorder === 'none' || !tp.borderStyleExplicit ? { borderStyle: 'solid' } : {}),
                       }),
                     )
                   }

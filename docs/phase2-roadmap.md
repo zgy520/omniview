@@ -12,6 +12,26 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）、[包 C 性能](#phase2-canvas-performance)（`4bc3cf59`）与[包 B 视口与操作手感](#phase2-canvas-handling)（`687980b3`）、[包 D 细节打磨](#phase2-canvas-details)（`10b91fd1`）均已实施并自测，待 Windows 人工 QA。触屏操作经用户确认暂不实施。
 - 笔记文字块：[结构化存储与编辑内核](#phase2-note-documents)已实施并自测，待 Windows 人工 QA。旧文字块按用户决定不转换。
 - 画布连线：[目标锚点显现与磁吸预览](#phase2-canvas-connector-anchors)已实施并自测，待 Windows 人工 QA。
+- 连线文本框：[默认圆角卡片线框](#phase2-canvas-connected-text-border)已实施并自测，待 Windows 人工 QA。
+
+<a id="phase2-canvas-connected-text-border"></a>
+### P2-68 · 连线文本框默认线框（2026-12-31，自测通过，待 Windows 人工 QA）
+
+连线箭头指向无边框纯文本时，视觉上像是悬空指向空气（`1.png`）。现仅改按需加载的画布视图模块（零新增依赖、零迁移、零 IPC 变更、零新增词条），[人工复验](manual-qa.md#phase2-canvas-connected-text-border)。
+
+| 方面 | 原来 | 现在 | 涉及文件 |
+| --- | --- | --- | --- |
+| 拖线新建便笺 | 无边框，编辑时甚至完全透明 | 默认带 `borderStyle: 'solid'`，空编辑态也保留圆角卡片边框与底色 | `CanvasViewportStage.tsx` |
+| 已有连线文本框 | 未设 `borderStyle` 时无边框 | 只要参与连线（起点或终点）且未显式设为 `'none'`，自动按实线卡片边框渲染，不改写原数据 | `textPayload.ts`、`CanvasViewportStage.tsx` |
+| 样式控制 | — | 样式栏仍可切换为「无边框」/虚线/点线或改色；改色/改粗细时将自动边框显式落盘 | `CanvasViewportStage.tsx` |
+
+- **ADR-010** 01/04/07/10/14/15/16：`connectedBlockIds` 仅随 `edges` 变化计算，平移/选中/拖动块时不触发无关块重渲染，不改写只读打开的 `payload_json`。不影响冷启动、纯查看路径及安装包体积（未单独重测）。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：通过（exit 0）。
+  - `python tests/scripts/check_architecture.py`：通过（0 违规）。
+  - Vitest（`canvasObjectOps`、`canvasPerformance`、`canvasOneNoteUx`、`notesMediaBlocks`）：4/4 文件，87/87 通过（含新增 P2-68 默认边框与显式「无边框」覆盖用例及 P2-62 性能断言）。
+  - E2E（`phase2-canvas-grips-on-demand`、`phase2-canvas-details`、`phase2-text-port-resize`、`phase2-canvas-connectors`）：首轮 `phase2-canvas-details` 点击标签失败 1 次（疑似高度自动校正与点击时间差），单独重跑及整组重跑 **4/4 通过**。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件；未运行全量 Vitest/E2E；未做 Windows WebView2 真机视觉复验。`phase2-canvas-details` 首轮偶发抖动未深挖。
 
 <a id="phase2-canvas-connector-anchors"></a>
 ### P2-67 · 画布连线目标锚点与磁吸预览（2026-12-31，自测通过，待 Windows 人工 QA）

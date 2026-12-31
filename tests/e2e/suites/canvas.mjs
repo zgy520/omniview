@@ -1770,7 +1770,8 @@ export const canvas = [
       await ui.wait(`active() === id('canvas-block-textarea')`);
       await ui.type('Next step');
       await ui.key('Escape');
-      await ui.expect('a line dropped on the page starts a note', `text(id('canvas-block-text')).includes('Next step') && all('[data-testid=canvas-edge-path]').length === 2`);
+      await ui.expect('a line dropped on the page starts a note',
+        `text(id('canvas-block-text')).includes('Next step') && all('[data-testid=canvas-edge-path]').length === 2 && getComputedStyle(id('canvas-block-text')).borderStyle === 'solid'`);
 
       // P2-67: target block displays 4 circular anchors, snaps preview, and accepts drops on the outer halo.
       const mouse = (type, p, buttons) => app.send('Input.dispatchMouseEvent', {

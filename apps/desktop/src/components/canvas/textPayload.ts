@@ -30,6 +30,7 @@ export interface TextBlockPayload extends TextBlockStyle {
   /** Made by a later version: shown as far as it is understood, never rewritten. */
   readOnly: boolean;
   borderStyle: TextBorderStyle;
+  borderStyleExplicit: boolean;
   borderColor: TextColorValue;
   borderWidth: StrokeWidthPreset;
   cornerStyle: CornerStyle;
@@ -79,10 +80,24 @@ export function readTextPayload(obj: Record<string, unknown>): TextBlockPayload 
     textAlign: textAlign === 'center' || textAlign === 'right' || textAlign === 'justify' ? textAlign : 'left',
     verticalAlign: verticalAlign === 'middle' || verticalAlign === 'bottom' ? verticalAlign : 'top',
     borderStyle: readTextBorderStyle(obj.borderStyle),
+    borderStyleExplicit:
+      obj.borderStyle === 'none' ||
+      obj.borderStyle === 'solid' ||
+      obj.borderStyle === 'dashed' ||
+      obj.borderStyle === 'dotted',
     borderColor: readCanvasColor(obj.borderColor),
     borderWidth: readStrokeWidth(obj.borderWidth),
     cornerStyle: readCornerStyle(obj.cornerStyle),
   };
+}
+
+/** Connected text blocks default to a solid card border unless the user explicitly turned borders off. */
+export function effectiveTextBorderStyle(
+  payload: Pick<TextBlockPayload, 'borderStyle' | 'borderStyleExplicit'>,
+  connected: boolean,
+): TextBorderStyle {
+  if (payload.borderStyleExplicit) return payload.borderStyle;
+  return connected ? 'solid' : payload.borderStyle;
 }
 
 /** The result is shared: do not change it. */

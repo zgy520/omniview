@@ -470,6 +470,24 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     expect(texts()).toHaveLength(2);
     expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(1);
     expect(await screen.findByTestId('canvas-block-textarea')).toBeInTheDocument();
+    const created = texts().find((el) => el.dataset.blockId !== 'a')!;
+    expect(created.style.borderStyle).toBe('solid');
+  });
+
+  it('gives connected plain text blocks a default solid frame unless explicitly turned off (P2-68)', async () => {
+    await openPage(
+      [block('a', 0, 0), block('b', 360, 0), block('free', 0, 200)],
+      [edge('e1', 'a', 'b')],
+    );
+    expect(byId('a').style.borderStyle).toBe('solid');
+    expect(byId('b').style.borderStyle).toBe('solid');
+    expect(byId('free').style.borderStyle).toBe('');
+
+    // Explicit "no border" overrides the connected default.
+    fireEvent.mouseDown(byId('b'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    fireEvent.click(screen.getByTestId('canvas-style-stroke-none'));
+    expect(byId('b').style.borderStyle).toBe('');
   });
 
   it('copies the look of one shape to another', async () => {
