@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import type { CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot } from '../generated/core';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
+import { buildEdgePath } from '../components/canvas/canvasGeometry';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import {
   buildClip,
@@ -174,6 +175,35 @@ describe('canvas object operations', () => {
 
     click('c');
     expect(selected()).toEqual(['c']);
+  });
+
+  it('centers and spaces blocks exactly, whatever their sizes', async () => {
+    const shape = (id: string, x: number, y: number, w: number, h: number) =>
+      block(id, x, y, { block_type: 'shape', payload_json: '{"kind":"rect"}', w, h });
+    await openPage([shape('a', 100, 60, 100, 45), shape('b', 300, 90, 101, 83), shape('c', 503, 40, 100, 58)]);
+    const box = (id: string) => {
+      const { left, top, width, height } = byId(id).style;
+      return { x: parseFloat(left), y: parseFloat(top), w: parseFloat(width), h: parseFloat(height) };
+    };
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    fireEvent.click(screen.getByTestId('canvas-align-middle-btn'));
+    const centers = ['a', 'b', 'c'].map((id) => box(id).y + box(id).h / 2);
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(0.5);
+    fireEvent.click(screen.getByTestId('canvas-dist-h-btn'));
+    const [a, b, c] = ['a', 'b', 'c'].map(box) as [ReturnType<typeof box>, ReturnType<typeof box>, ReturnType<typeof box>];
+    expect(Math.abs((b.x - a.x - a.w) - (c.x - b.x - b.w))).toBeLessThanOrEqual(1);
+  });
+
+  it('puts the label of a curve on the curve', () => {
+    const at = (from: string, to: string) => {
+      const { d, midX, midY } = buildEdgePath({ x: 0, y: 0 }, { x: 0, y: 300 }, 'bezier', from, to);
+      const [x1, y1, cx1, cy1, cx2, cy2, x2, y2] = d.match(/-?[\d.]+/g)!.map(Number) as number[];
+      expect(midX).toBeCloseTo((x1! + 3 * cx1! + 3 * cx2! + x2!) / 8);
+      expect(midY).toBeCloseTo((y1! + 3 * cy1! + 3 * cy2! + y2!) / 8);
+      return midX;
+    };
+    expect(at('right', 'right')).toBeGreaterThan(50);
+    expect(at('right', 'left')).toBe(0);
   });
 
   it('takes a run of arrow keys back in one step, and starts another after a pause', async () => {
@@ -414,6 +444,22 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     const saved = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)![0].upsertEdges[0]!;
     expect(saved.to_block_id).toBe('c');
     expect(JSON.parse(saved.style_json)).toMatchObject({ curve: 'step', plugin: 7, arrows: 'both', dashed: true });
+  });
+
+  it('selects a connector that is drawn again instead of hiding a second one under it', async () => {
+    await openPage([block('a', 0, 0), block('b', 400, 0)]);
+    const connect = (y: number) => {
+      fireEvent.click(screen.getByTestId('canvas-connect-toggle'));
+      drag([190, y], [410, y], byId('a').querySelector('[data-testid="canvas-block-port-right"]')!);
+      fireEvent.click(screen.getByTestId('canvas-connect-toggle'));
+    };
+    connect(24);
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(1);
+    fireEvent.keyDown(root(), { key: 'Escape' });
+    expect(screen.queryByTestId('canvas-edge-end-to')).toBeNull();
+    connect(26);
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(1);
+    expect(screen.getByTestId('canvas-edge-end-to')).toBeInTheDocument();
   });
 
   it('starts a new note where a connector is dropped on the page', async () => {

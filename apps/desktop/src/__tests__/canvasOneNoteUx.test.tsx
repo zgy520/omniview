@@ -1211,10 +1211,10 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(bA.style.top).toBe('160px');
     expect(bB.style.top).toBe('200px');
 
-    // Middle align: avgCy = ((160+60) + (200+40)) / 2 = 230 -> bA.y = 170->168, bB.y = 190->192 (8px grid).
+    // Middle align: avgCy = ((160+60) + (200+40)) / 2 = 230. Rounding to the grid would miss it.
     fireEvent.click(screen.getByTestId('canvas-align-middle-btn'));
-    expect(bA.style.top).toBe('168px');
-    expect(bB.style.top).toBe('192px');
+    expect(bA.style.top).toBe('170px');
+    expect(bB.style.top).toBe('190px');
   });
 
   it('undoes alignment, font/size/bg/verticalAlign, falls back to canvas history, discards empty ephemeral spot, and keeps edit focus on toolbar undo', async () => {

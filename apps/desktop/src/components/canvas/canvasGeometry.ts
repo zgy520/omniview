@@ -523,8 +523,9 @@ export function buildEdgePath(
   const n1 = portNormal(fromPort);
   const n2 = portNormal(toPort);
   return {
+    // Halfway along the curve, which bulges away from the straight line between its ends.
+    midX: midX + ((n1.dx + n2.dx) * dist * 3) / 8,
+    midY: midY + ((n1.dy + n2.dy) * dist * 3) / 8,
     d: `M ${p1.x} ${p1.y} C ${p1.x + n1.dx * dist} ${p1.y + n1.dy * dist}, ${p2.x + n2.dx * dist} ${p2.y + n2.dy * dist}, ${p2.x} ${p2.y}`,
-    midX,
-    midY,
   };
 }

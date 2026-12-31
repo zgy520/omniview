@@ -274,6 +274,10 @@ describe('P2 full E2E user journeys & UX defect regressions', () => {
     await waitFor(() => {
       expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(2);
     });
+    // A note left empty would go away again.
+    const newNote = screen.getByTestId('canvas-block-textarea');
+    newNote.textContent = 'Second note';
+    fireEvent.input(newNote);
 
     // Rename active page via sidebar while dirty -> must NOT wipe new block or Undo stack.
     const pageItem = screen.getByTestId('notes-page-item-pg-1');

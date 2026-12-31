@@ -62,6 +62,15 @@ describe('CanvasBlockRegistry', () => {
     expect(screen.getByTestId('canvas-file-missing-badge')).toBeInTheDocument();
   });
 
+  it('finds cards by what they show, not by where their file is', () => {
+    const file = extractBlockSearchText(makeBlock('file', { title: 'Old name.pdf' }, { source_uri: 'file:///D:/work/%E5%B9%B4%E6%8A%A5%202026.pdf' }));
+    expect(file).toContain('年报 2026.pdf');
+    expect(file).toContain('old name.pdf');
+    expect(file).not.toMatch(/file:|work|%e5/);
+    // An address the user typed in is content.
+    expect(extractBlockSearchText(makeBlock('link', { url: 'https://example.com/a' }))).toContain('example.com');
+  });
+
   it('supports registering and cleanly unregistering custom plugin block types', () => {
     const block = makeBlock(
       'plugin.mindmap',

@@ -53,7 +53,7 @@ import {
 } from './blockSchemas';
 import { CroppedImage } from './blocks/ImageCropper';
 import { fitImageInitialBox, probeImageDimensions } from './imageSizing';
-import { fileBlockContent } from './fileBlocks';
+import { createFlow, fileBlockContent, PICTURE_SLOT } from './fileBlocks';
 import { getLargeMediaThresholdBytes, usePhase2Prefs } from '../../services/phase2Prefs';
 import {
   blockSupportsInlineEdit,
@@ -182,6 +182,21 @@ export interface CanvasViewportStageProps {
   onEditUri?: (uri: string, line?: number, opts?: { forceReload?: boolean }) => void;
   onJumpToRef?: (uri: string, anchorJson?: string | null, source?: { canonicalKey?: string | null; excerpt?: string }) => void;
   onRelinkSource?: (blockId: string, uri: string) => void;
+}
+
+/** Files added in one go: they stand side by side, end up selected and are undone together. */
+interface ImportBatch {
+  next: (w: number, h: number) => { wx: number; wy: number };
+  ids: string[];
+  /** Length of the undo history after the last file, to notice an edit in between. */
+  depth: number | null;
+}
+
+/** A large file waiting for the user to choose between copying and linking it. */
+interface LargeMedia {
+  probe: NotesProbeFileResult;
+  batch: ImportBatch;
+  pos: { wx: number; wy: number };
 }
 
 interface CanvasBaseline {
@@ -377,6 +392,7 @@ export function CanvasViewportStage({
 }: CanvasViewportStageProps) {
   const { t, i18n } = useTranslation('common');
   const zenMode = useAppStore((s) => s.zenMode);
+  const theme = useAppStore((s) => s.theme);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -512,7 +528,7 @@ export function CanvasViewportStage({
     });
   }, [searchOpen, toolMode, editingBlockId, selectedBlockIds, selectedEdgeId]);
   const [pendingLargeMediaQueue, setPendingLargeMediaQueue] = useState<
-    Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }>
+    LargeMedia[]
   >([]);
   const pendingLargeMedia = pendingLargeMediaQueue[0] ?? null;
   const [, setHistoryVersion] = useState(0);
@@ -547,6 +563,8 @@ export function CanvasViewportStage({
   const edgePanFrame = useRef<number | null>(null);
   const wheelGesture = useRef<{ at: number; scroller: Element | null }>({ at: -Infinity, scroller: null });
   const ephemeralTextBlockIdRef = useRef<string | null>(null);
+  /** An empty note added by a command: undo takes back what was typed first, then the note. */
+  const addedTextBlockIdRef = useRef<string | null>(null);
   const ephemeralExpandedFrameRef = useRef<{ blockId: string; frameId: string; prevH: number } | null>(null);
   const ephemeralLinkBlockIdRef = useRef<string | null>(null);
   const restoreEphemeralFrame = useCallback((list: CanvasBlockDto[], blockId: string): CanvasBlockDto[] => {
@@ -644,7 +662,10 @@ export function CanvasViewportStage({
     const ephemId = ephemeralTextBlockIdRef.current;
     const ephemLinkId = ephemeralLinkBlockIdRef.current;
     let filteredEmptyEphemText = false;
-    const rawBlocks = blocksRef.current.filter((b) => {
+    // Measuring text on opening a page corrects heights. That alone is no edit: written along
+    // with a mere pan, it would give the page a new date. The next real edit takes it along.
+    const edited = dirtyRef.current;
+    const rawBlocks = (edited ? blocksRef.current : [...prev.blocks.values()]).filter((b) => {
       if (b.id === ephemId && b.block_type === 'text') {
         const p = parseTextPayload(b.payload_json);
         const keep = p.text.trim() !== '' || (p.bg ?? 'default') !== 'default';
@@ -659,7 +680,7 @@ export function CanvasViewportStage({
     });
     const curBlocks =
       filteredEmptyEphemText && ephemId ? restoreEphemeralFrame(rawBlocks, ephemId) : rawBlocks;
-    const curEdges = edgesRef.current;
+    const curEdges = edited ? edgesRef.current : [...prev.edges.values()];
     const curVp = viewportRef.current;
 
     const curBlockMap = new Map(curBlocks.map((b) => [b.id, b]));
@@ -733,8 +754,8 @@ export function CanvasViewportStage({
       if (navigator.locks) await navigator.locks.request('omniview:notes:' + pageId, write);
       else await write();
       lastSavedRef.current = {
-        blocks: curBlockMap,
-        edges: curEdgeMap,
+        // Without edits the baseline may have moved on meanwhile, with a change from outside.
+        ...(edited ? { blocks: curBlockMap, edges: curEdgeMap } : lastSavedRef.current),
         viewport: { ...curVp },
       };
       const clean = submitted === revision.current;
@@ -1163,9 +1184,14 @@ export function CanvasViewportStage({
         ephemeral?: boolean;
         /** Pan to the block if it ends up out of view. Always done when no place is given. */
         reveal?: boolean;
+        batch?: ImportBatch;
       },
     ) => {
-      if (!opts?.ephemeral) pushHistory();
+      const batch = opts?.batch;
+      const history = historyRef.current;
+      const sameStep = batch && batch.depth === history.undoDepth && !history.canRedo;
+      if (!opts?.ephemeral && !sameStep) pushHistory();
+      if (batch) batch.depth = history.undoDepth;
       const w = opts?.w ?? 260;
       const h = opts?.h ?? 140;
       const fallbackPos =
@@ -1204,10 +1230,11 @@ export function CanvasViewportStage({
       }
       // A pending page switch can flush in the same microtask, before React renders.
       commitBlocks((prev) => [...prev, block]);
-      setSelectedBlockIds(new Set([id]));
+      batch?.ids.push(id);
+      setSelectedBlockIds(new Set(batch?.ids ?? [id]));
       setSelectedEdgeId(null);
       if (opts?.edit) setEditingBlockId(id);
-      if (fallbackPos || opts?.reveal) revealBlock(block);
+      if ((fallbackPos || opts?.reveal) && (batch?.ids.length ?? 1) === 1) revealBlock(block);
       if (!opts?.ephemeral) scheduleSave();
       return id;
     },
@@ -1234,6 +1261,9 @@ export function CanvasViewportStage({
             ),
             edges: edgesRef.current,
           });
+          if (addedTextBlockIdRef.current === blockId) {
+            historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
+          }
           setHistoryVersion((v) => v + 1);
         }
         if (ephemeralTextBlockIdRef.current === blockId) {
@@ -1464,12 +1494,26 @@ export function CanvasViewportStage({
     return flushSave();
   }, [flushSave]);
 
+  const startBatch = useCallback((at: { wx: number; wy: number }, count: number): ImportBatch => {
+    const flow = createFlow(at.wx, at.wy);
+    return {
+      ids: [],
+      depth: null,
+      next: (w, h) => {
+        const { x, y } = flow(w, h);
+        // One file goes exactly where it was dropped. Several look for room.
+        const free = count > 1 ? findNonOverlappingPosition(x, y, w, h, blocksRef.current) : { x, y };
+        return { wx: free.x, wy: free.y };
+      },
+    };
+  }, []);
+
   const ingestRawMediaBlob = useCallback(
     async (
       bytes: Uint8Array,
       mime: string,
       title: string,
-      pos?: { wx: number; wy: number },
+      batch: ImportBatch,
       dims?: { w?: number; h?: number; naturalWidth?: number; naturalHeight?: number },
     ) => {
       const kind = classifyMediaKind(mime, title);
@@ -1504,12 +1548,12 @@ export function CanvasViewportStage({
               ...(natW && natH ? { naturalWidth: natW, naturalHeight: natH } : { autoSizePending: true }),
             },
             {
-              wx: pos?.wx,
-              wy: pos?.wy,
+              ...batch.next(imageBox?.w ?? 360, imageBox?.h ?? 240),
               w: imageBox?.w ?? 360,
               h: imageBox?.h ?? 240,
               attachmentIds: [res.attachment.id],
               reveal: true,
+              batch,
             },
           );
         } else if (kind === 'audio') {
@@ -1523,7 +1567,7 @@ export function CanvasViewportStage({
               sizeBytes: res.attachment.size_bytes,
               timestamps: [],
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 170, attachmentIds: [res.attachment.id], reveal: true },
+            { ...batch.next(300, 170), w: 300, h: 170, attachmentIds: [res.attachment.id], reveal: true, batch },
           );
         } else if (kind === 'video') {
           insertBlock(
@@ -1536,7 +1580,7 @@ export function CanvasViewportStage({
               sizeBytes: res.attachment.size_bytes,
               timestamps: [],
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 340, h: 260, attachmentIds: [res.attachment.id], reveal: true },
+            { ...batch.next(340, 260), w: 340, h: 260, attachmentIds: [res.attachment.id], reveal: true, batch },
           );
         }
       } catch {
@@ -1550,6 +1594,7 @@ export function CanvasViewportStage({
     async (
       probe: NotesProbeFileResult,
       mode: 'managed' | 'linked',
+      batch: ImportBatch,
       pos?: { wx: number; wy: number },
     ) => {
       const kind = classifyMediaKind(probe.mime, probe.title);
@@ -1562,7 +1607,10 @@ export function CanvasViewportStage({
         });
         if (kind === 'file') return;
         const { type, payload, w, h, attachmentIds } = fileBlockContent(probe, res.attachment);
-        insertBlock(type, payload, { wx: pos?.wx, wy: pos?.wy, w, h, attachmentIds, sourceUri: probe.uri, reveal: true });
+        const slot = type === 'image' ? PICTURE_SLOT : { w, h };
+        insertBlock(type, payload, {
+          ...(pos ?? batch.next(slot.w, slot.h)), w, h, attachmentIds, sourceUri: probe.uri, reveal: true, batch,
+        });
       } catch {
         setNoticeError(t('notes.save_failed'));
       }
@@ -2259,7 +2307,8 @@ export function CanvasViewportStage({
       ctx.fillRect(marquee.x, marquee.y, marquee.w, marquee.h);
       ctx.strokeRect(marquee.x, marquee.y, marquee.w, marquee.h);
     }
-  }, [guides, marquee, paperStyle, spaceGuide, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+    // The colors are read from the page, so a new theme has to draw it again.
+  }, [guides, marquee, paperStyle, spaceGuide, theme, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {
@@ -2401,7 +2450,7 @@ export function CanvasViewportStage({
       wx: number,
       wy: number,
       targetFrame?: CanvasBlockDto | null,
-      opts?: { ephemeral?: boolean },
+      opts?: { ephemeral?: boolean; added?: boolean },
     ) => {
       discardEphemeralBlockIfEmpty();
       const frame = targetFrame ?? enclosingFrameAt(wx, wy, blocksRef.current);
@@ -2420,6 +2469,7 @@ export function CanvasViewportStage({
         ephemeral: opts?.ephemeral,
       });
       markUserGrowBlock(newId);
+      if (opts?.added) addedTextBlockIdRef.current = newId;
       if (!opts?.ephemeral) {
         coalescedGrowSnapshotBlockRef.current = newId;
       }
@@ -2449,12 +2499,12 @@ export function CanvasViewportStage({
     if (selectedBlockIds.size === 1) {
       const selected = blocksRef.current.find((b) => selectedBlockIds.has(b.id));
       if (selected && isFrame(selected)) {
-        createTextBlockAt(selected.x + FRAME_INNER_PAD, selected.y + FRAME_INNER_PAD, selected);
+        createTextBlockAt(selected.x + FRAME_INNER_PAD, selected.y + FRAME_INNER_PAD, selected, { ephemeral: true, added: true });
         return;
       }
     }
     const pos = resolveInsertPosition(DEFAULT_TEXT_SPAWN_WIDTH, 44);
-    createTextBlockAt(pos.wx, pos.wy);
+    createTextBlockAt(pos.wx, pos.wy, undefined, { ephemeral: true, added: true });
   }, [createTextBlockAt, discardEphemeralBlockIfEmpty, resolveInsertPosition, selectedBlockIds]);
 
   /** Removes the given blocks and their connectors. Locked blocks stay, and stay selected. */
@@ -2563,7 +2613,7 @@ export function CanvasViewportStage({
         for (const b of sel) nextPos.set(b.id, { x: minX, y: b.y });
       } else if (mode === 'center') {
         const avgCx = sel.reduce((sum, b) => sum + b.x + b.w / 2, 0) / sel.length;
-        for (const b of sel) nextPos.set(b.id, { x: Math.round((avgCx - b.w / 2) / SNAP_GRID) * SNAP_GRID, y: b.y });
+        for (const b of sel) nextPos.set(b.id, { x: Math.round(avgCx - b.w / 2), y: b.y });
       } else if (mode === 'right') {
         const maxRight = Math.max(...sel.map((b) => b.x + b.w));
         for (const b of sel) nextPos.set(b.id, { x: maxRight - b.w, y: b.y });
@@ -2572,7 +2622,7 @@ export function CanvasViewportStage({
         for (const b of sel) nextPos.set(b.id, { x: b.x, y: minY });
       } else if (mode === 'middle') {
         const avgCy = sel.reduce((sum, b) => sum + b.y + b.h / 2, 0) / sel.length;
-        for (const b of sel) nextPos.set(b.id, { x: b.x, y: Math.round((avgCy - b.h / 2) / SNAP_GRID) * SNAP_GRID });
+        for (const b of sel) nextPos.set(b.id, { x: b.x, y: Math.round(avgCy - b.h / 2) });
       } else if (mode === 'bottom') {
         const maxBottom = Math.max(...sel.map((b) => b.y + b.h));
         for (const b of sel) nextPos.set(b.id, { x: b.x, y: maxBottom - b.h });
@@ -2585,7 +2635,7 @@ export function CanvasViewportStage({
         const gap = (span - totalW) / (sorted.length - 1);
         let cursor = first.x;
         for (const b of sorted) {
-          nextPos.set(b.id, { x: Math.round(cursor / SNAP_GRID) * SNAP_GRID, y: b.y });
+          nextPos.set(b.id, { x: Math.round(cursor), y: b.y });
           cursor += b.w + gap;
         }
       } else if (mode === 'dist_v' && sel.length >= 3) {
@@ -2597,7 +2647,7 @@ export function CanvasViewportStage({
         const gap = (span - totalH) / (sorted.length - 1);
         let cursor = first.y;
         for (const b of sorted) {
-          nextPos.set(b.id, { x: b.x, y: Math.round(cursor / SNAP_GRID) * SNAP_GRID });
+          nextPos.set(b.id, { x: b.x, y: Math.round(cursor) });
           cursor += b.h + gap;
         }
       }
@@ -3107,6 +3157,16 @@ export function CanvasViewportStage({
           fromBlock && toBlock
             ? nearestPortSide({ x: fromBlock.x + fromBlock.w / 2, y: fromBlock.y + fromBlock.h / 2 }, toBlock)
             : 'left';
+        // The same line again would lie unseen on top of the first one.
+        const same = edgesRef.current.find((ed) =>
+          ed.from_block_id === drag.fromBlockId && ed.to_block_id === targetId &&
+          ed.from_port === chosenFromPort && ed.to_port === chosenToPort);
+        if (same) {
+          setSelectedEdgeId(same.id);
+          setSelectedBlockIds(new Set());
+          setEdgePreview(null);
+          return;
+        }
         pushHistory();
         const edge: CanvasEdgeDto = {
           id: makeId('edg'),
@@ -3563,7 +3623,7 @@ export function CanvasViewportStage({
                     const bytes = new Uint8Array(buf);
                     const dims = await probeImageDimensions(bytes, imgType);
                     const box = dims ? fitImageInitialBox(dims.w, dims.h) : { w: 360, h: 240 };
-                    await ingestRawMediaBlob(bytes, imgType, 'image.png', { wx, wy }, {
+                    await ingestRawMediaBlob(bytes, imgType, 'image.png', startBatch({ wx, wy }, 1), {
                       w: box.w,
                       h: box.h,
                       naturalWidth: dims?.w,
@@ -3597,7 +3657,7 @@ export function CanvasViewportStage({
       {
         id: 'canvas-add-text',
         label: t('notes.new_text_block'),
-        run: () => createTextBlockAt(wx, wy),
+        run: () => createTextBlockAt(wx, wy, undefined, { ephemeral: true, added: true }),
       },
       {
         id: 'canvas-add-frame',
@@ -3616,7 +3676,7 @@ export function CanvasViewportStage({
           insertBlock(
             'link',
             { url: '', title: '', note: '' },
-            { wx, wy, w: 280, h: 148, edit: true },
+            { wx, wy, w: 280, h: 148, edit: true, ephemeral: true },
           ),
       },
       {
@@ -3708,12 +3768,12 @@ export function CanvasViewportStage({
       e.preventDefault();
       const at = capturePastePositionForMedia();
       trackImport((async () => {
-        for (const [i, image] of images.entries()) {
+        const batch = startBatch(at, images.length);
+        for (const image of images) {
           const bytes = new Uint8Array(await image.arrayBuffer());
           const dims = await probeImageDimensions(bytes, image.type);
           const box = dims ? fitImageInitialBox(dims.w, dims.h) : { w: 360, h: 240 };
-          const pos = { wx: at.wx + i * 24, wy: at.wy + i * 24 };
-          await ingestRawMediaBlob(bytes, image.type, image.name || 'image.png', pos, {
+          await ingestRawMediaBlob(bytes, image.type, image.name || 'image.png', batch, {
             w: box.w,
             h: box.h,
             naturalWidth: dims?.w,
@@ -3810,10 +3870,9 @@ export function CanvasViewportStage({
 
   const importFileUrisAt = useCallback(
     async (uris: string[], wx: number, wy: number) => {
-      const largeQueue: Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }> = [];
-      for (let i = 0; i < uris.length; i += 1) {
-        const uri = uris[i]!;
-        const pos = { wx: wx + i * 24, wy: wy + i * 24 };
+      const largeQueue: LargeMedia[] = [];
+      const batch = startBatch({ wx, wy }, uris.length);
+      for (const uri of uris) {
         if (uri.split(/[?#]/)[0]?.endsWith('/')) {
           setNoticeError(t('notes.drop_folder_unsupported'));
           continue;
@@ -3823,15 +3882,16 @@ export function CanvasViewportStage({
           const kind = classifyMediaKind(probe.mime, probe.title);
           if (kind === 'file') {
             const { type, payload, w, h } = fileBlockContent(probe, null);
-            insertBlock(type, payload, { wx: pos.wx, wy: pos.wy, w, h, sourceUri: probe.uri, reveal: true });
+            insertBlock(type, payload, { ...batch.next(w, h), w, h, sourceUri: probe.uri, reveal: true, batch });
           } else if (
             (kind === 'audio' || kind === 'video') &&
             probe.size_bytes > getLargeMediaThresholdBytes()
           ) {
-            largeQueue.push({ probe, pos });
+            // Keeps its place in the row while the user is asked.
+            largeQueue.push({ probe, batch, pos: batch.next(340, 260) });
             continue;
           } else {
-            await ingestFileUriWithMode(probe, 'managed', pos);
+            await ingestFileUriWithMode(probe, 'managed', batch);
           }
         } catch {
           setNoticeError(t('notes.save_failed'));
@@ -3841,7 +3901,7 @@ export function CanvasViewportStage({
         setPendingLargeMediaQueue((prev) => [...prev, ...largeQueue]);
       }
     },
-    [ingestFileUriWithMode, insertBlock, t],
+    [ingestFileUriWithMode, insertBlock, startBatch, t],
   );
   importFileUrisAtRef.current = importFileUrisAt;
 
@@ -3873,22 +3933,15 @@ export function CanvasViewportStage({
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
     e.preventDefault();
-    for (let i = 0; i < files.length; i += 1) {
-      const file = files[i];
-      if (!file) continue;
-      const mime = file.type || 'application/octet-stream';
-      const kind = classifyMediaKind(mime, file.name);
-      if (kind === 'image' || kind === 'audio' || kind === 'video') {
-        trackImport(file
-          .arrayBuffer()
-          .then((buf) =>
-            ingestRawMediaBlob(new Uint8Array(buf), mime, file.name, {
-              wx: wx + i * 24,
-              wy: wy + i * 24,
-            }),
-          ));
+    const media = Array.from(files)
+      .map((file) => ({ file, mime: file.type || 'application/octet-stream' }))
+      .filter(({ file, mime }) => classifyMediaKind(mime, file.name) !== 'file');
+    const batch = startBatch({ wx, wy }, media.length);
+    trackImport((async () => {
+      for (const { file, mime } of media) {
+        await ingestRawMediaBlob(new Uint8Array(await file.arrayBuffer()), mime, file.name, batch);
       }
-    }
+    })());
   };
 
   /** Adds a clip to the page and selects it. `at` is where its top left corner goes. */
@@ -5577,7 +5630,7 @@ export function CanvasViewportStage({
             const item = pendingLargeMedia;
             setPendingLargeMediaQueue((prev) => prev.slice(1));
             if (choice === 'managed' || choice === 'linked') {
-              trackImport(ingestFileUriWithMode(item.probe, choice, item.pos));
+              trackImport(ingestFileUriWithMode(item.probe, choice, item.batch, item.pos));
             }
           }}
         />

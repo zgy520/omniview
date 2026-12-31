@@ -9,7 +9,36 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
 - 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)（`b6ee2636`）已提交至本地 `master`（未推送/未发布）；[画布行内代码与代码块重构](#phase2-inline-code-ux)已完成实施与自动化自测，待 Windows 人工 QA（`P2-60` 本地提交，未推送/未发布）。
-- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）、[包 C 性能](#phase2-canvas-performance)（`4bc3cf59`）与[包 B 视口与操作手感](#phase2-canvas-handling)已实施并自测，待 Windows 人工 QA。包 D（细节打磨）尚未批准。触屏操作经用户确认暂不实施。
+- 画布细节复审后的[包 A 内容防丢失](#phase2-canvas-content-safety)（`7bbb6188`）、[包 C 性能](#phase2-canvas-performance)（`4bc3cf59`）与[包 B 视口与操作手感](#phase2-canvas-handling)（`687980b3`）、[包 D 细节打磨](#phase2-canvas-details)均已实施并自测，待 Windows 人工 QA。触屏操作经用户确认暂不实施。
+
+<a id="phase2-canvas-details"></a>
+### P2-64 · 画布细节打磨 · 复审包 D（2026-12-31，自测通过，待 Windows 人工 QA）
+
+用户批准包 D 后实施（零新增依赖、零迁移、零 IPC 契约变更、零新增词条）。[人工复验](manual-qa.md#phase2-canvas-details)。
+
+| 编号 | 原来的问题 | 现在的行为 | 涉及文件 |
+| --- | --- | --- | --- |
+| D1 | 打开页面时的高度校正随平移一起保存，页面日期被改 | 没有编辑时只保存视口。校正后的高度随下次编辑写入 | `CanvasViewportStage.tsx` |
+| D2 | 居中与等距按 8 px 网格取整，块没有真正对齐 | 精确到 1 px | 同上 |
+| D3 | 曲线标签偏离曲线。相同连接点可重复连线，重叠后看不出 | 标签位于曲线中点，带底色描边，单击可选中连线。重复连线时选中原有的线 | `canvasGeometry.ts`、`CanvasEdgeLayer.tsx`、`CanvasViewportStage.tsx` |
+| D4 | 画布内搜索匹配文件地址，搜 `file` 命中所有文件卡片 | 只匹配文件名、标题和内容 | `blockRegistry.tsx` |
+| D5 | 从工具栏新建文字、从右键菜单新建文字或链接，未填写也会留下空块 | 未填写即移除，不产生保存和撤销记录 | `CanvasViewportStage.tsx` |
+| D6 | 多个文件错开 24 px 互相压住，撤销要逐个进行 | 每行四个排开，避开已有内容。整批选中，一次撤销 | `fileBlocks.ts`、`addFiles.ts`、`CanvasViewportStage.tsx` |
+| D7 | 切换主题后点阵颜色不变，平移后才更新 | 立即重绘 | `CanvasViewportStage.tsx` |
+| D8 | 每块有 5 个看不见的键盘停靠点，聚焦拖柄后方向键无效 | P2-62 已移除未选中块的停靠点。本包核对选中块聚焦拖柄后方向键可移动 | 仅用例 |
+
+- **自决细节**：
+  - D1 同时消除一处隐患：选择「不保存」关闭前若平移过画布，已放弃的编辑会随视口写入。
+  - D3 仅在起点、终点和两端连接点都相同时视为重复。反向连线和换一侧连接点仍可新增。
+  - D5 从工具栏或右键菜单新建的文字，撤销顺序不变：先去掉文字，再去掉块。拖出连线新建的便笺即使为空也保留。
+  - D6 单个文件仍放在鼠标所指位置。「添加到画布」改用同一排列规则，结果不变。
+- **契约与依赖**：无新增 Rust/npm 依赖、数据库迁移、IPC 命令或 DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动局限于按需加载的画布视图模块，不影响冷启动与纯查看路径。安装包体积未测量。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py`：通过，0 违规。
+  - 全量 Vitest：1911/1911 通过，新增 5 条。两条旧用例按新行为更新：居中结果不再取整到网格；新建后留空的文字块不再保留。
+  - 画布、笔记与摘录 E2E：51/51 通过，新增 `phase2-canvas-details`。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件。侧栏的笔记本搜索由引擎执行，是否匹配文件地址未核对。大视频在多文件导入中的预留位置只由代码保证，没有专门用例。P2-63 与本包之后未重测 P2-62 的性能数据。
 
 <a id="phase2-canvas-handling"></a>
 ### P2-63 · 画布视口与操作手感 · 复审包 B（2026-12-31，自测通过，待 Windows 人工 QA）

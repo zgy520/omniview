@@ -653,6 +653,38 @@ describe('P2-61 content that must not get lost', () => {
     await waitFor(() => expect([...stored.keys()]).toEqual(['a', 'c']));
   });
 
+  it('does not touch the notes of a page that is only looked at', async () => {
+    const heights = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!;
+    const observers: (() => void)[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(run: () => void) { observers.push(run); }
+      observe() {}
+      disconnect() {}
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 180 });
+    try {
+      stored.set('a', block('a'));
+      await openCanvas('only-looking');
+      const note = await screen.findByTestId('canvas-block-text');
+      act(() => observers.forEach((run) => run()));
+      fireEvent.wheel(screen.getByTestId('notes-canvas-stage'), { deltaY: 40 });
+      await waitFor(() => expect(notesClient.savePagePatch).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(notesClient.savePagePatch).mock.lastCall![0]).toMatchObject({
+        viewport: { y: -40 }, upsertBlocks: [], deleteBlockIds: [], upsertEdges: [], deleteEdgeIds: [],
+      });
+      expect(hasDirtyViews('all')).toBe(false);
+
+      // The measured height is stored with the next real edit.
+      fireEvent.mouseDown(note, { button: 0, shiftKey: true });
+      fireEvent.mouseUp(window, {});
+      fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'ArrowRight' });
+      save();
+      await waitFor(() => expect(stored.get('a')).toMatchObject({ x: 8, h: 180 }));
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'offsetHeight', heights);
+    }
+  });
+
   it('saves the last of several zoom steps', async () => {
     await openCanvas('zoom-steps');
     const stage = await screen.findByTestId('notes-canvas-stage');

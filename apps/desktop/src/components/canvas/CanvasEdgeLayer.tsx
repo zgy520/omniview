@@ -98,6 +98,16 @@ const CanvasEdge = memo(function CanvasEdge({ edge, from, to, selected, arrowId,
           textAnchor="middle"
           fontSize="11"
           fill="var(--ov-fg)"
+          // An outline in the page color keeps the text legible where the line runs through it.
+          stroke="var(--ov-bg)"
+          strokeWidth="4"
+          strokeLinejoin="round"
+          paintOrder="stroke"
+          style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            onSelect(edge.id);
+          }}
         >
           {edge.label}
         </text>

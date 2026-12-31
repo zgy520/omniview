@@ -846,6 +846,11 @@ export const canvas = [
         await move(at(40, 40));
         await ui.expect('and goes away with the pointer', "!id('canvas-block-drag-handle')");
       }
+      await ui.click(`${blocks}[1]`);
+      const x = await ui.read(`${blocks}[1].offsetLeft`);
+      await ui.read(`id('canvas-block-drag-handle', ${blocks}[1]).focus()`);
+      await ui.key('ArrowRight');
+      await ui.expect('with the drag handle focused, arrow keys move the block', `${blocks}[1].offsetLeft === ${x + 8}`);
     },
   },
   {
@@ -998,6 +1003,78 @@ export const canvas = [
       await pause(250);
       await wheel(code, 0, 60);
       await ui.expect('up and down over it moves the page', `${world2}[1] === ${before[1] - 60}`);
+    },
+  },
+  {
+    name: 'phase2-canvas-details',
+    checks: ['P2-64:1', 'P2-64:3', 'P2-64:5', 'P2-64:6', 'P2-64:7'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      const pageId = await ui.read("id('notes-canvas-stage').dataset.fileCanvas");
+      const load = () => ui.read(`window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`);
+      const pause = (ms) => ui.read(`new Promise(done => setTimeout(done, ${ms}))`);
+      const count = "all('[data-block-id]').length";
+
+      const ink = `(() => { const c = q('canvas', id('notes-canvas-stage')), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let best = [0, 0]; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > best[1]) best = [d[i], d[i + 3]]; return best[1] ? best[0] : -1; })()`;
+      await ui.expect('dots are dark on a light page', `(${ink}) >= 0 && (${ink}) < 100`);
+      await ui.ctrl(',');
+      await ui.click("id('settings-theme-dark')");
+      await ui.key('Escape');
+      await ui.expect('and light as soon as the page turns dark', `document.documentElement.dataset.theme === 'dark' && (${ink}) > 150`);
+
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.key('Escape');
+      await ui.expect('an empty note from the toolbar goes away', `${count} === 0 && !id('titlebar-dirty-dot')`);
+      for (const [item, field] of [['canvas-add-text', 'canvas-block-textarea'], ['canvas-add-link', 'canvas-link-url-input']]) {
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await app.send('Input.dispatchMouseEvent', { type, ...at(600, 300), button: 'right', clickCount: 1 });
+        }
+        await ui.hit('ctx-viewer-' + item);
+        await ui.wait(`active() === id('${field}')`);
+        await ui.key('Escape');
+        await ui.expect(`so does an empty one from the menu (${item})`, count + ' === 0');
+      }
+
+      const names = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt', 'f.txt'];
+      for (const name of names) await writeFile(join(app.dir, name), name);
+      app.pick('pick_file_uris', names.map((name) => app.fixture(name)));
+      await ui.hit('canvas-add-media-btn');
+      await ui.expect('six files stand side by side', `(() => { const r = all('[data-testid=canvas-block-file]').map(b => ({ x: b.offsetLeft, y: b.offsetTop, w: b.offsetWidth, h: b.offsetHeight }));
+        return r.length === 6 && r.every((a, i) => r.every((b, j) => i === j || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)); })()`);
+      await ui.expect('and are selected together', "visible(id('canvas-multi-align-bar'))");
+      await ui.read("id('notes-canvas-stage-root').focus()");
+      await ui.ctrl('z');
+      await ui.expect('one undo removes them all', count + ' === 0');
+
+      // A stored height that no longer fits, as after a change of fonts.
+      await ui.read(`window.__TAURI_INTERNALS__.invoke('notes_save_page_patch', ${JSON.stringify({
+        pageId, viewport: null, deleteBlockIds: [], deleteEdgeIds: [], sourceViewId: null,
+        upsertBlocks: [40, 400].map((y, i) => ({
+          id: 'look-' + i, page_id: pageId, block_type: 'text', x: 200, y, w: 240, h: 200, z_index: 1,
+          payload_json: JSON.stringify({ text: 'only looking ' + i, bg: 'default' }), attachment_ids: [], file_id: null, canonical_key: null,
+          source_uri: null, anchor_json: null, source_missing: false, fallback_text: null, schema_version: 1, updated_at: 1,
+        })),
+        upsertEdges: [{ id: 'look', page_id: pageId, from_block_id: 'look-0', to_block_id: 'look-1', from_port: 'right', to_port: 'right',
+          style_json: '{"curve":"bezier"}', label: 'depends on', updated_at: 1 }],
+      })})`);
+      await ui.wait(count + ' === 2');
+      await ui.expect('the label lies on the curve', `(() => { const p = id('canvas-edge-path'), m = p.getPointAtLength(p.getTotalLength() / 2), t = q('[data-edge-id] text');
+        return Math.hypot(m.x - t.getAttribute('x'), m.y - 6 - t.getAttribute('y')) < 3; })()`);
+      await ui.click("q('[data-edge-id] text')");
+      await ui.expect('and selects the connector', "visible(id('canvas-edge-end-to'))");
+      await ui.key('Escape');
+      await pause(1200);
+      const before = await load();
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at(800, 300), deltaX: 0, deltaY: 40 });
+      await pause(1600);
+      const after = await load();
+      if (after.viewport.y !== before.viewport.y - 40) throw Error('The view was not stored');
+      if (after.page.updated_at !== before.page.updated_at || JSON.stringify(after.blocks) !== JSON.stringify(before.blocks)) {
+        throw Error('Looking at a page changed it');
+      }
+      ui.steps.push('panning stores the view and leaves notes and date alone');
     },
   },
   {

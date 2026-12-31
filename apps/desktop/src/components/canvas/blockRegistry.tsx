@@ -14,6 +14,7 @@ import {
 import { ShapeBlock } from './blocks/ShapeBlock';
 import { TableBlock, type TableUndoHandle } from './blocks/TableBlock';
 import { VideoBlock } from './blocks/VideoBlock';
+import { fileDisplayName } from '../../utils/directoryUri';
 import { parseTablePayload } from './blockSchemas';
 import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
 
@@ -157,7 +158,8 @@ function genericFallbackSearchText(block: CanvasBlockDto): string {
 export function extractBlockSearchText(block: CanvasBlockDto): string {
   const parts: string[] = [];
   if (block.fallback_text) parts.push(block.fallback_text);
-  if (block.source_uri) parts.push(block.source_uri);
+  // Cards show the name of their file. Its address would match "file" on every one of them.
+  if (block.source_uri) parts.push(fileDisplayName(block.source_uri));
   const descriptor = registry.get(block.block_type);
   const extracted = descriptor?.extractSearchText
     ? descriptor.extractSearchText(block)
@@ -328,7 +330,7 @@ registerCanvasBlock({
 
 registerCanvasBlock({
   type: 'file',
-  extractSearchText: (block) => readJsonFields(block, ['title', 'uri']),
+  extractSearchText: (block) => readJsonFields(block, ['title']),
   render: (ctx) => (
     <FileCardBlock
       payloadJson={ctx.block.payload_json}

@@ -12,14 +12,11 @@ import { getLargeMediaThresholdBytes } from '../../services/phase2Prefs';
 import { isTauriRuntime } from '../../services/transport';
 import { classifyMediaKind } from './blockSchemas';
 import { makeId } from './canvasGeometry';
-import { fileBlockContent, type FileBlockContent } from './fileBlocks';
+import { createFlow, fileBlockContent, PICTURE_SLOT, type FileBlockContent } from './fileBlocks';
 
 /** Every picture is copied into the library, so one click must not take in a whole photo archive. */
 export const MAX_FILES_AT_ONCE = 100;
-const COLUMNS = 4;
 const GAP = 32;
-/** Pictures take their own shape once loaded, up to this size. */
-const PICTURE_SLOT = { w: 480, h: 420 };
 
 async function openPage(pageId: string | null, defaults: NotesDefaultTitles): Promise<NotePageSnapshot> {
   if (pageId) {
@@ -47,9 +44,9 @@ async function place(
   const page = await openPage(target, defaults);
   const pageId = page.page.id;
   let zIndex = page.blocks.reduce((max, block) => Math.max(max, block.z_index), 0);
-  let x = 80;
-  let y = page.blocks.length ? Math.ceil((Math.max(...page.blocks.map((b) => b.y + b.h)) + GAP) / 8) * 8 : 80;
-  let rowHeight = 0;
+  const next = createFlow(80, page.blocks.length
+    ? Math.ceil((Math.max(...page.blocks.map((b) => b.y + b.h)) + GAP) / 8) * 8
+    : 80);
   const blocks: CanvasBlockDto[] = [];
   let failed = 0;
   for (const uri of uris) {
@@ -60,20 +57,14 @@ async function place(
       failed += 1;
       continue;
     }
-    if (blocks.length > 0 && blocks.length % COLUMNS === 0) {
-      x = 80;
-      y += rowHeight + GAP;
-      rowHeight = 0;
-    }
     const slot = file.type === 'image' ? PICTURE_SLOT : file;
+    const { x, y } = next(slot.w, slot.h);
     blocks.push({
       id: makeId('blk'), page_id: pageId, block_type: file.type, x, y, w: file.w, h: file.h, z_index: ++zIndex,
       payload_json: JSON.stringify(file.payload), attachment_ids: file.attachmentIds,
       file_id: null, canonical_key: null, source_uri: file.uri, anchor_json: null, source_missing: false,
       fallback_text: null, schema_version: 1, updated_at: Date.now(),
     });
-    x += slot.w + GAP;
-    rowHeight = Math.max(rowHeight, slot.h);
   }
   if (blocks.length === 0) return null;
   await notesClient.savePagePatch({
