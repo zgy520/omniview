@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import type { CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot } from '../generated/core';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
-import { buildEdgePath } from '../components/canvas/canvasGeometry';
+import { buildEdgePath, portPoint, shapeHorizontalPortInset } from '../components/canvas/canvasGeometry';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import {
   buildClip,
@@ -575,6 +575,128 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     const saved = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)![0].upsertEdges[0]!;
     expect(saved.to_block_id).toBe('b');
     expect(saved.to_port).toBe('bottom');
+  });
+
+  it('draws preview above blocks, dims the reconnecting edge, and prevents duplicate reconnects (P2-69)', async () => {
+    const e1 = edge('e1', 'a', 'b');
+    const e2 = { ...edge('e2', 'a', 'b'), to_port: 'bottom' };
+    await openPage([block('a', 0, 0), block('b', 400, 0)], [e1, e2]);
+    const e1Group = document.querySelector<SVGGElement>('[data-edge-id="e1"]')!;
+    fireEvent.click(e1Group.querySelector('[data-testid="canvas-edge-path"]')!);
+
+    const endTo = screen.getByTestId('canvas-edge-end-to');
+    fireEvent.mouseDown(endTo, { button: 0, clientX: 400, clientY: 24 });
+    fireEvent.mouseMove(stage(), { clientX: 500, clientY: 48 });
+
+    // Preview lives in top-level overlay SVG above blocks.
+    const previewSvg = screen.getByTestId('canvas-edge-preview').closest('svg')!;
+    expect(Number(previewSvg.style.zIndex)).toBeGreaterThanOrEqual(1_000_000);
+    // Original edge is dimmed during reconnect.
+    expect(e1Group).toHaveAttribute('data-reconnecting', 'true');
+    expect(e1Group.getAttribute('opacity')).toBe('0.25');
+
+    // Release onto e2's exact endpoint -> avoids creating a duplicate and selects e2.
+    fireEvent.mouseUp(stage(), { clientX: 500, clientY: 48 });
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(2);
+    expect(e1Group).not.toHaveAttribute('data-reconnecting');
+    fireEvent.keyDown(root(), { key: 's', ctrlKey: true });
+    await waitFor(() => expect(notesClient.savePagePatch).not.toHaveBeenCalled());
+  });
+
+  it('focuses the canvas root when selecting an edge so Delete removes it immediately (P2-69)', async () => {
+    await openPage([block('a', 0, 0), block('b', 400, 0)], [edge('e1', 'a', 'b')]);
+    const titleInput = screen.getByTestId('canvas-page-title-input');
+    titleInput.focus();
+    expect(document.activeElement).toBe(titleInput);
+
+    fireEvent.click(screen.getByTestId('canvas-edge-path'));
+    expect(document.activeElement).toBe(root());
+    fireEvent.keyDown(root(), { key: 'Delete' });
+    expect(screen.queryAllByTestId('canvas-edge-path')).toHaveLength(0);
+  });
+
+  it('places left and right ports on the sloped edges of triangles and parallelograms (P2-69)', async () => {
+    const tri = block('tri', 100, 100, {
+      block_type: 'shape',
+      w: 200,
+      h: 120,
+      payload_json: JSON.stringify({ kind: 'triangle', text: '', color: 'default', filled: false }),
+    });
+    const para = block('para', 400, 100, {
+      block_type: 'shape',
+      w: 200,
+      h: 120,
+      payload_json: JSON.stringify({ kind: 'parallelogram', text: '', color: 'default', filled: false }),
+    });
+    expect(portPoint(tri, 'left')).toEqual({ x: 150, y: 160 });
+    expect(portPoint(tri, 'right')).toEqual({ x: 250, y: 160 });
+    const paraInset = shapeHorizontalPortInset(para);
+    expect(paraInset).toBeGreaterThan(10);
+    expect(portPoint(para, 'left')).toEqual({ x: 400 + paraInset, y: 160 });
+    expect(portPoint(para, 'right')).toEqual({ x: 600 - paraInset, y: 160 });
+
+    await openPage([tri]);
+    fireEvent.mouseDown(byId('tri'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    const leftPort = byId('tri').querySelector<HTMLElement>('[data-testid="canvas-block-port-left"]')!;
+    const rightPort = byId('tri').querySelector<HTMLElement>('[data-testid="canvas-block-port-right"]')!;
+    expect(leftPort.style.left).toBe('42px');
+    expect(rightPort.style.left).toBe('142px');
+  });
+
+  it('copies the effective solid border from a connected plain text block (P2-69)', async () => {
+    await openPage([block('a', 0, 0), block('b', 360, 0), block('c', 0, 200)], [edge('e1', 'a', 'b')]);
+    await pick(openMenu('a'), 'canvas-block-copy-style');
+    await pick(openMenu('c'), 'canvas-block-paste-style');
+    expect(byId('c').style.borderStyle).toBe('solid');
+  });
+
+  it('connects to a sibling frame border while keeping enclosing frame interior free (P2-69)', async () => {
+    const outer = block('outer', 0, 0, {
+      block_type: 'frame',
+      w: 360,
+      h: 260,
+      payload_json: JSON.stringify({ title: 'Outer' }),
+    });
+    const sibling = block('sibling', 480, 0, {
+      block_type: 'frame',
+      w: 240,
+      h: 200,
+      payload_json: JSON.stringify({ title: 'Sibling' }),
+    });
+    await openPage([outer, block('src', 40, 40), sibling]);
+    fireEvent.mouseDown(byId('src'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    const rightPort = byId('src').querySelector('[data-testid="canvas-block-port-right"]')!;
+
+    // Drag onto sibling frame's left border -> shows 4 anchors and attaches to sibling frame.
+    fireEvent.mouseDown(rightPort, { button: 0, clientX: 240, clientY: 64 });
+    fireEvent.mouseMove(stage(), { clientX: 482, clientY: 100 });
+    expect(screen.getByTestId('canvas-edge-target-ring')).toHaveAttribute('data-target-block-id', 'sibling');
+    expect(screen.getByTestId('canvas-edge-target-port-left')).toHaveAttribute('data-active', 'true');
+    fireEvent.mouseUp(stage(), { clientX: 482, clientY: 100 });
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(1);
+    expect(texts()).toHaveLength(1);
+
+    // Drag onto enclosing outer frame's empty interior -> spawns a note instead of snapping to outer frame.
+    const nextRightPort = byId('src').querySelector('[data-testid="canvas-block-port-right"]')!;
+    fireEvent.mouseDown(nextRightPort, { button: 0, clientX: 240, clientY: 64 });
+    fireEvent.mouseMove(stage(), { clientX: 280, clientY: 180 });
+    expect(screen.queryByTestId('canvas-edge-target-ring')).toBeNull();
+    fireEvent.mouseUp(stage(), { clientX: 280, clientY: 180 });
+    expect(texts()).toHaveLength(2);
+  });
+
+  it('opens an inline label editor when double-clicking a connector (P2-69)', async () => {
+    await openPage([block('a', 0, 0), block('b', 400, 0)], [edge('e1', 'a', 'b')]);
+    fireEvent.doubleClick(screen.getByTestId('canvas-edge-path'));
+    const input = await screen.findByTestId('canvas-edge-inline-label-input');
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: 'Leads to' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.queryByTestId('canvas-edge-inline-label-input')).toBeNull();
+    expect(document.activeElement).toBe(root());
+    expect(document.querySelector('[data-edge-id="e1"] text')?.textContent).toBe('Leads to');
   });
 
   it('skips enclosing frame and line shapes when dropping a connector (Package C)', async () => {

@@ -1800,6 +1800,27 @@ export const canvas = [
           const b = all('[data-testid=canvas-block-shape]')[1].getBoundingClientRect();
           return Math.abs(endTo.left + endTo.width / 2 - (b.left + b.width / 2)) < 4 && Math.abs(endTo.top + endTo.height / 2 - b.top) < 4;
         })()`);
+
+      // P2-69: double-click connector edits label inline, and Delete removes the selected connector.
+      const edgeMid = await ui.read(`(() => {
+        const p = all('[data-testid=canvas-edge-path]')[2];
+        const m = p.getPointAtLength(p.getTotalLength() / 2);
+        const s = p.ownerSVGElement.getBoundingClientRect();
+        return { x: s.left + m.x, y: s.top + m.y };
+      })()`);
+      await mouse('mouseMoved', edgeMid, 0);
+      await mouse('mousePressed', edgeMid, 1);
+      await mouse('mouseReleased', edgeMid, 0);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: edgeMid.x, y: edgeMid.y, button: 'left', buttons: 1, clickCount: 2, modifiers: 0 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: edgeMid.x, y: edgeMid.y, button: 'left', buttons: 0, clickCount: 2, modifiers: 0 });
+      await ui.wait(`visible(id('canvas-edge-inline-label-input')) && active() === id('canvas-edge-inline-label-input')`);
+      await ui.type('Flow');
+      await ui.key('Enter');
+      await ui.expect('inline label saved and editor closed',
+        `!id('canvas-edge-inline-label-input') && Array.from(all('[data-edge-id] text')).some(t => text(t) === 'Flow')`);
+      await ui.key('Delete');
+      await ui.expect('selected connector deleted via Delete key',
+        `all('[data-testid=canvas-edge-path]').length === 2`);
     },
   },
   {

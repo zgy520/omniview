@@ -13,6 +13,30 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 笔记文字块：[结构化存储与编辑内核](#phase2-note-documents)已实施并自测，待 Windows 人工 QA。旧文字块按用户决定不转换。
 - 画布连线：[目标锚点显现与磁吸预览](#phase2-canvas-connector-anchors)已实施并自测，待 Windows 人工 QA。
 - 连线文本框：[默认圆角卡片线框](#phase2-canvas-connected-text-border)已实施并自测，待 Windows 人工 QA。
+- 连线细节收口：[预览层级、重连去重、斜边锚点、分区框目标与就地标签](#phase2-canvas-connector-polish)已实施并自测，待 Windows 人工 QA。
+
+<a id="phase2-canvas-connector-polish"></a>
+### P2-69 · 画布连线渲染、几何、焦点与交互细节收口（2026-12-31，自测通过，待 Windows 人工 QA）
+
+集中修复连线与样式排查出的 7 项细节（零新增依赖、零迁移、零 IPC 变更、零新增词条），[人工复验](manual-qa.md#phase2-canvas-connector-polish)。
+
+| 编号 | 原来 | 现在 | 涉及文件 |
+| --- | --- | --- | --- |
+| 1 | 拖线预览位于底层 SVG，被经过的组件遮挡 | 拆分 `CanvasEdgePreviewLayer` 到顶层 SVG（`zIndex: 1_000_000`），全程不被遮挡 | `CanvasEdgeLayer.tsx`、`CanvasViewportStage.tsx` |
+| 2 | 重连时原线 100% 实显且可重连成重叠线 | 重连期间原线压淡（`opacity: 0.25`）；松手命中已有同起止锚点连线时选中原线不制造重复 | `CanvasEdgeLayer.tsx`、`CanvasViewportStage.tsx` |
+| 3 | 点选连线后焦点未回到画布，按 `Delete` 无响应 | `selectEdge` 同步聚焦 `rootRef.current` | `CanvasViewportStage.tsx` |
+| 4 | 三角形与平行四边形左右锚点悬在矩形外框上 | 新增 `shapeHorizontalPortInset` / `portOffset`，锚点按钮与连线端点同时贴紧斜边 | `canvasGeometry.ts`、`CanvasPorts.tsx`、`CanvasViewportStage.tsx` |
+| 5 | 样式刷复制自动显框的连线文本框会读成 `'none'` | `copyStyle` 按 `effectiveTextBorderStyle` 取值，粘贴不再抹掉边框 | `canvasStyleClipboard.ts`、`CanvasViewportStage.tsx` |
+| 6 | 分区框不能作为连线终点 | 靠近非包裹起点的分区框边框或任意分区框锚点磁吸圈时显示 4 锚点并可吸附连线；框内空白仍用于内部组件或新建便笺 | `canvasGeometry.ts`、`CanvasViewportStage.tsx` |
+| 7 | 起点圆点偏淡；连线标签只能去顶部小框编辑 | 加深起点锚点描边并悬停高亮（保持 `16×16` 热区）；双击连线或标签在曲线中点弹出 `CanvasEdgeInlineLabelEditor` 就地编辑 | `CanvasPorts.tsx`、`CanvasEdgeLayer.tsx`、`CanvasViewportStage.tsx` |
+
+- **ADR-010** 01/04/07/10/14/15/16：改动全部局限于按需加载的画布视图模块，保持 P2-62 拖动/选中期间无关块零重渲染，不影响冷启动与纯查看路径（安装包体积未单独重测）。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：通过（exit 0）。
+  - `python tests/scripts/check_architecture.py`：通过（0 违规）。
+  - Vitest（`canvasObjectOps`、`canvasPerformance`、`canvasOneNoteUx`、`notesMediaBlocks`）：4/4 文件，93/93 通过（含新增 6 条 P2-69 用例及 P2-62 性能断言）。
+  - E2E：6/6 通过——`phase2-canvas-selection-zoom`、`phase2-canvas-grips-on-demand`、`phase2-canvas-details`、`phase2-canvas-frames-and-shapes`、`phase2-text-port-resize` 首轮通过；`phase2-canvas-connectors` 修正为双击开阔处的贝塞尔连线中点后通过（`2051 ms`）。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件；未运行全量 Vitest/E2E；未做 Windows WebView2 真机手感复验。
 
 <a id="phase2-canvas-connected-text-border"></a>
 ### P2-68 · 连线文本框默认线框（2026-12-31，自测通过，待 Windows 人工 QA）

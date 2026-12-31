@@ -1,4 +1,5 @@
-import { memo, useId, type MouseEvent } from 'react';
+import { memo, useEffect, useId, useRef, type MouseEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
 import { canvasColor, parseEdgeStyle, strokeWidthToPx, svgDashArray, type EdgeCurveKind } from './blockSchemas';
 import { buildEdgePath, PORT_SIDES, portPoint, type PortSide } from './canvasGeometry';
@@ -12,6 +13,7 @@ export interface CanvasEdgePreview {
   toPort?: PortSide;
   curve?: EdgeCurveKind;
   target?: { block: CanvasBlockDto; port: PortSide };
+  reconnectEdgeId?: string;
 }
 
 export type EdgeEnd = 'from' | 'to';
@@ -21,8 +23,9 @@ export interface CanvasEdgeLayerProps {
   edges: CanvasEdgeDto[];
   blockMap: Map<string, CanvasBlockDto>;
   selectedEdgeId: string | null;
-  edgePreview: CanvasEdgePreview | null;
+  reconnectingEdgeId?: string | null;
   onSelectEdge: (edgeId: string) => void;
+  onEditEdgeLabel?: (edgeId: string) => void;
 }
 
 interface EdgeProps {
@@ -30,12 +33,23 @@ interface EdgeProps {
   from: CanvasBlockDto;
   to: CanvasBlockDto;
   selected: boolean;
+  reconnecting: boolean;
   arrowId: string;
   onSelect: (edgeId: string) => void;
+  onEditLabel?: (edgeId: string) => void;
 }
 
 /** One connector. Moving a block only redraws those attached to it. */
-const CanvasEdge = memo(function CanvasEdge({ edge, from, to, selected, arrowId, onSelect }: EdgeProps) {
+const CanvasEdge = memo(function CanvasEdge({
+  edge,
+  from,
+  to,
+  selected,
+  reconnecting,
+  arrowId,
+  onSelect,
+  onEditLabel,
+}: EdgeProps) {
   const p1 = portPoint(from, edge.from_port);
   const p2 = portPoint(to, edge.to_port);
   const style = parseEdgeStyle(edge.style_json);
@@ -53,7 +67,11 @@ const CanvasEdge = memo(function CanvasEdge({ edge, from, to, selected, arrowId,
   const width = baseWidth + (selected ? 1 : 0);
   const dashArray = svgDashArray(style.strokeStyle ?? 'solid', width);
   return (
-    <g data-edge-id={edge.id}>
+    <g
+      data-edge-id={edge.id}
+      opacity={reconnecting ? 0.25 : undefined}
+      data-reconnecting={reconnecting ? 'true' : undefined}
+    >
       {style.arrows !== 'none' && (
         <marker
           id={arrowId}
@@ -78,6 +96,10 @@ const CanvasEdge = memo(function CanvasEdge({ edge, from, to, selected, arrowId,
           ev.stopPropagation();
           onSelect(edge.id);
         }}
+        onDoubleClick={(ev) => {
+          ev.stopPropagation();
+          onEditLabel?.(edge.id);
+        }}
       />
       <path
         data-testid="canvas-edge-path"
@@ -93,6 +115,10 @@ const CanvasEdge = memo(function CanvasEdge({ edge, from, to, selected, arrowId,
         onClick={(ev) => {
           ev.stopPropagation();
           onSelect(edge.id);
+        }}
+        onDoubleClick={(ev) => {
+          ev.stopPropagation();
+          onEditLabel?.(edge.id);
         }}
       />
       {edge.label && (
@@ -112,6 +138,10 @@ const CanvasEdge = memo(function CanvasEdge({ edge, from, to, selected, arrowId,
             ev.stopPropagation();
             onSelect(edge.id);
           }}
+          onDoubleClick={(ev) => {
+            ev.stopPropagation();
+            onEditLabel?.(edge.id);
+          }}
         >
           {edge.label}
         </text>
@@ -125,8 +155,9 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
   edges,
   blockMap,
   selectedEdgeId,
-  edgePreview,
+  reconnectingEdgeId,
   onSelectEdge,
+  onEditEdgeLabel,
 }: CanvasEdgeLayerProps) {
   const scopeId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   return (
@@ -147,53 +178,133 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
             from={from}
             to={to}
             selected={selectedEdgeId === edge.id}
+            reconnecting={reconnectingEdgeId === edge.id}
             arrowId={`ov-arrow-${scopeId}-${pageId}-${edge.id}`}
             onSelect={onSelectEdge}
+            onEditLabel={onEditEdgeLabel}
           />
         );
       })}
-      {edgePreview && Math.hypot(edgePreview.x2 - edgePreview.x1, edgePreview.y2 - edgePreview.y1) >= 4 && (() => {
-        const previewArrowId = `ov-preview-arrow-${scopeId}`;
-        const snapped = Boolean(edgePreview.target);
-        const d = edgePreview.target
-          ? buildEdgePath(
-              { x: edgePreview.x1, y: edgePreview.y1 },
-              { x: edgePreview.x2, y: edgePreview.y2 },
-              edgePreview.curve ?? 'bezier',
-              edgePreview.fromPort,
-              edgePreview.toPort ?? 'left',
-            ).d
-          : `M ${edgePreview.x1} ${edgePreview.y1} L ${edgePreview.x2} ${edgePreview.y2}`;
-        return (
-          <g>
-            <marker
-              id={previewArrowId}
-              markerUnits="userSpaceOnUse"
-              markerWidth="14"
-              markerHeight="10"
-              viewBox="0 0 10 7"
-              refX="9"
-              refY="3.5"
-              orient="auto"
-            >
-              <polygon points="0 0, 10 3.5, 0 7" fill="var(--ov-log-info)" />
-            </marker>
-            <path
-              data-testid="canvas-edge-preview"
-              data-snapped={snapped ? 'true' : 'false'}
-              d={d}
-              fill="none"
-              stroke="var(--ov-log-info)"
-              strokeWidth={snapped ? 2 : 1.5}
-              strokeDasharray={snapped ? '6 3' : '5 4'}
-              markerEnd={`url(#${previewArrowId})`}
-            />
-          </g>
-        );
-      })()}
     </svg>
   );
 });
+
+export interface CanvasEdgePreviewLayerProps {
+  edgePreview: CanvasEdgePreview;
+}
+
+/** Top-level overlay SVG so dragged connector previews stay visible above all blocks. */
+export function CanvasEdgePreviewLayer({ edgePreview }: CanvasEdgePreviewLayerProps) {
+  const scopeId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (Math.hypot(edgePreview.x2 - edgePreview.x1, edgePreview.y2 - edgePreview.y1) < 4) return null;
+  const previewArrowId = `ov-preview-arrow-${scopeId}`;
+  const snapped = Boolean(edgePreview.target);
+  const d = edgePreview.target
+    ? buildEdgePath(
+        { x: edgePreview.x1, y: edgePreview.y1 },
+        { x: edgePreview.x2, y: edgePreview.y2 },
+        edgePreview.curve ?? 'bezier',
+        edgePreview.fromPort,
+        edgePreview.toPort ?? 'left',
+      ).d
+    : `M ${edgePreview.x1} ${edgePreview.y1} L ${edgePreview.x2} ${edgePreview.y2}`;
+  return (
+    <svg
+      width="1"
+      height="1"
+      style={{ overflow: 'visible', zIndex: 1_000_000 }}
+      className="pointer-events-none absolute inset-0"
+    >
+      <g>
+        <marker
+          id={previewArrowId}
+          markerUnits="userSpaceOnUse"
+          markerWidth="14"
+          markerHeight="10"
+          viewBox="0 0 10 7"
+          refX="9"
+          refY="3.5"
+          orient="auto"
+        >
+          <polygon points="0 0, 10 3.5, 0 7" fill="var(--ov-log-info)" />
+        </marker>
+        <path
+          data-testid="canvas-edge-preview"
+          data-snapped={snapped ? 'true' : 'false'}
+          d={d}
+          fill="none"
+          stroke="var(--ov-log-info)"
+          strokeWidth={snapped ? 2 : 1.5}
+          strokeDasharray={snapped ? '6 3' : '5 4'}
+          markerEnd={`url(#${previewArrowId})`}
+        />
+      </g>
+    </svg>
+  );
+}
+
+export interface CanvasEdgeInlineLabelEditorProps {
+  edge: CanvasEdgeDto;
+  blockMap: Map<string, CanvasBlockDto>;
+  onChange: (label: string) => void;
+  onClose: () => void;
+}
+
+/** Inline label editor positioned at the connector curve midpoint on double-click. */
+export function CanvasEdgeInlineLabelEditor({
+  edge,
+  blockMap,
+  onChange,
+  onClose,
+}: CanvasEdgeInlineLabelEditorProps) {
+  const { t } = useTranslation('common');
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    inputRef.current?.focus({ preventScroll: true });
+    inputRef.current?.select();
+  }, [edge.id]);
+  const from = blockMap.get(edge.from_block_id);
+  const to = blockMap.get(edge.to_block_id);
+  if (!from || !to) return null;
+  const style = parseEdgeStyle(edge.style_json);
+  const { midX, midY } = buildEdgePath(
+    portPoint(from, edge.from_port),
+    portPoint(to, edge.to_port),
+    style.curve ?? 'bezier',
+    edge.from_port,
+    edge.to_port,
+  );
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      data-testid="canvas-edge-inline-label-input"
+      aria-label={t('notes.edge_label_placeholder')}
+      placeholder={t('notes.edge_label_placeholder')}
+      value={edge.label ?? ''}
+      onChange={(ev) => onChange(ev.target.value)}
+      onMouseDown={(ev) => ev.stopPropagation()}
+      onClick={(ev) => ev.stopPropagation()}
+      onDoubleClick={(ev) => ev.stopPropagation()}
+      onBlur={onClose}
+      onKeyDown={(ev) => {
+        if (ev.nativeEvent.isComposing) return;
+        if (ev.key === 'Enter' || ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onClose();
+        }
+      }}
+      style={{
+        left: midX,
+        top: midY,
+        zIndex: 1_000_002,
+        transform: 'translate(-50%, -50%) scale(var(--canvas-grip-scale, 1))',
+      }}
+      className="pointer-events-auto absolute h-6 w-36 rounded-full border border-[var(--ov-log-info)] bg-[var(--ov-popover-bg)] px-2.5 text-center text-[11px] text-[var(--ov-fg)] shadow-md outline-none"
+    />
+  );
+}
 
 export interface CanvasEdgeTargetOverlayProps {
   target: { block: CanvasBlockDto; port: PortSide };

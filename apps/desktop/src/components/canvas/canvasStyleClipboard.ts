@@ -1,30 +1,30 @@
 import type { CanvasBlockDto } from '../../generated/core';
 import { parseFramePayload, parseShapePayload, patchJson } from './blockSchemas';
-import { parseTextPayload } from './textPayload';
+import { effectiveTextBorderStyle, parseTextPayload } from './textPayload';
 
 type Style = Record<string, unknown>;
 
 /** The looks of a block, without its content. Null for blocks that have none to copy. */
-function styleOf(block: CanvasBlockDto): Style | null {
+function styleOf(block: CanvasBlockDto, connected = false): Style | null {
   if (block.block_type === 'text') {
+    const parsed = parseTextPayload(block.payload_json);
     const {
       bg,
       fontFamily,
       fontSize,
       textAlign,
       verticalAlign,
-      borderStyle,
       borderColor,
       borderWidth,
       cornerStyle,
-    } = parseTextPayload(block.payload_json);
+    } = parsed;
     return {
       bg,
       fontFamily,
       fontSize,
       textAlign,
       verticalAlign,
-      borderStyle,
+      borderStyle: effectiveTextBorderStyle(parsed, connected),
       borderColor,
       borderWidth,
       cornerStyle,
@@ -51,8 +51,8 @@ export function hasStyle(block: CanvasBlockDto): boolean {
   return styleOf(block) !== null;
 }
 
-export function copyStyle(block: CanvasBlockDto): void {
-  copied = styleOf(block);
+export function copyStyle(block: CanvasBlockDto, opts?: { connected?: boolean }): void {
+  copied = styleOf(block, Boolean(opts?.connected));
 }
 
 /** The payload of `block` with the copied looks it can take, or null when there are none. */

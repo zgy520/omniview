@@ -80,7 +80,9 @@ import {
 } from './canvasGeometry';
 import {
   CanvasEdgeHandles,
+  CanvasEdgeInlineLabelEditor,
   CanvasEdgeLayer,
+  CanvasEdgePreviewLayer,
   CanvasEdgeTargetOverlay,
   type CanvasEdgePreview,
   type EdgeEnd,
@@ -417,6 +419,10 @@ export function CanvasViewportStage({
   const [stageSize, setStageSize] = useState({ w: 1200, h: 720 });
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(() => new Set());
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [editingEdgeLabelId, setEditingEdgeLabelId] = useState<string | null>(null);
+  useEffect(() => {
+    setEditingEdgeLabelId((cur) => (cur && cur === selectedEdgeId ? cur : null));
+  }, [selectedEdgeId]);
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState(pageTitle ?? pageSnapshot.page.title);
   const [titleEditing, setTitleEditing] = useState(false);
@@ -2048,6 +2054,14 @@ export function CanvasViewportStage({
     setEditingBlockId(null);
     setSelectedEdgeId(edgeId);
     setSelectedBlockIds(new Set());
+    rootRef.current?.focus({ preventScroll: true });
+  }, []);
+  const editEdgeLabel = useCallback((edgeId: string) => {
+    discardEphemeralBlockIfEmptyRef.current();
+    setEditingBlockId(null);
+    setSelectedEdgeId(edgeId);
+    setSelectedBlockIds(new Set());
+    setEditingEdgeLabelId(edgeId);
   }, []);
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null),
@@ -3001,6 +3015,7 @@ export function CanvasViewportStage({
         point: { x: cur.wx, y: cur.wy },
         candidates,
         excludeBlockId: source.id,
+        sourceBlock: source,
         snapRadius,
         compareOrder: (a, b) => spatialRef.current.compare(b, a),
         fallbackOrigin,
@@ -3021,6 +3036,7 @@ export function CanvasViewportStage({
           toPort: effectiveFromPort,
           curve: drag.reconnect.curve,
           target: hit ? { block: hit.block, port: hit.port } : undefined,
+          reconnectEdgeId: drag.reconnect.edgeId,
         });
       } else {
         setEdgePreview({
@@ -3032,6 +3048,7 @@ export function CanvasViewportStage({
           toPort: hit?.port,
           curve: drag.reconnect?.curve ?? 'bezier',
           target: hit ? { block: hit.block, port: hit.port } : undefined,
+          reconnectEdgeId: drag.reconnect?.edgeId,
         });
       }
     }
@@ -3150,6 +3167,7 @@ export function CanvasViewportStage({
             point: { x: cur.wx, y: cur.wy },
             candidates,
             excludeBlockId: source.id,
+            sourceBlock: source,
             snapRadius,
             compareOrder: (a, b) => spatialRef.current.compare(b, a),
             fallbackOrigin,
@@ -3163,6 +3181,26 @@ export function CanvasViewportStage({
         const { edgeId, end, origBlockId, origPort } = drag.reconnect;
         const changed = Boolean(hit && (hit.block.id !== origBlockId || hit.port !== origPort));
         if (hit && source && hit.block.id !== source.id && movedPx >= (changed ? 8 : 24)) {
+          const curEdge = edgesRef.current.find((ed) => ed.id === edgeId);
+          if (curEdge) {
+            const nextFromId = end === 'from' ? hit.block.id : curEdge.from_block_id;
+            const nextToId = end === 'to' ? hit.block.id : curEdge.to_block_id;
+            const nextFromPort = end === 'from' ? hit.port : curEdge.from_port;
+            const nextToPort = end === 'to' ? hit.port : curEdge.to_port;
+            const duplicate = edgesRef.current.find(
+              (ed) =>
+                ed.id !== edgeId &&
+                ed.from_block_id === nextFromId &&
+                ed.to_block_id === nextToId &&
+                ed.from_port === nextFromPort &&
+                ed.to_port === nextToPort,
+            );
+            if (duplicate) {
+              setSelectedEdgeId(duplicate.id);
+              setEdgePreview(null);
+              return;
+            }
+          }
           pushHistory();
           commitEdges((prev) =>
             prev.map((ed) =>
@@ -3545,7 +3583,7 @@ export function CanvasViewportStage({
             id: 'canvas-block-copy-style',
             label: t('notes.ctx_copy_style'),
             objectOnly: true,
-            run: () => copyStyle(block),
+            run: () => copyStyle(block, { connected: connectedBlockIds.has(block.id) }),
           });
         }
         if (blocksRef.current.some((b) => targetIds.has(b.id) && applyCopiedStyle(b))) {
@@ -4142,7 +4180,7 @@ export function CanvasViewportStage({
     if ((e.ctrlKey || e.metaKey) && e.altKey && !inEditable && selectedBlockIds.size > 0) {
       if (e.code === 'KeyC') {
         const source = blocksRef.current.find((b) => selectedBlockIds.has(b.id) && hasStyle(b));
-        if (source) copyStyle(source);
+        if (source) copyStyle(source, { connected: connectedBlockIds.has(source.id) });
         e.preventDefault();
         return;
       }
@@ -4265,7 +4303,15 @@ export function CanvasViewportStage({
       fromPort: fixedPort,
       reconnect: { edgeId: edge.id, end, curve, origBlockId, origPort },
     };
-    setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y, fromPort: fixedPort, curve });
+    setEdgePreview({
+      x1: p.x,
+      y1: p.y,
+      x2: p.x,
+      y2: p.y,
+      fromPort: fixedPort,
+      curve,
+      reconnectEdgeId: edge.id,
+    });
   };
 
   const beginResize = useCallback((e: React.MouseEvent, block: CanvasBlockDto, handle: ResizeHandle) => {
@@ -4824,7 +4870,7 @@ export function CanvasViewportStage({
               onStart={(ev, handle) => live.current.beginResize(ev, block, handle)}
             />
           )}
-          {ports && <CanvasPorts onStart={(ev, side) => beginConnect(ev, block, side)} />}
+          {ports && <CanvasPorts block={block} onStart={(ev, side) => beginConnect(ev, block, side)} />}
         </CanvasFrame>
       );
     }
@@ -5015,7 +5061,7 @@ export function CanvasViewportStage({
         )}
 
         {/* The middle of each edge starts a connector, even over the text width grip. */}
-        {!isLine && ports && <CanvasPorts onStart={(ev, side) => beginConnect(ev, block, side)} />}
+        {!isLine && ports && <CanvasPorts block={block} onStart={(ev, side) => beginConnect(ev, block, side)} />}
       </div>
     );
   }, [beginConnect, renderContent, t]);
@@ -5354,8 +5400,9 @@ export function CanvasViewportStage({
             edges={edges}
             blockMap={blockMap}
             selectedEdgeId={selectedEdgeId}
-            edgePreview={edgePreview}
+            reconnectingEdgeId={edgePreview?.reconnectEdgeId ?? null}
             onSelectEdge={selectEdge}
+            onEditEdgeLabel={editEdgeLabel}
           />
 
           {visibleBlocks.map((block) => {
@@ -5416,7 +5463,19 @@ export function CanvasViewportStage({
               onStart={(ev, end) => beginReconnect(ev, selectedEdge, end)}
             />
           )}
+          {edgePreview && <CanvasEdgePreviewLayer edgePreview={edgePreview} />}
           {edgePreview?.target && <CanvasEdgeTargetOverlay target={edgePreview.target} />}
+          {selectedEdge && editingEdgeLabelId === selectedEdge.id && (
+            <CanvasEdgeInlineLabelEditor
+              edge={selectedEdge}
+              blockMap={blockMap}
+              onChange={(label) => updateSelectedEdge({ label })}
+              onClose={() => {
+                setEditingEdgeLabelId(null);
+                rootRef.current?.focus({ preventScroll: true });
+              }}
+            />
+          )}
         </div>
 
         {blocks.length === 0 && (

@@ -1,6 +1,6 @@
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
-import { isBlockLocked, isLineShape, parseShapePayload, type EdgeCurveKind } from './blockSchemas';
-import { isFrame } from './canvasFrames';
+import { isBlockLocked, isLineShape, parseShapePayload, strokeWidthToPx, type EdgeCurveKind } from './blockSchemas';
+import { isFrame, rectContains } from './canvasFrames';
 import type { WorldRect } from './spatialIndex';
 
 export const MIN_ZOOM = 0.1;
@@ -357,19 +357,43 @@ export interface EdgeDropTarget {
  * Resolves the connectable target block and anchor side for a connector drop/preview point.
  * Used by both drag-move preview and drag-up commit so preview and final attachment match.
  */
+function distToSegment(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 0) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
 export function resolveEdgeDropTarget(args: {
   point: { x: number; y: number };
   candidates: readonly CanvasBlockDto[];
   excludeBlockId: string;
+  sourceBlock?: CanvasBlockDto;
   snapRadius: number;
   compareOrder: (a: CanvasBlockDto, b: CanvasBlockDto) => number;
   fallbackOrigin?: { x: number; y: number };
 }): EdgeDropTarget | null {
-  const { point, candidates, excludeBlockId, snapRadius, compareOrder, fallbackOrigin } = args;
-  const connectable = candidates
+  const {
+    point,
+    candidates,
+    excludeBlockId,
+    sourceBlock,
+    snapRadius,
+    compareOrder,
+    fallbackOrigin,
+  } = args;
+  const nonLine = candidates
     .filter((b) => {
       if (b.id === excludeBlockId) return false;
-      if (isFrame(b)) return false;
       if (b.block_type === 'shape' && isLineShape(parseShapePayload(b.payload_json).kind)) {
         return false;
       }
@@ -377,8 +401,11 @@ export function resolveEdgeDropTarget(args: {
     })
     .sort(compareOrder);
 
-  // Pass 1: pointer is inside a connectable block.
-  for (const b of connectable) {
+  const solidBlocks = nonLine.filter((b) => !isFrame(b));
+  const frameBlocks = nonLine.filter((b) => isFrame(b));
+
+  // Pass 1: pointer is inside a connectable non-frame block (inner blocks always win over frames).
+  for (const b of solidBlocks) {
     if (point.x < b.x || point.x > b.x + b.w || point.y < b.y || point.y > b.y + b.h) continue;
     const cx = b.x + b.w / 2;
     const cy = b.y + b.h / 2;
@@ -406,19 +433,44 @@ export function resolveEdgeDropTarget(args: {
     return { block: b, port, point: portPoint(b, port) };
   }
 
-  // Pass 2: outer magnetic halo around the four circular anchors.
-  let best: { block: CanvasBlockDto; side: PortSide; point: { x: number; y: number }; dist: number } | null = null;
-  for (const b of connectable) {
+  // Pass 2a: outer magnetic halo around circular anchors (solid blocks and frames).
+  let bestAnchor: { block: CanvasBlockDto; side: PortSide; point: { x: number; y: number }; dist: number } | null = null;
+  for (const b of [...solidBlocks, ...frameBlocks]) {
     for (const side of PORT_SIDES) {
       const p = portPoint(b, side);
       const dist = Math.hypot(point.x - p.x, point.y - p.y);
-      if (dist <= snapRadius && (!best || dist < best.dist)) {
-        best = { block: b, side, point: p, dist };
+      if (dist <= snapRadius && (!bestAnchor || dist < bestAnchor.dist)) {
+        bestAnchor = { block: b, side, point: p, dist };
       }
     }
   }
-  if (!best) return null;
-  return { block: best.block, port: best.side, point: best.point };
+  if (bestAnchor) {
+    return { block: bestAnchor.block, port: bestAnchor.side, point: bestAnchor.point };
+  }
+
+  // Pass 2b: border strip hit for non-enclosing frames (interior space still spawns notes).
+  let bestBorder: { frame: CanvasBlockDto; side: PortSide; dist: number } | null = null;
+  for (const f of frameBlocks) {
+    if (sourceBlock && rectContains(f, sourceBlock)) continue;
+    const segments: ReadonlyArray<[PortSide, number, number, number, number]> = [
+      ['top', f.x, f.y, f.x + f.w, f.y],
+      ['bottom', f.x, f.y + f.h, f.x + f.w, f.y + f.h],
+      ['left', f.x, f.y, f.x, f.y + f.h],
+      ['right', f.x + f.w, f.y, f.x + f.w, f.y + f.h],
+    ];
+    for (const [side, x1, y1, x2, y2] of segments) {
+      const dist = distToSegment(point.x, point.y, x1, y1, x2, y2);
+      if (dist <= snapRadius && (!bestBorder || dist < bestBorder.dist)) {
+        bestBorder = { frame: f, side, dist };
+      }
+    }
+  }
+  if (!bestBorder) return null;
+  return {
+    block: bestBorder.frame,
+    port: bestBorder.side,
+    point: portPoint(bestBorder.frame, bestBorder.side),
+  };
 }
 
 export function makeId(prefix: string): string {
@@ -477,18 +529,37 @@ export function edgeEqual(a: CanvasEdgeDto, b: CanvasEdgeDto): boolean {
   );
 }
 
-export function portPoint(block: CanvasBlockDto, port: string): { x: number; y: number } {
+/** Horizontal inset from block left/right edge to the sloped side midpoint of certain shapes. */
+export function shapeHorizontalPortInset(block: CanvasBlockDto): number {
+  if (block.block_type !== 'shape') return 0;
+  const shape = parseShapePayload(block.payload_json);
+  if (shape.kind === 'triangle') return block.w * 0.25;
+  if (shape.kind === 'parallelogram') {
+    const pad = Math.max(1, Math.ceil(strokeWidthToPx(shape.strokeWidth, 'default') / 2));
+    const skew = Math.min(Math.max(0, block.w - pad * 2) * 0.22, 28);
+    return pad + skew / 2;
+  }
+  return 0;
+}
+
+export function portOffset(block: CanvasBlockDto, port: string): { x: number; y: number } {
+  const inset = shapeHorizontalPortInset(block);
   switch (port) {
     case 'left':
-      return { x: block.x, y: block.y + block.h / 2 };
+      return { x: inset, y: block.h / 2 };
     case 'top':
-      return { x: block.x + block.w / 2, y: block.y };
+      return { x: block.w / 2, y: 0 };
     case 'bottom':
-      return { x: block.x + block.w / 2, y: block.y + block.h };
+      return { x: block.w / 2, y: block.h };
     case 'right':
     default:
-      return { x: block.x + block.w, y: block.y + block.h / 2 };
+      return { x: block.w - inset, y: block.h / 2 };
   }
+}
+
+export function portPoint(block: CanvasBlockDto, port: string): { x: number; y: number } {
+  const off = portOffset(block, port);
+  return { x: block.x + off.x, y: block.y + off.y };
 }
 
 export function portNormal(port: string): { dx: number; dy: number } {
