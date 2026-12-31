@@ -14,6 +14,27 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 画布连线：[目标锚点显现与磁吸预览](#phase2-canvas-connector-anchors)已实施并自测，待 Windows 人工 QA。
 - 连线文本框：[默认圆角卡片线框](#phase2-canvas-connected-text-border)已实施并自测，待 Windows 人工 QA。
 - 连线细节收口：[预览层级、重连去重、斜边锚点、分区框目标与就地标签](#phase2-canvas-connector-polish)已实施并自测，待 Windows 人工 QA。
+- 轻量编辑器：[专项 E2E](#phase2-editor-e2e-review)查出另存冲突框误报文件名、含 `#` 的文件语言误判，待修复。
+
+<a id="phase2-editor-e2e-review"></a>
+### P2-70 · 轻量编辑专项 E2E（2026-12-31，发现两项缺陷，未验收）
+
+范围为 P2-04/05/23/49/66 及相关工作区操作。仅修改测试和验收文档，未修改应用、依赖、存储或 IPC。复验步骤见[人工 QA](manual-qa.md#phase2-editor-e2e-review)。
+
+| 优先级建议 | 可复现问题 | 验证结果 |
+|---|---|---|
+| 高 | 文件或 Ctrl+N 草稿另存到已存在的 `destination.txt`，冲突弹窗标为源文件或 `untitled.txt`。编辑器将源标题传给了弹窗。 | 3 例。强制覆盖写到目标，源文件保持原样。目标再次变化时会要求再次确认，但仍错报名称，可能诱发误覆盖。 |
+| 中 | `resolveEditorLanguage` 将显示文件名当作 URI，截掉 `#` 后的部分。 | 4 例。`plan #1.md`、`bad#1.json`、`foo#1.ts` 变为纯文本，`foo.md#1.txt` 反被识别成 Markdown。Windows 实测首类文件不能粘贴图片，去掉 `#` 后 PNG/JPEG/WebP 均落盘并预览。 |
+
+- **回归**　浏览器 + Rust/SQLite 初跑 21/23。修正测试中未定位视口外卡片、仍要求锁定图片可旋转的过期步骤，保留跳转行号并验证解锁旋转、重新锁定。新增选区连续替换、JSON 重复键与数字保真、等长外部改写后另存副本。最终 26/26，另行探索 81/88，7 例失败归入上表，不合并计算。覆盖 23 种文本文件、5 种只读格式、16 MiB 边界、编码和混合换行、撤销、差异、诊断、Markdown、恢复等。
+- **Windows**　独立标识 Release（基于 `2d322805`，未打包），原生驱动 9/10 次启动通过，失败为上表含 `#` 的 Markdown。双窗口退出、组合输入、文件独占与二次覆盖确认通过。连续输入 17 秒强杀后恢复 93/157 个输入片段，末尾约 6.9 秒未恢复，符合脚本上限。启动到交互 281–471 ms，5/10 次超过 300 ms，含自动化附加开销，未作正式性能验收。剪贴板事件和组合输入由驱动模拟，真实设备、系统保存框及打印对话框待人工 QA。
+- **核查**　`cargo test -p omniview-editor-text` 25/25，`pnpm --dir apps/desktop exec vitest run editor dirtyGuardRegistry quickAccessRecovery --silent --reporter=dot` 68/68，`python tests/scripts/check_architecture.py` 通过。ADR-010 分层与只读路径不变。证据保留在本机 `tests/.generated/review-p269/` 的 `full/selection.json`、`expanded/report.json` 及 `native-*/report.json`。自动审批拦截独立 QA 构建中间产物清理，保留 `target/review-p269/release/`。
+
+排查时有一次重开画布后立即按 Ctrl+F 未出现搜索栏，正式复跑未再出现。以下 5 条新增和调整的流程又连续跑了 3 轮，15/15 通过。
+
+```sh
+node tests/e2e/run.mjs phase2-editor-selection-replace phase2-editor-json-fidelity phase2-editor-conflict-copy phase2-synergy-and-ux-regressions phase2-deep-details-regression
+```
 
 <a id="phase2-canvas-connector-polish"></a>
 ### P2-69 · 画布连线渲染、几何、焦点与交互细节收口（2026-12-31，自测通过，待 Windows 人工 QA）

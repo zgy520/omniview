@@ -90,6 +90,85 @@ async function editFixture(ui, app, name, text) {
 
 export const phase2 = [
   {
+    name: 'phase2-editor-selection-replace',
+    checks: ['P2-70:1'],
+    async run(ui, app) {
+      const file = await editFixture(ui, app, 'selection.txt', 'x x\nx y');
+      await ui.key('Home', 2);
+      await ui.key('End', 8);
+      await ui.ctrl('h');
+      await ui.hit('editor-search-scope-btn');
+      const lines = "all('.cm-line').map(e => e.textContent).join('\\n')";
+      for (const [from, to, first] of [['x', 'yyy', 'yyy yyy'], ['y', 'z', 'zzz zzz']]) {
+        for (const [field, value] of [['search', from], ['replace', to]]) {
+          await ui.hit(`editor-${field}-input`);
+          await ui.ctrl('a');
+          await ui.type(value);
+        }
+        await ui.hit('editor-replace-all-btn');
+        await ui.expect('selection tracks changed length without consuming the next line',
+          `${lines} === '${first}\\nx y'`);
+      }
+      await ui.hit('editor-search-close-btn');
+      await ui.hit('editor-undo-btn');
+      await ui.wait(`${lines} === 'yyy yyy\\nx y'`);
+      await ui.hit('editor-redo-btn');
+      await ui.hit('editor-save-btn');
+      await ui.wait("!id('titlebar-dirty-dot')");
+      if (await readFile(file, 'utf8') !== 'zzz zzz\nx y') throw Error('Unexpected scoped replacement on disk');
+    },
+  },
+  {
+    name: 'phase2-editor-json-fidelity',
+    checks: ['P2-05:2', 'P2-70:2'],
+    async run(ui, app) {
+      const raw = '{"z":1,"z":2,"n":12345678901234567890123456789,"a":1.234567890123456789,"s":"a  b"}';
+      const file = new URL(app.fixture('precision.json'));
+      await writeFile(file, raw + '\n', { flag: 'wx' });
+      await ui.open('precision.json');
+      await ui.wait("text(document.body).includes('1234567890')");
+      await ui.ctrl('e');
+      await ui.hit('editor-json-format-btn');
+      const lines = "all('.cm-line').map(e => e.textContent)";
+      await ui.expect('duplicate keys occupy separate lines', `${lines}.filter(s => s.includes('"z"')).length === 2`);
+      await ui.hit('editor-undo-btn');
+      await ui.expect('one undo restores the input', `${lines}.join('\\n') === ${JSON.stringify(raw + '\n')}`);
+      await ui.hit('editor-redo-btn');
+      await ui.wait(`${lines}.length >= 7`);
+      await ui.hit('editor-more-menu-btn');
+      await ui.hit('editor-json-minify-btn');
+      await ui.wait(`${lines}.join('\\n') === ${JSON.stringify(raw)}`);
+      await ui.hit('editor-save-btn');
+      await ui.wait("!id('titlebar-dirty-dot')");
+      if (await readFile(file, 'utf8') !== raw) throw Error('JSON tokens changed on disk');
+    },
+  },
+  {
+    name: 'phase2-editor-conflict-copy',
+    checks: ['P2-04:3', 'P2-70:3'],
+    async run(ui, app) {
+      const file = await editFixture(ui, app, 'original.txt', 'original');
+      await ui.ctrl('a');
+      await ui.type('my draft');
+      await writeFile(file, 'external');
+      await ui.ctrl('s');
+      await ui.expect('same-length external edit is shown', "text(id('editor-conflict-modal')).includes('external')");
+      const copy = app.fixture('new-copy.txt');
+      app.pick('editor_pick_save_uri', copy);
+      await ui.hit('editor-conflict-save-as');
+      await ui.wait("visible(tab('new-copy.txt')) && !id('titlebar-dirty-dot')");
+      if (await readFile(new URL(copy), 'utf8') !== 'my draft') throw Error('Draft did not reach the copy');
+      await ui.click("q('.cm-line')");
+      await ui.key('End', 2);
+      await ui.type('!');
+      await ui.ctrl('s');
+      await ui.wait("!id('titlebar-dirty-dot')");
+      if (await readFile(file, 'utf8') !== 'external' || await readFile(new URL(copy), 'utf8') !== 'my draft!') {
+        throw Error('Save after resolving the conflict did not isolate the two files');
+      }
+    },
+  },
+  {
     name: 'phase2-editor-reload-encoding',
     checks: ['P2-13:7', 'P2-49:2'],
     async run(ui, app) {
@@ -1638,6 +1717,8 @@ export const phase2 = [
       await ui.click(`all('[role="tab"]')[0]`);
       await ui.expect('doc_ref landed on Page 2', `visible(id('canvas-block-doc_ref'))`, 5000);
       await ui.expect('doc_ref title synced to story.md', `q('[data-testid="canvas-block-docref-inner"]').textContent.includes('story.md')`);
+      // The excerpt can be below the viewport after restoring the zoomed page.
+      await ui.hit('excerpt-open-card');
       await ui.click(`id('canvas-docref-jump-btn')`);
       await ui.expect('Jump switched to editor at line 40', `visible(id('lightweight-text-editor')) && q('[data-testid="app-statusbar"]').textContent.includes('Ln 40,')`, 5000);
 
@@ -1885,12 +1966,18 @@ export const phase2 = [
         throw Error('Locked text block unexpectedly entered edit mode');
       }
 
-      // Insert image block -> Lock position -> Rotate -> verify lock badge is preserved!
+      // Locked images disallow rotation. Unlock, rotate, and re-lock the same image.
       app.pick('pick_file_uris', [app.fixture('p2-deep/dot.png')]);
       await ui.click(`id('canvas-add-media-btn')`);
       await lockSquareImage(ui);
+      await ui.expect('locked image cannot rotate', `!id('canvas-image-rotate-btn')`);
+      await ui.right(`id('canvas-block-image')`);
+      await ui.hit('ctx-viewer-canvas-block-lock');
       await ui.hit('canvas-image-rotate-btn');
-      await ui.expect('image rotated with its lock preserved',
+      await ui.expect('unlocked image rotates',
+        `id('canvas-block-image').querySelector('img')?.style.transform === 'rotate(90deg)'`);
+      await lockSquareImage(ui);
+      await ui.expect('re-locking preserves rotation',
         `id('canvas-block-image').querySelector('img')?.style.transform === 'rotate(90deg)' &&
           !!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`);
 
