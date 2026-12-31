@@ -723,6 +723,24 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   );
 
   const reloadTabForMonitor = useCallback((docId: number) => reloadTabRef.current(docId), []);
+  const visiblePaneDocIds = useMemo(() => {
+    const ids = new Set<number>();
+    if (!activeDirectoryTab && activeTab) ids.add(activeTab.doc_id);
+    if (secondaryTab) ids.add(secondaryTab.doc_id);
+    return ids;
+  }, [activeDirectoryTab, activeTab, secondaryTab]);
+
+  const visibleShellErrors = useMemo(
+    () =>
+      shellErrors.filter((err) => {
+        if (err.docId !== undefined && (err.retryKind === 'reload' || err.retryKind === 'wake')) {
+          return visiblePaneDocIds.has(err.docId);
+        }
+        return true;
+      }),
+    [shellErrors, visiblePaneDocIds],
+  );
+
   const visibleTabs = [activeDirectoryTab ? null : activeTab, secondaryTab].filter(
     (tab): tab is DocOpenResponse =>
       tab !== null &&
@@ -1027,7 +1045,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         )}
 
         <ShellErrorBanner
-          errors={shellErrors}
+          errors={visibleShellErrors}
           onDismiss={dismissShellError}
           onRetry={retryShellError}
           onReveal={(uri) => void openActions.handleRevealInFolder(uri)}

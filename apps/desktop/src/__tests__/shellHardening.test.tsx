@@ -150,6 +150,81 @@ describe('shell hardening (review item 9)', () => {
     expect(screen.queryByTestId('wake-error-placeholder')).not.toBeInTheDocument();
   });
 
+  it('does not leak a missing dormant tab error banner onto other healthy tabs (P2-71)', async () => {
+    const dormant = createDormantTabPlaceholder('file:///D:/docs/gone.md', -50);
+    const healthy = makeDoc(51, 'file:///D:/docs/Cargo.toml', 'Cargo.toml');
+    useAppStore.setState({
+      tabs: [dormant, healthy],
+      activeDocId: dormant.doc_id,
+      hibernatedDocIds: [dormant.doc_id],
+    });
+    vi.spyOn(engineClient, 'docOpen').mockRejectedValue({
+      code: 'FILE_NOT_FOUND',
+      params: { uri: dormant.uri },
+      recoverable: true,
+    });
+
+    await renderApp();
+
+    // Only the pane placeholder shows on the broken dormant tab (no duplicate global banner).
+    expect(await screen.findByTestId('wake-error-placeholder')).toHaveTextContent('gone.md');
+    expect(screen.queryByTestId('shell-error-banner')).not.toBeInTheDocument();
+
+    // Switching to an existing healthy tab hides all error UI immediately.
+    act(() => {
+      useAppStore.getState().selectTab(healthy.doc_id);
+    });
+    expect(screen.queryByTestId('wake-error-placeholder')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shell-error-banner')).not.toBeInTheDocument();
+
+    // Switching back still displays the broken tab's own placeholder.
+    act(() => {
+      useAppStore.getState().selectTab(dormant.doc_id);
+    });
+    expect(await screen.findByTestId('wake-error-placeholder')).toHaveTextContent('gone.md');
+    expect(screen.queryByTestId('shell-error-banner')).not.toBeInTheDocument();
+  });
+
+  it('scopes reload failure banners to the failing tab and clears them on close (P2-71)', async () => {
+    const broken = makeDoc(61, 'file:///D:/docs/missing.md', 'missing.md');
+    const healthy = makeDoc(62, 'file:///D:/docs/Cargo.toml', 'Cargo.toml');
+    useAppStore.setState({
+      tabs: [broken, healthy],
+      activeDocId: broken.doc_id,
+    });
+    act(() => {
+      useAppStore.getState().setLastError({
+        code: 'FILE_NOT_FOUND',
+        params: { uri: broken.uri },
+        recoverable: true,
+        uri: broken.uri,
+        docId: broken.doc_id,
+        retryKind: 'reload',
+      });
+    });
+
+    await renderApp();
+    expect(await screen.findByTestId('shell-error-banner')).toHaveTextContent('missing.md');
+
+    act(() => {
+      useAppStore.getState().selectTab(healthy.doc_id);
+    });
+    expect(screen.queryByTestId('shell-error-banner')).not.toBeInTheDocument();
+
+    act(() => {
+      useAppStore.getState().selectTab(broken.doc_id);
+    });
+    expect(await screen.findByTestId('shell-error-banner')).toHaveTextContent('missing.md');
+
+    vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+    fireEvent.click(within(screen.getByTestId(`open-tab-${broken.doc_id}`)).getByLabelText('Close Tab'));
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs.map((tb) => tb.doc_id)).toEqual([healthy.doc_id]);
+    });
+    expect(useAppStore.getState().shellErrors).toEqual([]);
+    expect(screen.queryByTestId('shell-error-banner')).not.toBeInTheDocument();
+  });
+
   it('close-all continues past a failing tab and keeps it open with a retryable error', async () => {
     const tabs = [1, 2, 3].map((id) => makeDoc(id, `file:///D:/docs/${id}.txt`, `${id}.txt`));
     useAppStore.setState({ tabs, activeDocId: 1 });

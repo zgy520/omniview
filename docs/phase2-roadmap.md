@@ -15,6 +15,25 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 连线文本框：[默认圆角卡片线框](#phase2-canvas-connected-text-border)已实施并自测，待 Windows 人工 QA。
 - 连线细节收口：[预览层级、重连去重、斜边锚点、分区框目标与就地标签](#phase2-canvas-connector-polish)已实施并自测，待 Windows 人工 QA。
 - 轻量编辑器：[专项 E2E](#phase2-editor-e2e-review)查出另存冲突框误报文件名、含 `#` 的文件语言误判，待修复。
+- 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
+
+<a id="phase2-shell-error-tab-scoping"></a>
+### P2-71 · 修复休眠/刷新失败横幅跨标签残留（2026-12-31，自测通过，待 Windows 人工 QA）
+
+如 `1.png` 所示，从不存在的休眠标签（`024-lightweight-editing-domain-and-atomic-save.md`）切到正常存在的 `Cargo.toml` 后，顶部仍挂着前一个文件的红色错误横幅（零新增依赖、零迁移、零 IPC/词条变更），[人工复验](manual-qa.md#phase2-shell-error-tab-scoping)。
+
+| 原因 | 修复 | 涉及文件 |
+| --- | --- | --- |
+| 休眠标签唤醒失败时同时写了 `wakeError`（本页占位卡片）与全局 `ShellError`（重复红条），切走后全局红条不消失 | 移除 `useDocumentWake` 中重复的 `setLastError`，只保留该标签专属的 `WakeErrorPlaceholder` 与标签 `!` 标记 | `useDocumentWake.ts`、`useDocumentOpenActions.ts` |
+| `ShellErrorBanner` 未按可见分栏过滤绑定具体 `docId` 的 `reload`/`wake` 错误 | 新增 `visibleShellErrors`，仅在错误所属 `docId` 位于当前主/副可见分栏时显示 | `App.tsx` |
+| 关闭标签只清了 `wakeError`，未清绑定该 `docId` 的 `shellErrors` | 在 `appStore` 新增 `clearShellErrorsForDocId`，`closeOneTab` 对正/负 `docId` 统一清理 | `appStore.ts`、`useTabCloseAndWindowLifecycle.ts` |
+
+- **ADR-010** 01/04/07/10/14：错误归属回到对应标签状态，全局/非标签错误（打开、选择器、关闭失败、设置保存）保持原有可见性。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：通过（exit 0）。
+  - `python tests/scripts/check_architecture.py`：通过（0 违规）。
+  - Vitest（`shellHardening`、`shellFeatures`、`sessionRestore`、`explorerShell`、`shellRenders`）：5/5 文件，74/74 通过（含新增 2 条休眠唤醒错误不泄漏与刷新错误按标签隔离/关闭清理用例）。
+- **未运行项与剩余风险**：未改 Rust，未运行 Rust 套件；未运行全量 Vitest/E2E；未做 Windows 真机复验。
 
 <a id="phase2-editor-e2e-review"></a>
 ### P2-70 · 轻量编辑专项 E2E（2026-12-31，发现两项缺陷，未验收）

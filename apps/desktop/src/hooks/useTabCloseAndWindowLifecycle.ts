@@ -161,6 +161,7 @@ export function useTabCloseAndWindowLifecycle({
         clearEpubSpineCache(docId);
         setWakeError(docId, null);
       }
+      useAppStore.getState().clearShellErrorsForDocId(docId);
       if (
         resolveViewCapabilities(target).recordInClosedHistory &&
         recordRecentRef.current &&

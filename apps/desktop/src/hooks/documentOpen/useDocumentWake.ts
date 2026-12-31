@@ -3,7 +3,7 @@ import type { HistoryState } from '../../generated/core';
 import { transferRemoteImageConsent } from '../../components/text/utils/remoteImages';
 import { engineClient } from '../../services/engineClient';
 import { clearEpubSpineCache } from '../../services/epubClient';
-import { useAppStore, type ShellErrorInput } from '../../store/appStore';
+import { useAppStore } from '../../store/appStore';
 import type { AppErrorPayload } from '../../types/engine';
 import { normalizeAppError } from '../../utils/appError';
 import { markDocOpenReady } from './docOpenReady';
@@ -19,7 +19,6 @@ export interface UseDocumentWakeOptions {
   setTrayHibernated: ReturnType<typeof useAppStore.getState>['setTrayHibernated'];
   setWakeError: ReturnType<typeof useAppStore.getState>['setWakeError'];
   clearShellErrorsForUri: ReturnType<typeof useAppStore.getState>['clearShellErrorsForUri'];
-  setLastError: (err: ShellErrorInput | null) => void;
 }
 
 export function useDocumentWake({
@@ -33,7 +32,6 @@ export function useDocumentWake({
   setTrayHibernated,
   setWakeError,
   clearShellErrorsForUri,
-  setLastError,
 }: UseDocumentWakeOptions) {
   const [wakingDocIds, setWakingDocIds] = useState<number[]>([]);
   const wakingDocIdsRef = useRef<Set<number>>(new Set());
@@ -77,13 +75,12 @@ export function useDocumentWake({
         // revealed in the folder, opened externally, or removed.
         const normalized = normalizeAppError(err);
         setWakeError(docId, normalized);
-        setLastError({ ...normalized, uri: target.uri, docId, retryKind: 'wake' });
       } finally {
         wakingDocIdsRef.current.delete(docId);
         setWakingDocIds((ids) => ids.filter((id) => id !== docId));
       }
     },
-    [replaceTab, setLastError, setWakeError, clearShellErrorsForUri, history],
+    [replaceTab, setWakeError, clearShellErrorsForUri, history],
   );
 
   const wakeFromTray = useCallback(() => {

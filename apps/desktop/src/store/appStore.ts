@@ -418,6 +418,7 @@ export interface AppState {
   setLastError: (err: ShellErrorInput | null) => void;
   dismissShellError: (id: number) => void;
   clearShellErrorsForUri: (uri: string) => void;
+  clearShellErrorsForDocId: (docId: number) => void;
   setWakeError: (docId: number, err: AppErrorPayload | null) => void;
   openTab: (
     doc: DocOpenResponse,
@@ -792,6 +793,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       if (!s.shellErrors.some((e) => e.uri === uri)) return s;
       const shellErrors = s.shellErrors.filter((e) => e.uri !== uri);
+      return {
+        shellErrors,
+        lastError: shellErrors.length > 0 ? shellErrors[shellErrors.length - 1] : null,
+      };
+    }),
+  clearShellErrorsForDocId: (docId) =>
+    set((s) => {
+      if (!s.shellErrors.some((e) => e.docId === docId)) return s;
+      const shellErrors = s.shellErrors.filter((e) => e.docId !== docId);
       return {
         shellErrors,
         lastError: shellErrors.length > 0 ? shellErrors[shellErrors.length - 1] : null,

@@ -122,7 +122,6 @@ export function useDocumentOpenActions({
     setTrayHibernated,
     setWakeError,
     clearShellErrorsForUri,
-    setLastError,
   });
 
   const mutationsCtx = {
