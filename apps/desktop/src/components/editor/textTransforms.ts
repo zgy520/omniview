@@ -350,17 +350,37 @@ export function insertFormattedTimestamp(
   return true;
 }
 
-/** Applies opt-in save hygiene transforms (trailing whitespace trim & final newline). */
-export function applySaveHygieneText(
-  text: string,
+/**
+ * Opt-in save hygiene (trailing whitespace & final newline) as separate small changes, so that
+ * carets, scroll position and folds outside them stay put. Spaces right before a position in
+ * `keepBefore` are left alone: an automatic save must not eat the one just typed.
+ */
+export function saveHygieneChanges(
+  doc: Text,
   opts: { trimTrailingWhitespace: boolean; ensureFinalNewline: boolean },
-): string {
-  let next = text;
-  if (opts.trimTrailingWhitespace) {
-    next = next.replace(/[ \t]+(?=\n|$)/g, '');
+  keepBefore: readonly number[] = [],
+): { from: number; to?: number; insert?: string }[] {
+  const changes: { from: number; to?: number; insert?: string }[] = [];
+  let lineFrom = 0;
+  let lastKept = 0;
+  let removed = 0;
+  for (const text of doc.iterLines()) {
+    let kept = text.length;
+    if (opts.trimTrailingWhitespace) {
+      while (kept > 0 && (text[kept - 1] === ' ' || text[kept - 1] === '\t')) kept -= 1;
+      const from = lineFrom + kept;
+      const to = lineFrom + text.length;
+      if (keepBefore.some((pos) => pos > from && pos <= to)) kept = text.length;
+      else if (to > from) {
+        changes.push({ from, to });
+        removed += to - from;
+      }
+    }
+    lastKept = kept;
+    lineFrom += text.length + 1;
   }
-  if (opts.ensureFinalNewline && next.length > 0 && !next.endsWith('\n')) {
-    next = `${next}\n`;
+  if (opts.ensureFinalNewline && lastKept > 0 && doc.length > removed) {
+    changes.push({ from: doc.length, insert: '\n' });
   }
-  return next;
+  return changes;
 }

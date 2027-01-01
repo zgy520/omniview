@@ -12,6 +12,8 @@ import {
 
 export interface EditorFormatBarProps {
   activeFormat: ActiveMarkdownFormat;
+  /** A table cell holds inline formatting only, no paragraphs, lists or tables. */
+  inTableCell?: boolean;
   linkOpenRequest?: number;
   getSelectedText?: () => string;
   getActiveLink?: () => ActiveMarkdownLink | null;
@@ -51,6 +53,7 @@ function FormatSvg({ children }: { children: React.ReactNode }) {
 
 export function EditorFormatBar({
   activeFormat,
+  inTableCell = false,
   linkOpenRequest = 0,
   getSelectedText,
   getActiveLink,
@@ -221,9 +224,10 @@ export function EditorFormatBar({
         aria-label={t('editor.fmt_style')}
         data-testid="editor-fmt-heading-select"
         value={activeFormat.blockStyle}
+        disabled={inTableCell}
         onMouseDown={(e) => e.stopPropagation()}
         onChange={(e) => onBlockStyle(e.target.value as MarkdownBlockStyle)}
-        className="h-6 min-w-0 max-w-36 shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 text-[11px] text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+        className="disabled:opacity-40 h-6 min-w-0 max-w-36 shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 text-[11px] text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
       >
         <option value="body">{t('editor.fmt_body')}</option>
         <option value="h1">{t('editor.fmt_title')}</option>
@@ -243,8 +247,9 @@ export function EditorFormatBar({
             aria-label={t('editor.fmt_bullet_list')}
             title={t('editor.fmt_bullet_list')}
             aria-pressed={activeFormat.listKind === 'bullet'}
+            disabled={inTableCell}
             onClick={() => onList('bullet')}
-            className={`ov-btn-ghost ov-md-tool shrink-0 ${activeFormat.listKind === 'bullet' ? 'ov-btn-ghost-active' : ''}`}
+            className={`disabled:opacity-40 ov-btn-ghost ov-md-tool shrink-0 ${activeFormat.listKind === 'bullet' ? 'ov-btn-ghost-active' : ''}`}
           >
             <FormatSvg>
               <circle cx="3" cy="4.2" r="1" fill="currentColor" stroke="none" />
@@ -259,8 +264,9 @@ export function EditorFormatBar({
             aria-label={t('editor.fmt_ordered_list')}
             title={t('editor.fmt_ordered_list')}
             aria-pressed={activeFormat.listKind === 'ordered'}
+            disabled={inTableCell}
             onClick={() => onList('ordered')}
-            className={`ov-btn-ghost ov-md-tool shrink-0 ${activeFormat.listKind === 'ordered' ? 'ov-btn-ghost-active' : ''}`}
+            className={`disabled:opacity-40 ov-btn-ghost ov-md-tool shrink-0 ${activeFormat.listKind === 'ordered' ? 'ov-btn-ghost-active' : ''}`}
           >
             <FormatSvg>
               <path
@@ -276,8 +282,9 @@ export function EditorFormatBar({
             aria-label={t('editor.fmt_task_list')}
             title={t('editor.fmt_task_list')}
             aria-pressed={activeFormat.listKind === 'task'}
+            disabled={inTableCell}
             onClick={() => onList('task')}
-            className={`ov-btn-ghost ov-md-tool shrink-0 ${activeFormat.listKind === 'task' ? 'ov-btn-ghost-active' : ''}`}
+            className={`disabled:opacity-40 ov-btn-ghost ov-md-tool shrink-0 ${activeFormat.listKind === 'task' ? 'ov-btn-ghost-active' : ''}`}
           >
             <IconCheckSquare size={14} />
           </button>
@@ -287,8 +294,9 @@ export function EditorFormatBar({
             data-testid="editor-fmt-outdent-btn"
             aria-label={`${t('editor.fmt_outdent')} (Shift+Tab)`}
             title={`${t('editor.fmt_outdent')} (Shift+Tab)`}
+            disabled={inTableCell}
             onClick={onOutdent}
-            className="ov-btn-ghost ov-md-tool shrink-0"
+            className="disabled:opacity-40 ov-btn-ghost ov-md-tool shrink-0"
           >
             <FormatSvg>
               <path d="M2.5 4h11M6.5 8h7M2.5 12h11M4.8 6.2 2.5 8l2.3 1.8" />
@@ -299,8 +307,9 @@ export function EditorFormatBar({
             data-testid="editor-fmt-indent-btn"
             aria-label={`${t('editor.fmt_indent')} (Tab)`}
             title={`${t('editor.fmt_indent')} (Tab)`}
+            disabled={inTableCell}
             onClick={onIndent}
-            className="ov-btn-ghost ov-md-tool shrink-0"
+            className="disabled:opacity-40 ov-btn-ghost ov-md-tool shrink-0"
           >
             <FormatSvg>
               <path d="M2.5 4h11M6.5 8h7M2.5 12h11M2.5 6.2 4.8 8l-2.3 1.8" />
@@ -475,6 +484,7 @@ export function EditorFormatBar({
               title={t('editor.fmt_table')}
               aria-expanded={tableOpen}
               aria-haspopup="dialog"
+              disabled={inTableCell}
               onClick={() => {
                 setLinkOpen(false);
                 setHoverCols(3);
@@ -482,7 +492,7 @@ export function EditorFormatBar({
                 setTableShiftX(0);
                 setTableOpen((prev) => !prev);
               }}
-              className={`ov-btn-ghost ov-md-tool shrink-0 ${tableOpen ? 'ov-btn-ghost-active' : ''}`}
+              className={`disabled:opacity-40 ov-btn-ghost ov-md-tool shrink-0 ${tableOpen ? 'ov-btn-ghost-active' : ''}`}
             >
               <IconGrid size={14} />
             </button>

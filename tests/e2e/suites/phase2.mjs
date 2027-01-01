@@ -90,6 +90,113 @@ async function editFixture(ui, app, name, text) {
 
 export const phase2 = [
   {
+    name: 'phase2-editor-keeps-position',
+    checks: ['P2-73:3', 'P2-73:4'],
+    async run(ui, app) {
+      const body = Array.from({ length: 800 }, (_, i) => `const v${i + 1} = ${i + 1};`).join('\n');
+      const file = new URL(app.fixture('position.ts'));
+      await writeFile(file, body, { flag: 'wx' });
+      await writeFile(new URL(app.fixture('beside.ts')), 'beside', { flag: 'wx' });
+      await ui.ctrl(',');
+      await ui.click(`id('settings-category-editor_canvas')`);
+      await ui.click(`id('settings-editor-trim-ws-toggle')`);
+      await ui.key('Escape');
+
+      await ui.open('position.ts');
+      await ui.wait("visible(id('log-line-0'))");
+      const { x, y } = await ui.point("id('log-line-3')");
+      for (let i = 0; i < 4; i++) {
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 900 });
+        await sleep(120);
+      }
+      await sleep(500);
+      // First line whose top is inside the scrolled area, in the reader and in the editor.
+      const firstIn = (rows, area) => `(() => {
+        const top = ${area}.getBoundingClientRect().top - 2;
+        const row = all('${rows}').find(e => e.getBoundingClientRect().top >= top);
+        return Number(/const v(\\d+) /.exec(row?.textContent)?.[1]);
+      })()`;
+      const reading = await ui.read(firstIn('[data-testid^="log-line-"]', "q('[data-testid^=\"log-line-\"]').parentElement.parentElement"));
+      await ui.ctrl('e');
+      await ui.wait("visible(q('.cm-content')) && active() === q('.cm-content')");
+      const top = firstIn('.cm-line', "q('.cm-scroller')");
+      await ui.expect('the editor opens at the line that was being read',
+        `${reading} > 50 && Math.abs(${top} - ${reading}) <= 2`);
+
+      await ui.click(`all('.cm-line')[Math.floor(all('.cm-line').length / 2)]`);
+      await ui.key('End');
+      await ui.type('  ');
+      const scrolled = () => ui.read("Math.round(q('.cm-scroller').scrollTop)");
+      const cursor = "text(id('editor-cursor-info')).split(',')[0]";
+      const before = [await scrolled(), await ui.read(cursor)];
+      await ui.ctrl('s');
+      await ui.wait("!id('titlebar-dirty-dot')");
+      await ui.expect('saving with trimming keeps line and scroll position',
+        `${cursor} === ${JSON.stringify(before[1])} && Math.abs(q('.cm-scroller').scrollTop - ${before[0]}) <= 2`);
+      if (await readFile(file, 'utf8') !== body) throw Error('Trimming changed more than the trailing spaces');
+
+      await ui.open('beside.ts');
+      await ui.wait("visible(tab('beside.ts')) && !id('lightweight-text-editor')");
+      await ui.click("tab('position.ts')");
+      await ui.wait("visible(q('.cm-content'))");
+      await ui.expect('returning to the tab restores the scroll position',
+        `Math.abs(q('.cm-scroller').scrollTop - ${before[0]}) <= 2`);
+    },
+  },
+  {
+    name: 'phase2-editor-content-safety',
+    checks: ['P2-73:1', 'P2-73:2', 'P2-73:5'],
+    async run(ui, app) {
+      const script = '#!/bin/sh\n# Install\necho `date` *.tmp\n';
+      await editFixture(ui, app, 'setup.sh', script);
+      await ui.expect('a script is shown exactly as written, in a fixed-width font',
+        `all('.cm-line').map(e => e.textContent).join('\\n') === ${JSON.stringify(script)}
+          && getComputedStyle(q('.cm-content')).fontFamily.includes('monospace') && !id('editor-format-bar')`);
+
+      const table = new URL(app.fixture('table.md'));
+      await writeFile(table, 'intro\n\n| Name | Qty |\n| :--- | ---: |\n| a | 1 |\n| b | 2 | note |\n', { flag: 'wx' });
+      await ui.open('table.md');
+      await ui.wait("text(document.body).includes('intro')");
+      await ui.ctrl('e');
+      await ui.hit('editor-live-table-cell-0-0');
+      await ui.key('End');
+      for (const letter of 'pple') await ui.type(letter);
+      await ui.ctrl('a');
+      await ui.hit('editor-fmt-bold-btn');
+      await ui.expect('formatting reaches the cell in use', "active().value === '**apple**'");
+      await ui.ctrl('z');
+      await ui.ctrl('z');
+      await ui.expect('bold and the typed word are one undo each', "active().value === 'a'");
+      await ui.ctrl('y');
+      await ui.ctrl('s');
+      await ui.wait("!id('titlebar-dirty-dot')");
+      if (await readFile(table, 'utf8') !== 'intro\n\n| Name | Qty |\n| :--- | ---: |\n| apple | 1 |\n| b | 2 | note |\n') {
+        throw Error('Editing one cell changed the rest of the table');
+      }
+
+      await ui.ctrl(',');
+      await ui.click(`id('settings-category-editor_canvas')`);
+      await ui.click(`id('settings-editor-autosave-toggle')`);
+      await ui.key('Escape');
+      const auto = new URL(app.fixture('leaving.ts'));
+      await writeFile(auto, 'start', { flag: 'wx' });
+      await ui.open('leaving.ts');
+      await ui.wait("text(document.body).includes('start')");
+      await ui.ctrl('e');
+      await ui.wait("active() === q('.cm-content') && q('.cm-content').textContent === 'start'");
+      await ui.key('End', 2);
+      await ui.type(' edited');
+      await ui.click("tab('table.md')");
+      for (let i = 0; await readFile(auto, 'utf8') !== 'start edited'; i++) {
+        if (i > 60) throw Error('The pending automatic save was dropped with the tab');
+        await sleep(50);
+      }
+      await ui.click("tab('leaving.ts')");
+      await ui.expect('the reopened tab is saved and can still undo',
+        "q('.cm-content')?.textContent === 'start edited' && !id('titlebar-dirty-dot') && !id('editor-undo-btn').disabled");
+    },
+  },
+  {
     name: 'phase2-editor-selection-replace',
     checks: ['P2-70:1'],
     async run(ui, app) {

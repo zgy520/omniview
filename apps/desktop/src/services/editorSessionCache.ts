@@ -61,6 +61,12 @@ export interface CachedEditorSession {
   /** Bound while `LightweightTextEditor` is mounted; undefined while backgrounded. */
   mountedSave?: (forceOverwrite?: boolean) => Promise<boolean>;
   mountedSetDirty?: (dirty: boolean) => void;
+  /** Takes over what a save finished while its editor was away, after it has come back. */
+  mountedSyncSaved?: () => void;
+  /** Opaque CodeMirror scroll snapshot taken on unmount. */
+  opaqueScroll?: unknown;
+  /** Last jump request carried out; a remount receives the same one again. */
+  handledJumpSeq?: number;
   onSavedUri?: (uri: string, title: string, sizeBytes: number) => void;
 }
 
@@ -160,6 +166,91 @@ export function scheduleDraftRecovery(draftId: string, delay = 2500): void {
   }, Math.max(0, Math.min(delay, deadline - Date.now())));
 }
 
+/** Saves the cached buffer of an editor that is not mounted. */
+async function saveInBackground(
+  entry: CachedEditorSession,
+  onFailure: BackgroundSaveFailureHandler | null,
+): Promise<boolean> {
+  const { draftId, uri, missing, revision, encoding, lineEnding, normalizeLineEndings } = entry;
+  const savedDoc = (entry.opaqueEditorState as { doc?: unknown } | undefined)?.doc;
+  const stillMixed = Boolean(
+    entry.mixedLineEndings && !normalizeLineEndings && entry.cleanBaseline?.lineEnding === lineEnding,
+  );
+  let content = entry.content;
+  const prefs = getEditorPrefs();
+  if (prefs.trimTrailingWhitespaceOnSave) {
+    content = content.replace(/[ \t]+(?=\n|$)/g, '');
+  }
+  if (prefs.ensureFinalNewline && content.length > 0 && !content.endsWith('\n')) {
+    content = `${content}\n`;
+  }
+  const stillCurrent = () =>
+    sessions.get(draftId) === entry && entry.uri === uri && entry.missing === missing;
+  entry.saving = true;
+  try {
+    await entry.recoveryWrite;
+    const saveAs = !uri || missing;
+    const targetUri = saveAs ? await editorClient.pickSaveUri(entry.title) : null;
+    if ((saveAs && !targetUri) || !stillCurrent() || entry.revision !== revision) return false;
+    const request = {
+      draftId,
+      content,
+      encoding,
+      lineEnding,
+      forceOverwrite: false,
+      normalizeLineEndings: normalizeLineEndings || undefined,
+    };
+    const res = targetUri
+      ? await editorClient.saveAs({ ...request, targetUri })
+      : await editorClient.save(request);
+    if (!stillCurrent()) return false;
+    if (res.status !== 'saved') {
+      onFailure?.({ docId: entry.docId, draftId, uri, reason: 'conflict' });
+      return false;
+    }
+    const clean = entry.revision === revision;
+    entry.uri = res.uri;
+    entry.title = res.title;
+    if (clean) entry.content = content;
+    entry.missing = false;
+    entry.mixedLineEndings = stillMixed;
+    entry.normalizeLineEndings = false;
+    entry.dirty = !clean;
+    entry.savedAny = true;
+    entry.cleanBaseline = savedDoc
+      ? { doc: savedDoc, encoding, lineEnding, mixedLineEndings: stillMixed }
+      : null;
+    if (clean) cancelRecovery(draftId);
+    else scheduleDraftRecovery(draftId);
+    entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
+    entry.mountedSyncSaved?.();
+    notifyDirtyGuardChanged();
+    return clean;
+  } catch (error) {
+    onFailure?.({ docId: entry.docId, draftId, uri, reason: 'error', error });
+    return false;
+  } finally {
+    entry.saving = false;
+  }
+}
+
+/**
+ * Carries out an automatic save that was still pending when its editor left the screen.
+ * A failure stays quiet: the draft remains unsaved, and the editor tries again and explains
+ * the problem once the user is back, instead of pulling them out of another tab.
+ */
+export function flushAutoSave(draftId: string, delay = 0): void {
+  window.setTimeout(() => {
+    const entry = sessions.get(draftId);
+    // Mounted again already: that editor runs its own timer.
+    if (!entry || entry.mountedSave || !entry.autoSave || !entry.dirty || !entry.uri || entry.missing) {
+      return;
+    }
+    if (entry.saving) flushAutoSave(draftId, 500);
+    else void saveInBackground(entry, null);
+  }, delay);
+}
+
 function bindDirtyGuard(entry: CachedEditorSession): void {
   guardCleanups.get(entry.draftId)?.();
   const unreg = registerDirtyGuard({
@@ -171,66 +262,7 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
       if (entry.mountedSave) {
         return entry.mountedSave(false);
       }
-      const { draftId, uri, missing, revision, encoding, lineEnding, normalizeLineEndings } = entry;
-      let content = entry.content;
-      const prefs = getEditorPrefs();
-      if (prefs.trimTrailingWhitespaceOnSave) {
-        content = content.replace(/[ \t]+(?=\n|$)/g, '');
-      }
-      if (prefs.ensureFinalNewline && content.length > 0 && !content.endsWith('\n')) {
-        content = `${content}\n`;
-      }
-      const stillCurrent = () =>
-        sessions.get(draftId) === entry && entry.uri === uri && entry.missing === missing;
-      entry.saving = true;
-      try {
-        await entry.recoveryWrite;
-        const saveAs = !uri || missing;
-        const targetUri = saveAs ? await editorClient.pickSaveUri(entry.title) : null;
-        if ((saveAs && !targetUri) || !stillCurrent() || entry.revision !== revision) return false;
-        const request = {
-          draftId,
-          content,
-          encoding,
-          lineEnding,
-          forceOverwrite: false,
-          normalizeLineEndings: normalizeLineEndings || undefined,
-        };
-        const res = targetUri
-          ? await editorClient.saveAs({ ...request, targetUri })
-          : await editorClient.save(request);
-        if (!stillCurrent()) return false;
-        if (res.status !== 'saved') {
-          bgSaveFailureHandler?.({ docId: entry.docId, draftId, uri, reason: 'conflict' });
-          return false;
-        }
-        const clean = entry.revision === revision;
-        entry.uri = res.uri;
-        entry.title = res.title;
-        entry.content = content;
-        entry.missing = false;
-        entry.mixedLineEndings = false;
-        entry.normalizeLineEndings = false;
-        entry.dirty = !clean;
-        entry.savedAny = true;
-        if (clean) {
-          const savedDoc = (entry.opaqueEditorState as { doc?: unknown } | undefined)?.doc;
-          entry.cleanBaseline = savedDoc
-            ? { doc: savedDoc, encoding, lineEnding, mixedLineEndings: false }
-            : null;
-          cancelRecovery(draftId);
-        } else {
-          scheduleDraftRecovery(draftId);
-        }
-        entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
-        notifyDirtyGuardChanged();
-        return clean;
-      } catch (error) {
-        bgSaveFailureHandler?.({ docId: entry.docId, draftId, uri, reason: 'error', error });
-        return false;
-      } finally {
-        entry.saving = false;
-      }
+      return saveInBackground(entry, bgSaveFailureHandler);
     },
     // The draft itself is closed with its view. Closing it here would leave an editor that can
     // no longer save whenever the reload, encoding change or quit that asked falls through.

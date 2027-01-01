@@ -1,6 +1,43 @@
-import { EditorSelection, type EditorState, type SelectionRange } from '@codemirror/state';
+import {
+  EditorSelection,
+  EditorState,
+  type SelectionRange,
+  type TransactionSpec,
+} from '@codemirror/state';
 import { indentLess, indentMore } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
+
+/** What a formatting command needs: the editor itself, or the field of a table cell. */
+export interface EditTarget {
+  readonly state: EditorState;
+  dispatch(...specs: TransactionSpec[]): void;
+}
+
+export function tableCellState(input: HTMLInputElement): EditorState {
+  return EditorState.create({
+    doc: input.value,
+    selection: { anchor: input.selectionStart ?? 0, head: input.selectionEnd ?? 0 },
+  });
+}
+
+/** Runs a command on the text and selection of a table cell field instead of the editor. */
+export function runInTableCell(input: HTMLInputElement, run: (target: EditTarget) => boolean): void {
+  let state = tableCellState(input);
+  const changed = run({
+    get state() {
+      return state;
+    },
+    dispatch: (...specs) => {
+      state = state.update(...specs).state;
+    },
+  });
+  input.focus();
+  if (!changed) return;
+  input.value = state.doc.toString();
+  const { from, to } = state.selection.main;
+  input.setSelectionRange(from, to);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
 
 export type MarkdownBlockStyle = 'body' | 'h1' | 'h2' | 'h3';
 export type MarkdownListKind = 'bullet' | 'ordered' | 'task';
@@ -206,7 +243,7 @@ function runHolds(run: number, marker: string): boolean {
  * for lightweight Markdown formatting (`**`, `*`, `` ` ``). One transaction, so one undo.
  * With several selections, those already formatted are only unwrapped when all are.
  */
-export function toggleMarkdownWrap(view: EditorView, marker: string): boolean {
+export function toggleMarkdownWrap(view: EditTarget, marker: string): boolean {
   const { state } = view;
   const { doc } = state;
   const mLen = marker.length;
@@ -272,7 +309,7 @@ export function insertMarkdownLink(view: EditorView): boolean {
 
 /** Inserts or replaces an explicit `[label](url)` link at the main selection (or existing link range). */
 export function insertMarkdownLinkWithValues(
-  view: EditorView,
+  view: EditTarget,
   rawText: string,
   rawUrl: string,
   existingRange?: { from: number; to: number } | null,
@@ -295,7 +332,7 @@ export function insertMarkdownLinkWithValues(
 
 /** Unwraps an existing `[label](url)` link range back into plain `label`. */
 export function removeMarkdownLinkAt(
-  view: EditorView,
+  view: EditTarget,
   range: { from: number; to: number },
 ): boolean {
   const raw = view.state.doc.sliceString(range.from, range.to);
@@ -563,6 +600,25 @@ function stripInlineMarkdown(text: string): string {
   return out;
 }
 
+/** Markers inside a fenced code block are shown as typed, so they are ordinary text there. */
+function isInFence(state: EditorState, lineNumber: number): boolean {
+  let fence: string | null = null;
+  let n = 1;
+  for (const text of state.doc.iterLines(1, lineNumber + 1)) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+    if (fence !== null) {
+      if (match?.[1]!.startsWith(fence) && match[2]!.trim() === '') {
+        if (n === lineNumber) return true;
+        fence = null;
+      }
+    } else if (match && !(match[1]![0] === '`' && match[2]!.includes('`'))) {
+      fence = match[1]!;
+    }
+    n += 1;
+  }
+  return fence !== null;
+}
+
 /**
  * Continues bullet, ordered, or task lists on `Enter` in formatted view,
  * and exits the list cleanly when pressing `Enter` on an empty list item.
@@ -573,6 +629,7 @@ export function handleFormattedEnter(view: EditorView): boolean {
   if (!main.empty || state.selection.ranges.length > 1) return false;
   const line = state.doc.lineAt(main.head);
   const relCol = main.head - line.from;
+  if (!RE_ANY_LIST_PREFIX.test(line.text) || isInFence(state, line.number)) return false;
 
   const taskMatch = /^([ \t]*)([-*+][ \t]+\[[ xX]\][ \t]+)(.*)$/.exec(line.text);
   if (taskMatch) {
@@ -650,7 +707,8 @@ export function handleFormattedEnter(view: EditorView): boolean {
 
 /**
  * Handles `Backspace` cleanly in Live Formatted View:
- * - At start of a heading / blockquote / list item (including col 0 before hidden `# `): demotes to plain body.
+ * - Behind a heading / blockquote / list prefix (or anywhere in a hidden one): demotes to plain body.
+ *   A visible marker is edited like any other text from the inside.
  * - Immediately after a hidden closing inline marker (`**`, `~~`, `*`, `` ` ``): deletes the last visible char inside the span (or unwraps when empty) instead of leaving raw orphan syntax.
  */
 export function handleFormattedBackspace(view: EditorView): boolean {
@@ -668,7 +726,14 @@ export function handleFormattedBackspace(view: EditorView): boolean {
   if (blockMatch) {
     const indentLen = blockMatch[1]!.length;
     const prefixEnd = indentLen + blockMatch[2]!.length;
-    if (relCol <= prefixEnd) {
+    const marker = blockMatch[2]![0]!;
+    const firstCol = /\d/.test(marker)
+      ? prefixEnd
+      : marker === '#' || marker === '>'
+        ? indentLen
+        : indentLen + 1;
+    if (relCol >= firstCol && relCol <= prefixEnd) {
+      if (isInFence(state, line.number)) return false;
       view.dispatch({
         changes: { from: line.from + indentLen, to: line.from + prefixEnd, insert: '' },
         selection: EditorSelection.cursor(line.from + indentLen),
@@ -693,6 +758,7 @@ export function handleFormattedBackspace(view: EditorView): boolean {
       if (!m) continue;
       const inner = m[1] ?? m[2] ?? '';
       if (!inner) continue;
+      if (isInFence(state, line.number)) return false;
       const spanFrom = line.from + m.index;
       const spanTo = main.head;
       const chars = Array.from(inner);
@@ -732,7 +798,7 @@ export function handleFormattedHome(view: EditorView): boolean {
     /^([ \t]*)(#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+\[[ xX]\][ \t]+|[-*+][ \t]+|\d+[.)][ \t]+)/.exec(
       line.text,
     );
-  if (!blockMatch) return false;
+  if (!blockMatch || isInFence(state, line.number)) return false;
   const visibleStart = line.from + blockMatch[0].length;
   if (main.head === visibleStart) return false;
   view.dispatch({
@@ -743,7 +809,7 @@ export function handleFormattedHome(view: EditorView): boolean {
 }
 
 /** Removes common Markdown block prefixes and inline emphasis markers from the target lines. */
-export function clearMarkdownFormatting(view: EditorView): boolean {
+export function clearMarkdownFormatting(view: EditTarget): boolean {
   const { state } = view;
   const { doc } = state;
   const lineNums = targetLineNumbers(state);

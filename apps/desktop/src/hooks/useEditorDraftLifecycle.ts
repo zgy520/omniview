@@ -280,6 +280,13 @@ export function useEditorDraftLifecycle({
         delete next[docId];
         return next;
       });
+      // The next session of this document opens where the reader is, not at an old jump.
+      setEditorJumpRequests((prev) => {
+        if (!(docId in prev)) return prev;
+        const next = { ...prev };
+        delete next[docId];
+        return next;
+      });
       if (typeof line === 'number' && line > 1 && existingTab?.uri.startsWith('file:')) {
         publishViewerJump({ uri: existingTab.uri, anchor: textLineAnchor(line - 1) }, docId < 0 ? undefined : docId);
       }

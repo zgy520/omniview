@@ -8,6 +8,7 @@ import {
   type Extension,
   type Range,
 } from '@codemirror/state';
+import { isolateHistory, redo, undo } from '@codemirror/commands';
 import { getSearchQuery, searchPanelOpen } from '@codemirror/search';
 import {
   Decoration,
@@ -25,6 +26,7 @@ import {
   handleFormattedHome,
   isSafeEditorLinkUrl,
 } from './markdownHelpers';
+import { appendCell, removeCell, rewriteCell, tableCells, type LineChange } from './markdownTable';
 
 const MAX_LIVE_FORMAT_CHARS = 512 * 1024;
 
@@ -58,42 +60,6 @@ interface ParsedTableBlock {
 
 const RE_TABLE_SEP = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
 
-function splitTableRow(line: string): string[] {
-  let trimmed = line.trim();
-  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
-  const cells: string[] = [];
-  let current = '';
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const ch = trimmed[i]!;
-    if (ch === '\\' && trimmed[i + 1] === '|') {
-      current += '|';
-      i += 1;
-    } else if (ch === '|') {
-      cells.push(current.trim());
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  cells.push(current.trim());
-  return cells;
-}
-
-function escapeTableCell(value: string): string {
-  return value.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
-}
-
-function serializeGfmTable(headers: string[], rows: string[][]): string {
-  const colCount = Math.max(2, headers.length);
-  const pad = (arr: string[]) =>
-    Array.from({ length: colCount }, (_, i) => escapeTableCell(arr[i] ?? ''));
-  const headerLine = `| ${pad(headers).join(' | ')} |`;
-  const sepLine = `| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`;
-  const bodyLines = rows.map((row) => `| ${pad(row).join(' | ')} |`);
-  return [headerLine, sepLine, ...bodyLines].join('\n');
-}
-
 /** Scans the document for valid GFM tables outside fenced code blocks. */
 export function parseGfmTables(state: EditorState): ParsedTableBlock[] {
   const { doc } = state;
@@ -120,7 +86,7 @@ export function parseGfmTables(state: EditorState): ParsedTableBlock[] {
     if (lineNum + 1 <= doc.lines && raw.includes('|')) {
       const sepLine = doc.line(lineNum + 1);
       if (RE_TABLE_SEP.test(sepLine.text)) {
-        const headers = splitTableRow(raw);
+        const headers = tableCells(raw).map((cell) => cell.text);
         if (headers.length >= 2) {
           const cols = headers.length;
           const rows: string[][] = [];
@@ -129,8 +95,8 @@ export function parseGfmTables(state: EditorState): ParsedTableBlock[] {
           while (probe <= doc.lines) {
             const body = doc.line(probe);
             if (!body.text.includes('|') || body.text.trim() === '') break;
-            const cells = splitTableRow(body.text);
-            rows.push(Array.from({ length: cols }, (_, i) => cells[i] ?? ''));
+            const cells = tableCells(body.text);
+            rows.push(Array.from({ length: cols }, (_, i) => cells[i]?.text ?? ''));
             endLine = probe;
             probe += 1;
           }
@@ -207,12 +173,13 @@ class TaskCheckboxWidget extends WidgetType {
 interface TableDomBinding {
   from: number;
   to: number;
-  startLine: number;
   headers: string[];
   rows: string[][];
   renderedCols: number;
   renderedRows: number;
   searchKey: string;
+  /** Cell to return to when the grid is rebuilt around the focus. */
+  lastCell?: string;
 }
 
 const tableDomBindings = new WeakMap<HTMLElement, TableDomBinding>();
@@ -292,36 +259,60 @@ class EditableTableWidget extends WidgetType {
     return true;
   }
 
-  private commit(view: EditorView, wrap: HTMLElement, nextHeaders: string[], nextRows: string[][]): void {
+  private editCell(
+    view: EditorView,
+    wrap: HTMLElement,
+    rowOffset: number,
+    col: number,
+    value: string,
+    event: Event,
+  ): void {
     const binding = tableDomBindings.get(wrap);
     if (!binding) return;
-    const serialized = serializeGfmTable(nextHeaders, nextRows);
-    const curText = view.state.doc.sliceString(binding.from, binding.to);
-    if (serialized === curText) return;
-    const delta = serialized.length - curText.length;
-    const from = binding.from;
-    const to = binding.to;
-    binding.headers = nextHeaders;
-    binding.rows = nextRows;
-    binding.to = from + serialized.length;
+    const { doc } = view.state;
+    const line = doc.line(doc.lineAt(binding.from).number + rowOffset);
+    const change = rewriteCell(line.text, col, value);
+    if (!change) return;
+    // Keystrokes undo together. A paste or a formatting command is a step of its own.
+    const typed = event instanceof InputEvent && event.inputType !== 'insertFromPaste';
     view.dispatch({
-      changes: { from, to, insert: serialized },
-      userEvent: 'input.format',
+      changes: { from: line.from + change.from, to: line.from + change.to, insert: change.insert },
+      userEvent: typed ? 'input.type' : 'input.format',
+      annotations: typed ? undefined : isolateHistory.of('full'),
     });
-    // Adjust cached to in case doc transaction already synced
-    if (binding.to !== from + curText.length + delta) {
-      binding.to = from + serialized.length;
-    }
   }
 
-  private syncCursorToTableRow(view: EditorView, wrap: HTMLElement, rowOffset: number): void {
+  /** Changes every line of the table in one undoable step. */
+  private editLines(
+    view: EditorView,
+    wrap: HTMLElement,
+    edit: (line: string, offset: number) => LineChange | null,
+  ): void {
     const binding = tableDomBindings.get(wrap);
     if (!binding) return;
-    const targetLineNum = Math.max(
-      1,
-      Math.min(binding.startLine + rowOffset, view.state.doc.lines),
-    );
-    this.options.onFocusTableLine?.(targetLineNum);
+    const { doc } = view.state;
+    const first = doc.lineAt(binding.from).number;
+    const last = doc.lineAt(binding.to).number;
+    const changes: LineChange[] = [];
+    for (let n = first; n <= last; n += 1) {
+      const line = doc.line(n);
+      const change = edit(line.text, n - first);
+      if (change) {
+        changes.push({ ...change, from: line.from + change.from, to: line.from + change.to });
+      }
+    }
+    if (changes.length > 0) view.dispatch({ changes, userEvent: 'input.format' });
+  }
+
+  /** Commands that act on the editor's own selection must find it in the focused cell. */
+  private syncSelectionToCell(view: EditorView, wrap: HTMLElement, rowOffset: number, col: number): void {
+    const binding = tableDomBindings.get(wrap);
+    if (!binding) return;
+    const { doc } = view.state;
+    const line = doc.line(Math.min(doc.lineAt(binding.from).number + rowOffset, doc.lines));
+    this.options.onFocusTableLine?.(line.number);
+    const cell = tableCells(line.text)[col];
+    view.dispatch({ selection: EditorSelection.cursor(cell ? line.from + cell.from : line.to) });
   }
 
   private attachCellNavigation(
@@ -334,11 +325,21 @@ class EditableTableWidget extends WidgetType {
   ): void {
     input.addEventListener('focus', () => {
       // Header is line +0, separator is +1, body row i is +(2 + i)
-      this.syncCursorToTableRow(view, wrap, isHeader ? 0 : 2 + rowIdx);
+      const binding = tableDomBindings.get(wrap);
+      if (binding) binding.lastCell = input.dataset.testid;
+      this.syncSelectionToCell(view, wrap, isHeader ? 0 : 2 + rowIdx, colIdx);
     });
     input.addEventListener('keydown', (e) => {
       const binding = tableDomBindings.get(wrap);
-      if (!binding) return;
+      if (!binding || e.isComposing) return;
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || (key === 'y' && !e.shiftKey))) {
+        // The field's own history knows nothing of toolbar edits or other cells.
+        e.preventDefault();
+        (key === 'y' || e.shiftKey ? redo : undo)(view);
+        if (!wrap.isConnected) view.focus();
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         const afterPos = Math.min(binding.to + 1, view.state.doc.length);
@@ -424,12 +425,8 @@ class EditableTableWidget extends WidgetType {
       }`;
       input.setAttribute('data-testid', `editor-live-table-head-${colIdx}`);
       this.attachCellNavigation(input, view, wrap, true, -1, colIdx);
-      input.addEventListener('input', () => {
-        const cur = tableDomBindings.get(wrap);
-        if (!cur) return;
-        const nextHeaders = [...cur.headers];
-        nextHeaders[colIdx] = input.value;
-        this.commit(view, wrap, nextHeaders, cur.rows);
+      input.addEventListener('input', (e) => {
+        this.editCell(view, wrap, 0, colIdx, input.value, e);
       });
       th.appendChild(input);
       headRow.appendChild(th);
@@ -451,13 +448,8 @@ class EditableTableWidget extends WidgetType {
         }`;
         input.setAttribute('data-testid', `editor-live-table-cell-${rowIdx}-${colIdx}`);
         this.attachCellNavigation(input, view, wrap, false, rowIdx, colIdx);
-        input.addEventListener('input', () => {
-          const cur = tableDomBindings.get(wrap);
-          if (!cur) return;
-          const nextRows = cur.rows.map((r, i) =>
-            i === rowIdx ? r.map((v, j) => (j === colIdx ? input.value : v)) : r,
-          );
-          this.commit(view, wrap, cur.headers, nextRows);
+        input.addEventListener('input', (e) => {
+          this.editCell(view, wrap, 2 + rowIdx, colIdx, input.value, e);
         });
         td.appendChild(input);
         tr.appendChild(td);
@@ -490,33 +482,39 @@ class EditableTableWidget extends WidgetType {
       makeBtn(labels.addRow, 'editor-live-table-add-row', false, () => {
         const cur = tableDomBindings.get(wrap);
         if (!cur) return;
-        const emptyRow = Array.from({ length: cur.headers.length }, () => '');
-        this.commit(view, wrap, cur.headers, [...cur.rows, emptyRow]);
+        const indent = /^[ \t]*/.exec(view.state.doc.lineAt(cur.from).text)![0];
+        view.dispatch({
+          changes: { from: cur.to, insert: `\n${indent}|${'  |'.repeat(cur.headers.length)}` },
+          userEvent: 'input.format',
+        });
       }),
     );
     controls.appendChild(
       makeBtn(labels.addCol, 'editor-live-table-add-col', binding.headers.length >= 10, () => {
         const cur = tableDomBindings.get(wrap);
         if (!cur || cur.headers.length >= 10) return;
-        const nextHeaders = [...cur.headers, ''];
-        const nextRows = cur.rows.map((r) => [...r, '']);
-        this.commit(view, wrap, nextHeaders, nextRows);
+        const cols = cur.headers.length;
+        this.editLines(view, wrap, (line, offset) => appendCell(line, cols, offset === 1 ? '---' : ''));
       }),
     );
     controls.appendChild(
       makeBtn(labels.delRow, 'editor-live-table-del-row', binding.rows.length <= 1, () => {
         const cur = tableDomBindings.get(wrap);
         if (!cur || cur.rows.length <= 1) return;
-        this.commit(view, wrap, cur.headers, cur.rows.slice(0, -1));
+        const { doc } = view.state;
+        const last = doc.lineAt(cur.to);
+        view.dispatch({
+          changes: { from: doc.line(last.number - 1).to, to: last.to },
+          userEvent: 'delete.format',
+        });
       }),
     );
     controls.appendChild(
       makeBtn(labels.delCol, 'editor-live-table-del-col', binding.headers.length <= 2, () => {
         const cur = tableDomBindings.get(wrap);
         if (!cur || cur.headers.length <= 2) return;
-        const nextHeaders = cur.headers.slice(0, -1);
-        const nextRows = cur.rows.map((r) => r.slice(0, -1));
-        this.commit(view, wrap, nextHeaders, nextRows);
+        const col = cur.headers.length - 1;
+        this.editLines(view, wrap, (line) => removeCell(line, col));
       }),
     );
     controls.appendChild(
@@ -558,7 +556,6 @@ class EditableTableWidget extends WidgetType {
     tableDomBindings.set(wrap, {
       from: this.table.from,
       to: this.table.to,
-      startLine: this.table.startLine,
       headers: [...this.table.headers],
       rows: this.table.rows.map((r) => [...r]),
       renderedCols: 0,
@@ -584,22 +581,39 @@ class EditableTableWidget extends WidgetType {
     tableDomBindings.set(dom, {
       from: this.table.from,
       to: this.table.to,
-      startLine: this.table.startLine,
       headers: [...this.table.headers],
       rows: this.table.rows.map((r) => [...r]),
       renderedCols: prev.renderedCols,
       renderedRows: prev.renderedRows,
       searchKey: this.activeSearch?.key ?? '',
+      lastCell: prev.lastCell,
     });
     if (!sameShape) {
+      const hadFocus = dom.contains(document.activeElement);
       this.renderContent(dom, view);
+      if (hadFocus) {
+        // Focusing dispatches, which has to wait until this update is over.
+        queueMicrotask(() => {
+          const cell =
+            (prev.lastCell && dom.querySelector<HTMLElement>(`[data-testid="${prev.lastCell}"]`)) ||
+            dom.querySelector<HTMLElement>('[data-testid="editor-live-table-head-0"]');
+          cell?.focus();
+        });
+      }
       return true;
     }
-    const active = document.activeElement;
+    const sync = (inp: HTMLInputElement, val: string) => {
+      // The focused field may hold spaces the source does not; anything else came from an undo.
+      const shown = inp === document.activeElement ? inp.value.trim() : inp.value;
+      if (shown === val) return;
+      const caret = inp.selectionStart ?? val.length;
+      inp.value = val;
+      if (inp === document.activeElement) inp.setSelectionRange(caret, caret);
+    };
     this.table.headers.forEach((val, c) => {
       const inp = dom.querySelector<HTMLInputElement>(`[data-testid="editor-live-table-head-${c}"]`);
       if (inp) {
-        if (inp !== active && inp.value !== val) inp.value = val;
+        sync(inp, val);
         inp.classList.toggle('ov-cm-fmt-table-input-match', cellMatchesQuery(val, this.activeSearch));
       }
     });
@@ -609,7 +623,7 @@ class EditableTableWidget extends WidgetType {
           `[data-testid="editor-live-table-cell-${r}-${c}"]`,
         );
         if (inp) {
-          if (inp !== active && inp.value !== val) inp.value = val;
+          sync(inp, val);
           inp.classList.toggle('ov-cm-fmt-table-input-match', cellMatchesQuery(val, this.activeSearch));
         }
       });
@@ -1098,11 +1112,14 @@ export function createLiveFormatExtension(
     },
   });
 
+  // Past the size limit nothing is hidden, so the keys must not act as if it were.
+  const whileHidden = (run: (view: EditorView) => boolean) => (view: EditorView) =>
+    view.state.doc.length <= MAX_LIVE_FORMAT_CHARS && run(view);
   const liveKeymap = Prec.high(
     keymap.of([
       { key: 'Enter', run: handleFormattedEnter },
-      { key: 'Backspace', run: handleFormattedBackspace },
-      { key: 'Home', run: handleFormattedHome },
+      { key: 'Backspace', run: whileHidden(handleFormattedBackspace) },
+      { key: 'Home', run: whileHidden(handleFormattedHome) },
     ]),
   );
 

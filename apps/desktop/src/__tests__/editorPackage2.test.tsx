@@ -8,9 +8,9 @@ import { LightweightTextEditor } from '../components/editor/LightweightTextEdito
 import { EditorRecoveryBanner } from '../components/EditorRecoveryBanner';
 import { SettingsModal } from '../components/SettingsModal';
 import {
-  applySaveHygieneText,
   insertFormattedTimestamp,
   inspectSelectedCodePoint,
+  saveHygieneChanges,
 } from '../components/editor/textTransforms';
 import { editorClient } from '../services/editorClient';
 import { engineClient } from '../services/engineClient';
@@ -264,12 +264,17 @@ describe('Package 2: O3 print, O4 mixed EOL & reopen encoding, O7 recovery list,
   });
 
   it('P2-E2: save hygiene prefs trim trailing whitespace and ensure final newline cleanly on save', async () => {
-    expect(
-      applySaveHygieneText('hello   \nworld\t ', {
-        trimTrailingWhitespace: true,
-        ensureFinalNewline: true,
-      }),
-    ).toBe('hello\nworld\n');
+    const both = { trimTrailingWhitespace: true, ensureFinalNewline: true };
+    const cleaned = (text: string, keepBefore?: number[]) => {
+      const state = EditorState.create({ doc: text });
+      return state.update({ changes: saveHygieneChanges(state.doc, both, keepBefore) }).state.doc.toString();
+    };
+    expect(cleaned('hello   \nworld\t ')).toBe('hello\nworld\n');
+    expect(cleaned('done\n')).toBe('done\n');
+    expect(cleaned('done\n  ')).toBe('done\n');
+    expect(cleaned('  ')).toBe('');
+    // An automatic save keeps the space in front of the caret, and only that one.
+    expect(cleaned('a  \nb ', [6])).toBe('a\nb \n');
 
     await updateEditorPrefs({
       trimTrailingWhitespaceOnSave: true,

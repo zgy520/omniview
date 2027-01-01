@@ -1,8 +1,8 @@
 import { editorLineStart, excerptWindow, lineByteRange, locateExcerpt, offsetFromByte } from '../../utils/textAnchor';
 import { engineClient } from '../../services/engineClient';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Compartment, EditorState, type Text } from '@codemirror/state';
+import { Compartment, EditorState, type StateEffect, type Text } from '@codemirror/state';
 import {
   crosshairCursor,
   drawSelection,
@@ -83,6 +83,7 @@ import { editorClient } from '../../services/editorClient';
 import {
   getEditorSessionCache,
   cancelRecovery,
+  flushAutoSave,
   scheduleDraftRecovery,
   initEditorSessionCache,
   updateEditorSessionCache,
@@ -132,14 +133,16 @@ import {
   insertMarkdownTableWithPos,
   outdentEditorLines,
   removeMarkdownLinkAt,
+  runInTableCell,
   setMarkdownBlockStyle,
+  tableCellState,
   toggleMarkdownList,
   toggleMarkdownWrap,
   type ActiveMarkdownFormat,
+  type EditTarget,
   type MarkdownHeadingItem,
 } from './markdownHelpers';
 import {
-  applySaveHygieneText,
   computeSelectionStats,
   convertCase,
   convertIndentation,
@@ -148,6 +151,7 @@ import {
   inspectSelectedCodePoint,
   joinLines,
   removeEmptyLines,
+  saveHygieneChanges,
   sortLines,
   trimTrailingWhitespace,
   type EditorSelectionStats,
@@ -314,6 +318,33 @@ const LINE_ENDINGS: { value: EditorLineEnding; label: string }[] = [
   { value: 'crlf', label: 'CRLF' },
   { value: 'cr', label: 'CR' },
 ];
+
+function editorPhrases(t: (key: string) => string): Record<string, string> {
+  return {
+    Find: t('editor.cm_find'),
+    Replace: t('editor.cm_replace'),
+    next: t('editor.cm_next'),
+    previous: t('editor.cm_previous'),
+    all: t('editor.cm_all'),
+    'match case': t('editor.cm_match_case'),
+    'by word': t('editor.cm_by_word'),
+    regexp: t('editor.cm_regexp'),
+    replace: t('editor.cm_replace'),
+    'replace all': t('editor.cm_replace_all'),
+    close: t('editor.cm_close'),
+    'current match': t('editor.cm_current_match'),
+    'on line': t('editor.cm_on_line'),
+    'replaced $ matches': t('editor.cm_replaced_matches'),
+    'replaced match on line $': t('editor.cm_replaced_on_line'),
+    'Go to line': t('editor.cm_goto_line'),
+    go: t('editor.cm_go'),
+  };
+}
+
+function hasPhrases(state: EditorState, wanted: Record<string, string>): boolean {
+  const current = state.facet(EditorState.phrases)[0];
+  return Boolean(current) && Object.keys(wanted).every((key) => current![key] === wanted[key]);
+}
 
 const RE_HAS_RICH_MARKDOWN =
   /(?:^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+\[[ xX]\][ \t]+|[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]?|\|[^\n]+\|)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]]+\]\([^)\s]+\))/m;
@@ -594,6 +625,14 @@ export function LightweightTextEditor({
   const [linkOpenSeq, setLinkOpenSeq] = useState(0);
   const pendingTableFocusPosRef = useRef<number | null>(null);
   const focusedTableLineRef = useRef<number | null>(null);
+  // Table cells are fields of their own. The one in use stays the target of toolbar, menu and
+  // link form until the caret returns to the text, even while those hold the focus.
+  const tableCellRef = useRef<HTMLInputElement | null>(null);
+  const [inTableCell, setInTableCell] = useState(false);
+  const leaveTableCell = () => {
+    tableCellRef.current = null;
+    setInTableCell(false);
+  };
   const [printPayload, setPrintPayload] = useState<{
     lines: string[];
     truncated: boolean;
@@ -668,7 +707,11 @@ export function LightweightTextEditor({
 
   const detectedLanguage: EditorLanguageId = useMemo(() => resolveEditorLanguage(title), [title]);
   const language: EditorLanguageId = languageOverride ?? detectedLanguage;
-  const supportsFormatBar = language === 'markdown' || language === 'plain';
+  // "Plain" also covers scripts, sources and tables without a grammar, where `#` and `*` are content.
+  const supportsFormatBar =
+    language === 'markdown' || (language === 'plain' && (uri === null || /\.txt$/i.test(title)));
+  const supportsFormatBarRef = useRef(supportsFormatBar);
+  supportsFormatBarRef.current = supportsFormatBar;
   const configKind = useMemo(
     () => resolveConfigKindForLanguage(language, title, languageOverride !== null),
     [language, languageOverride, title],
@@ -857,7 +900,7 @@ export function LightweightTextEditor({
         autoSaveTimerRef.current = window.setTimeout(saveWhenReady, AUTO_SAVE_DEBOUNCE_MS);
         return;
       }
-      void handleSaveRef.current(false);
+      void handleSaveRef.current(false, true);
     };
     autoSaveTimerRef.current = window.setTimeout(saveWhenReady, AUTO_SAVE_DEBOUNCE_MS);
   }, [draftId]);
@@ -957,7 +1000,7 @@ export function LightweightTextEditor({
   };
 
   const persist = useCallback(
-    async (targetUri: string | null, forceOverwrite: boolean): Promise<boolean> => {
+    async (targetUri: string | null, forceOverwrite: boolean, automatic = false): Promise<boolean> => {
       const entry = getEditorSessionCache(draftId);
       if (!entry || entry.saving) return false;
       const originalUri = entry.uri;
@@ -972,17 +1015,15 @@ export function LightweightTextEditor({
           view &&
           (hygienePrefs.trimTrailingWhitespaceOnSave || hygienePrefs.ensureFinalNewline)
         ) {
-          const prevText = view.state.doc.toString();
-          const cleaned = applySaveHygieneText(prevText, {
-            trimTrailingWhitespace: hygienePrefs.trimTrailingWhitespaceOnSave,
-            ensureFinalNewline: hygienePrefs.ensureFinalNewline,
-          });
-          if (cleaned !== prevText) {
-            view.dispatch({
-              changes: { from: 0, to: prevText.length, insert: cleaned },
-              userEvent: 'input.saveHygiene',
-            });
-          }
+          const changes = saveHygieneChanges(
+            view.state.doc,
+            {
+              trimTrailingWhitespace: hygienePrefs.trimTrailingWhitespaceOnSave,
+              ensureFinalNewline: hygienePrefs.ensureFinalNewline,
+            },
+            automatic ? view.state.selection.ranges.map((range) => range.head) : [],
+          );
+          if (changes.length > 0) view.dispatch({ changes, userEvent: 'input.saveHygiene' });
         }
         const revision = entry.revision;
         const savedDoc = cmRef.current?.state.doc ?? null;
@@ -1057,6 +1098,8 @@ export function LightweightTextEditor({
         });
         notifyDirtyGuardChanged();
         entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
+        // The tab was left and reopened meanwhile: another instance shows this draft now.
+        if (view !== cmRef.current) entry.mountedSyncSaved?.();
         return clean;
       } catch (err) {
         const norm = normalizeAppError(err);
@@ -1100,8 +1143,8 @@ export function LightweightTextEditor({
   );
 
   const handleSave = useCallback(
-    (forceOverwrite = false): Promise<boolean> =>
-      !uriRef.current || missingRef.current ? handleSaveAs() : persist(null, forceOverwrite),
+    (forceOverwrite = false, automatic = false): Promise<boolean> =>
+      !uriRef.current || missingRef.current ? handleSaveAs() : persist(null, forceOverwrite, automatic),
     [handleSaveAs, persist],
   );
 
@@ -1109,7 +1152,13 @@ export function LightweightTextEditor({
     const host = hostRef.current;
     if (!host) return;
     const restored = getEditorSessionCache(draftId);
-    const cachedState = restored?.opaqueEditorState as EditorState | undefined;
+    const phrases = editorPhrases(t);
+    let cachedState = restored?.opaqueEditorState as EditorState | undefined;
+    if (cachedState && !hasPhrases(cachedState, phrases)) {
+      cachedState = cachedState.update({
+        effects: phrasesCompartmentRef.current!.reconfigure(EditorState.phrases.of(phrases)),
+      }).state;
+    }
     const state =
       cachedState ??
       EditorState.create({
@@ -1143,25 +1192,7 @@ export function LightweightTextEditor({
             EditorView.theme({ '&': { fontSize: `${defaultPrefs.fontSize}px` } }),
           ),
           phrasesCompartmentRef.current!.of(
-            EditorState.phrases.of({
-              Find: t('editor.cm_find'),
-              Replace: t('editor.cm_replace'),
-              next: t('editor.cm_next'),
-              previous: t('editor.cm_previous'),
-              all: t('editor.cm_all'),
-              'match case': t('editor.cm_match_case'),
-              'by word': t('editor.cm_by_word'),
-              regexp: t('editor.cm_regexp'),
-              replace: t('editor.cm_replace'),
-              'replace all': t('editor.cm_replace_all'),
-              close: t('editor.cm_close'),
-              'current match': t('editor.cm_current_match'),
-              'on line': t('editor.cm_on_line'),
-              'replaced $ matches': t('editor.cm_replaced_matches'),
-              'replaced match on line $': t('editor.cm_replaced_on_line'),
-              'Go to line': t('editor.cm_goto_line'),
-              go: t('editor.cm_go'),
-            }),
+            EditorState.phrases.of(phrases),
           ),
           languageCompartmentRef.current!.of([]),
           indentCompartmentRef.current!.of([
@@ -1187,8 +1218,10 @@ export function LightweightTextEditor({
     const view = new EditorView({
       state,
       parent: host,
+      scrollTo: cachedState ? (restored?.opaqueScroll as StateEffect<unknown> | undefined) : undefined,
       dispatchTransactions(trs, v) {
         v.update(trs);
+        if (tableCellRef.current && !tableCellRef.current.isConnected) leaveTableCell();
         let docChanged = false;
         let selectionSet = false;
         for (const tr of trs) {
@@ -1244,7 +1277,8 @@ export function LightweightTextEditor({
       const lineObj = state.doc.line(clamped);
       view.dispatch({
         selection: { anchor: lineObj.from },
-        effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
+        // The reader passes its first visible line: keep it first.
+        effects: EditorView.scrollIntoView(lineObj.from, { y: 'start' }),
       });
     }
     const curHead = view.state.selection.main.head;
@@ -1264,14 +1298,24 @@ export function LightweightTextEditor({
     });
     if (autoFocusRef.current) view.focus();
     return () => {
+      const savePending = autoSaveTimerRef.current !== null;
+      let finalState = view.state;
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
+        const prefs = getEditorPrefs();
+        const changes = saveHygieneChanges(finalState.doc, {
+          trimTrailingWhitespace: prefs.trimTrailingWhitespaceOnSave,
+          ensureFinalNewline: prefs.ensureFinalNewline,
+        });
+        if (changes.length > 0) {
+          finalState = finalState.update({ changes, userEvent: 'input.saveHygiene' }).state;
+        }
       }
       updateEditorSessionCache(draftId, {
         uri: uriRef.current,
         title: titleRef.current,
-        content: view.state.doc.toString(),
+        content: finalState.doc.toString(),
         encoding: encodingRef.current,
         lineEnding: lineEndingRef.current,
         mixedLineEndings: mixedLineEndingsRef.current,
@@ -1290,7 +1334,7 @@ export function LightweightTextEditor({
         liveFormat: liveFormatRef.current,
         languageOverride: languageOverrideRef.current,
         cleanBaseline: cleanBaselineRef.current,
-        opaqueEditorState: view.state,
+        opaqueEditorState: finalState,
         opaqueCompartments: {
           language: languageCompartmentRef.current!,
           ariaLabel: ariaLabelCompartmentRef.current!,
@@ -1305,16 +1349,29 @@ export function LightweightTextEditor({
       });
       view.destroy();
       cmRef.current = null;
+      if (savePending) flushAutoSave(draftId);
     };
     // Initial mount only: buffer belongs to this CodeMirror session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftId]);
+
+  // Ordinary effects clean up after the DOM is gone, when every scroll position reads zero.
+  useLayoutEffect(
+    () => () => {
+      const view = cmRef.current;
+      if (!view || view.scrollDOM.clientHeight === 0) return;
+      updateEditorSessionCache(draftId, { opaqueScroll: view.scrollSnapshot() });
+    },
+    [draftId],
+  );
 
   // Honor external jump-to-line requests on an already-open editor session (P2 E2E UX fix).
   useEffect(() => {
     if (!jumpLineRequest) return;
     const view = cmRef.current;
     if (!view) return;
+    if (getEditorSessionCache(draftId)?.handledJumpSeq === jumpLineRequest.seq) return;
+    updateEditorSessionCache(draftId, { handledJumpSeq: jumpLineRequest.seq });
     const clampedLine = Math.max(1, Math.min(jumpLineRequest.line, view.state.doc.lines));
     const lineObj = view.state.doc.line(clampedLine);
     view.dispatch({
@@ -1322,7 +1379,7 @@ export function LightweightTextEditor({
       effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
     });
     view.focus();
-  }, [jumpLineRequest]);
+  }, [draftId, jumpLineRequest]);
 
   // Register persistent session cache entry (dirty guard survives tab switch/unmount).
   const handleSaveRef = useRef(handleSave);
@@ -1353,12 +1410,30 @@ export function LightweightTextEditor({
       dirtyRef.current = next;
       setDirty(next);
     };
+    const mountedSyncSaved = () => {
+      const entry = getEditorSessionCache(draftId);
+      const view = cmRef.current;
+      if (!entry || !view) return;
+      const baseline = entry.cleanBaseline as typeof cleanBaselineRef.current | undefined;
+      cleanBaselineRef.current = baseline ?? null;
+      savedAnyRef.current = entry.savedAny;
+      missingRef.current = entry.missing;
+      mixedLineEndingsRef.current = entry.mixedLineEndings ?? false;
+      normalizeLineEndingsRef.current = entry.normalizeLineEndings ?? false;
+      setUri(entry.uri);
+      setTitle(entry.title);
+      setMissing(entry.missing);
+      setMixedLineEndings(mixedLineEndingsRef.current);
+      setNormalizeLineEndings(normalizeLineEndingsRef.current);
+      syncCleanStateRef.current(view.state.doc, encodingRef.current, lineEndingRef.current);
+    };
     updateEditorSessionCache(draftId, {
       viewId,
       docId: docId ?? -1,
       readContent: currentContent,
       mountedSave,
       mountedSetDirty,
+      mountedSyncSaved,
       onSavedUri,
     });
     return () => {
@@ -1366,6 +1441,7 @@ export function LightweightTextEditor({
         readContent: undefined,
         mountedSave: undefined,
         mountedSetDirty: undefined,
+        mountedSyncSaved: undefined,
       });
     };
   }, [clearRecoveryTimer, currentContent, docId, draftId, onSavedUri, viewId]);
@@ -1448,34 +1524,12 @@ export function LightweightTextEditor({
   useEffect(() => {
     const view = cmRef.current;
     const compartment = phrasesCompartmentRef.current;
-    if (!view || !compartment) return;
-    try {
-      view.dispatch({
-        effects: compartment.reconfigure(
-          EditorState.phrases.of({
-            Find: t('editor.cm_find'),
-            Replace: t('editor.cm_replace'),
-            next: t('editor.cm_next'),
-            previous: t('editor.cm_previous'),
-            all: t('editor.cm_all'),
-            'match case': t('editor.cm_match_case'),
-            'by word': t('editor.cm_by_word'),
-            regexp: t('editor.cm_regexp'),
-            replace: t('editor.cm_replace'),
-            'replace all': t('editor.cm_replace_all'),
-            close: t('editor.cm_close'),
-            'current match': t('editor.cm_current_match'),
-            'on line': t('editor.cm_on_line'),
-            'replaced $ matches': t('editor.cm_replaced_matches'),
-            'replaced match on line $': t('editor.cm_replaced_on_line'),
-            'Go to line': t('editor.cm_goto_line'),
-            go: t('editor.cm_go'),
-          }),
-        ),
-      });
-    } catch {
-      // Restored state may predate phrasesCompartment; ignore safely.
-    }
+    const phrases = editorPhrases(t);
+    if (!view || !compartment || hasPhrases(view.state, phrases)) return;
+    // New phrases make CodeMirror rebuild its view, which would forget where it was scrolled to.
+    const scroll = view.scrollSnapshot();
+    view.dispatch({ effects: compartment.reconfigure(EditorState.phrases.of(phrases)) });
+    view.dispatch({ effects: scroll });
   }, [i18n.language, t]);
 
   useEffect(() => {
@@ -1756,6 +1810,15 @@ export function LightweightTextEditor({
     view.focus();
   }, []);
 
+  /** For commands that work on a stretch of text: the table cell in use, or else the editor. */
+  const runInlineFormat = useCallback(
+    (fn: (target: EditTarget) => boolean) => {
+      if (tableCellRef.current) runInTableCell(tableCellRef.current, fn);
+      else runFormat(fn);
+    },
+    [runFormat],
+  );
+
   const jumpToDiagnostic = useCallback((diag: EditorDiagnostic) => {
     const view = cmRef.current;
     if (!view) return;
@@ -1822,6 +1885,33 @@ export function LightweightTextEditor({
   const handleClipboard = async (action: 'cut' | 'copy' | 'paste') => {
     setEditorCtxMenu(null);
     setClipboardError(null);
+    const cell = tableCellRef.current;
+    if (cell) {
+      const { value } = cell;
+      const from = cell.selectionStart ?? 0;
+      const to = cell.selectionEnd ?? from;
+      const replace = (text: string) => {
+        if (tableCellRef.current !== cell || cell.value !== value) {
+          setClipboardError('clipboard_changed');
+          return;
+        }
+        cell.setRangeText(text, from, to, 'end');
+        cell.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      cell.focus();
+      try {
+        if (action === 'paste') {
+          const text = await readClipboard(() => navigator.clipboard.readText());
+          if (text) replace(text.replace(/\s*[\r\n]+\s*/g, ' '));
+        } else if (to > from) {
+          await navigator.clipboard.writeText(value.slice(from, to));
+          if (action === 'cut') replace('');
+        }
+      } catch {
+        if (cell.isConnected) setClipboardError('clipboard_failed');
+      }
+      return;
+    }
     const target = clipboardTarget();
     if (!target) return;
     const { view, selection, stillCurrent } = target;
@@ -2069,8 +2159,14 @@ export function LightweightTextEditor({
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const key = e.key.toLowerCase();
       const targetEl = e.target as HTMLElement | null;
-      const inTableCell = Boolean(targetEl?.closest?.('[data-testid="editor-live-table"]'));
-      if (inTableCell && cmRef.current && !e.shiftKey) {
+      const inTable = Boolean(targetEl?.closest?.('[data-testid="editor-live-table"]'));
+      const marker = e.shiftKey ? (key === 'x' ? '~~' : null) : { b: '**', i: '*', '`': '`' }[key];
+      if (inTable && marker && tableCellRef.current) {
+        e.preventDefault();
+        runInlineFormat((target) => toggleMarkdownWrap(target, marker));
+        return;
+      }
+      if (inTable && cmRef.current && !e.shiftKey) {
         if (key === 'f') {
           e.preventDefault();
           openSearchPanel(cmRef.current);
@@ -2087,7 +2183,7 @@ export function LightweightTextEditor({
           return;
         }
       }
-      if ((languageRef.current === 'markdown' || languageRef.current === 'plain') && key === 'k' && !e.shiftKey) {
+      if (supportsFormatBarRef.current && key === 'k' && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
         setLinkOpenSeq((n) => n + 1);
@@ -2333,21 +2429,21 @@ export function LightweightTextEditor({
               label: t('editor.fmt_bold'),
               shortcut: 'Ctrl+B',
               group: t('shortcuts.group_editor'),
-              run: () => runFormat((v) => toggleMarkdownWrap(v, '**')),
+              run: () => runInlineFormat((v) => toggleMarkdownWrap(v, '**')),
             },
             {
               id: 'editor.fmt_italic',
               label: t('editor.fmt_italic'),
               shortcut: 'Ctrl+I',
               group: t('shortcuts.group_editor'),
-              run: () => runFormat((v) => toggleMarkdownWrap(v, '*')),
+              run: () => runInlineFormat((v) => toggleMarkdownWrap(v, '*')),
             },
             {
               id: 'editor.fmt_strike',
               label: t('editor.fmt_strike'),
               shortcut: 'Ctrl+Shift+X',
               group: t('shortcuts.group_editor'),
-              run: () => runFormat((v) => toggleMarkdownWrap(v, '~~')),
+              run: () => runInlineFormat((v) => toggleMarkdownWrap(v, '~~')),
             },
             {
               id: 'editor.fmt_link',
@@ -2362,7 +2458,7 @@ export function LightweightTextEditor({
               group: t('shortcuts.group_editor'),
               run: () => {
                 const view = cmRef.current;
-                if (!view) return;
+                if (!view || tableCellRef.current) return;
                 const { tableFrom } = insertMarkdownTableWithPos(view, 3, 2);
                 pendingTableFocusPosRef.current = tableFrom;
                 setActiveFormat(detectActiveMarkdownFormat(view.state));
@@ -2438,7 +2534,7 @@ export function LightweightTextEditor({
       unregKey();
       unregCmd();
     };
-  }, [configKind, docId, draftId, handleExcerptToCanvas, handleFormatJson, handlePrint, handleSave, handleSaveAs, handleViewDiff, i18n.language, language, onExitToReadOnly, runFormat, runTransform, supportsFormatBar, t, uri]);
+  }, [configKind, docId, draftId, handleExcerptToCanvas, handleFormatJson, handlePrint, handleSave, handleSaveAs, handleViewDiff, i18n.language, language, onExitToReadOnly, runInlineFormat, runTransform, supportsFormatBar, t, uri]);
 
   // Only the engine knows the precise byte layout of mixed line endings, BOMs and GB18030.
   const showStoredSize = uri !== null && !missing && !dirty && savedSizeBytes !== undefined;
@@ -2522,28 +2618,32 @@ export function LightweightTextEditor({
               <span className="ov-divider" aria-hidden="true" />
               <EditorFormatBar
                 activeFormat={activeFormat}
+                inTableCell={inTableCell}
                 linkOpenRequest={linkOpenSeq}
                 getSelectedText={() => {
+                  const cell = tableCellRef.current;
+                  if (cell) return cell.value.slice(cell.selectionStart ?? 0, cell.selectionEnd ?? 0);
                   const view = cmRef.current;
                   if (!view) return '';
                   const sel = view.state.selection.main;
                   return sel.empty ? '' : view.state.doc.sliceString(sel.from, sel.to);
                 }}
                 getActiveLink={() => {
-                  const view = cmRef.current;
-                  return view ? findMarkdownLinkAtSelection(view.state) : null;
+                  const cell = tableCellRef.current;
+                  const state = cell ? tableCellState(cell) : cmRef.current?.state;
+                  return state ? findMarkdownLinkAtSelection(state) : null;
                 }}
                 onBlockStyle={(style) => runFormat((v) => setMarkdownBlockStyle(v, style))}
                 onList={(kind) => runFormat((v) => toggleMarkdownList(v, kind))}
                 onIndent={() => runFormat((v) => indentEditorLines(v))}
                 onOutdent={() => runFormat((v) => outdentEditorLines(v))}
-                onBold={() => runFormat((v) => toggleMarkdownWrap(v, '**'))}
-                onItalic={() => runFormat((v) => toggleMarkdownWrap(v, '*'))}
-                onStrike={() => runFormat((v) => toggleMarkdownWrap(v, '~~'))}
+                onBold={() => runInlineFormat((v) => toggleMarkdownWrap(v, '**'))}
+                onItalic={() => runInlineFormat((v) => toggleMarkdownWrap(v, '*'))}
+                onStrike={() => runInlineFormat((v) => toggleMarkdownWrap(v, '~~'))}
                 onInsertLink={(linkText, linkUrl, existingRange) =>
-                  runFormat((v) => insertMarkdownLinkWithValues(v, linkText, linkUrl, existingRange))
+                  runInlineFormat((v) => insertMarkdownLinkWithValues(v, linkText, linkUrl, existingRange))
                 }
-                onRemoveLink={(range) => runFormat((v) => removeMarkdownLinkAt(v, range))}
+                onRemoveLink={(range) => runInlineFormat((v) => removeMarkdownLinkAt(v, range))}
                 onInsertTable={(cols, rows) => {
                   const view = cmRef.current;
                   if (!view) return;
@@ -2568,7 +2668,7 @@ export function LightweightTextEditor({
                     }
                   });
                 }}
-                onClearFormatting={() => runFormat((v) => clearMarkdownFormatting(v))}
+                onClearFormatting={() => runInlineFormat((v) => clearMarkdownFormatting(v))}
               />
             </>
           )}
@@ -2959,11 +3059,23 @@ export function LightweightTextEditor({
         )}
         <div
           ref={hostRef}
+          onFocus={(e) => {
+            const target = e.target as HTMLElement;
+            if (target.matches('.ov-cm-fmt-table-input')) {
+              tableCellRef.current = target as HTMLInputElement;
+              setInTableCell(true);
+            } else if (!target.closest('[data-testid="editor-live-table"]')) {
+              leaveTableCell();
+            }
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
             const view = cmRef.current;
-            const hasSelection = view?.state.selection.ranges.some((range) => !range.empty) ?? false;
+            const cell = tableCellRef.current;
+            const hasSelection = cell
+              ? cell.selectionStart !== cell.selectionEnd
+              : (view?.state.selection.ranges.some((range) => !range.empty) ?? false);
             setEditorCtxMenu({ x: e.clientX, y: e.clientY, hasSelection });
           }}
           className="min-h-0 min-w-0 flex-1 overflow-hidden"
@@ -3055,7 +3167,9 @@ export function LightweightTextEditor({
             data-testid="editor-ctx-select-all"
             onClick={() => {
               setEditorCtxMenu(null);
-              if (cmRef.current) {
+              if (tableCellRef.current) {
+                tableCellRef.current.select();
+              } else if (cmRef.current) {
                 selectAll(cmRef.current);
                 cmRef.current.focus();
               }
@@ -3395,7 +3509,7 @@ export function LightweightTextEditor({
                   setSaving(true);
                   // The replacement may use a different encoding or BOM than our buffer.
                   void editorClient
-                    .openFile({ uri: target })
+                    .openFile({ uri: target, initialLine: cursor.line })
                     .then((fresh) => {
                       clearRecoveryTimer();
                       setConflict(null);
