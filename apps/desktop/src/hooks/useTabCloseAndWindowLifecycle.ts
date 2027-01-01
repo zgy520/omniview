@@ -228,9 +228,28 @@ export function useTabCloseAndWindowLifecycle({
     if (viewIdsToCheck.length > 0 && hasDirtyViews(viewIdsToCheck)) {
       if (!(await confirmCloseViews(viewIdsToCheck, 'tab'))) return;
     }
-    for (const ref of closable) {
-      if (ref.kind === 'directory') handleCloseDirectory(ref.viewId);
-      else await closeOneTab(ref.docId);
+    const documentOf = (viewId: string) => {
+      const { tabs, viewBindings } = useAppStore.getState();
+      return tabs.find((tb) => viewBindings[tb.doc_id]?.viewId === viewId)?.doc_id;
+    };
+    for (const [index, ref] of closable.entries()) {
+      // Closing sleeping tabs waits for nothing, so dozens of updates would run into each other
+      // and React stops at fifty. Let it finish in between.
+      if (index > 0 && index % 10 === 0) await new Promise((resolve) => window.setTimeout(resolve, 0));
+      if (ref.kind === 'directory') {
+        handleCloseDirectory(ref.viewId);
+        continue;
+      }
+      // Tabs fall asleep and wake up meanwhile, which gives them another document id.
+      const viewId = state.viewBindings[ref.docId]?.viewId;
+      if (!viewId) {
+        await closeOneTab(ref.docId);
+        continue;
+      }
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const docId = documentOf(viewId);
+        if (docId === undefined || !(await closeOneTab(docId))) break;
+      }
     }
   }
 

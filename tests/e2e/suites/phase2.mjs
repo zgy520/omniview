@@ -90,6 +90,20 @@ async function editFixture(ui, app, name, text) {
 
 export const phase2 = [
   {
+    name: 'phase2-close-many-tabs',
+    checks: ['P2-76:1'],
+    async run(ui, app) {
+      const names = Array.from({ length: 130 }, (_, i) => `many-${i}.ts`);
+      await Promise.all(names.map((name, i) => writeFile(new URL(app.fixture(name)), `const a = ${i};\n`, { flag: 'wx' })));
+      await ui.open(...names);
+      await ui.wait("all('[role=tab]').length === 130", 'all tabs', 20000);
+      await sleep(800);
+      await ui.right("all('[role=tab]').findLast(visible)");
+      await ui.hit('ctx-close-all');
+      await ui.expect('one command closes every tab', "!q('[role=tab]')", 15000);
+    },
+  },
+  {
     name: 'phase2-editor-outside-change',
     checks: ['P2-75:2'],
     async run(ui, app) {

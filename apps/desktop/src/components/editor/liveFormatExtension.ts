@@ -363,6 +363,9 @@ class EditableTableWidget extends WidgetType {
     binding.renderedRows = binding.rows.length;
     const labels = this.options.getLabels();
     wrap.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'ov-cm-fmt-table-box';
+    wrap.appendChild(box);
 
     const scroll = document.createElement('div');
     scroll.className = 'ov-cm-fmt-table-scroll';
@@ -412,7 +415,7 @@ class EditableTableWidget extends WidgetType {
     });
     tableEl.appendChild(tbody);
     scroll.appendChild(tableEl);
-    wrap.appendChild(scroll);
+    box.appendChild(scroll);
 
     const controls = document.createElement('div');
     controls.className = 'ov-cm-fmt-table-controls';
@@ -499,7 +502,7 @@ class EditableTableWidget extends WidgetType {
       ),
     );
 
-    wrap.appendChild(controls);
+    box.appendChild(controls);
     markMatchingCells(wrap, getActiveTableSearch(view.state));
   }
 
@@ -884,8 +887,11 @@ const liveFormatTheme = EditorView.theme({
     textDecoration: 'line-through',
     color: 'var(--ov-muted)',
   },
+  // CodeMirror does not see margins of a block: every line number below would be off by them.
   '.ov-cm-fmt-table-wrap': {
-    margin: '0.4em 0',
+    padding: '0.4em 0',
+  },
+  '.ov-cm-fmt-table-box': {
     border: '1px solid var(--ov-border)',
     borderRadius: '6px',
     backgroundColor: 'var(--ov-surface)',

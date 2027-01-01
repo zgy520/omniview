@@ -1589,6 +1589,28 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-editor-native-qa"></a>
+## P2-76 · 编辑器人工项自动执行与两处修复
+
+对应[自测记录](phase2-roadmap.md#phase2-editor-native-qa)。
+
+- [ ] **关闭大量标签**：打开 100 个以上文件，右键标签选「关闭全部」，一次全部关闭。重启恢复出大量未激活的标签后同样核对。
+- [ ] **表格后的行号**：在含多个表格的 Markdown 中，每个表格之后的行号与对应的行平齐，滚动到文件中部仍然平齐。
+
+<a id="editor-native-results"></a>
+**AI 实机结果 · 2027-01-01**　受用户委托执行 P2-73～75 共 15 项，不代替各项勾选。独立标识 Windows Release，WebView2 159.0.4402.78。复跑：`$env:OV_NOTES_QA_TARGET='review-p275'; node tests/e2e/editor-desktop.mjs`，加 `--headless` 则用无头浏览器。最终程序真机 3 轮均 15/15，证据在本机 `tests/.generated/review-p275/` 的 `native-CY6QOM`、`native-TXLpZk`、`native-L7mZQy`。
+
+| 项目 | 已实测 | 仍需人工 |
+| --- | --- | --- |
+| P2-73 六项 | 全部步骤。表格、切标签、双栏、自动保存冲突、退格，逐字节核对文件 | 真实输入法候选窗，系统剪贴板 |
+| P2-74 三项 | 全部步骤。8 MB 查找每键到上屏中位 37～39 ms，P95 42～45 ms。200 KB Markdown 输入 P95 19～34 ms | 主观手感 |
+| P2-75 缩放 | 滚轮和连续小步长，窗口不缩放 | 真实触控板 |
+| P2-75 外部修改 | 最小化后还原，比较、忽略、重新加载、独占锁、删除 | 网络盘。系统另存框只测取消，另存成功由无头浏览器测试 |
+| P2-75 其余四项 | 全部步骤。500 KB Markdown 输入 P95 18～19 ms | 真实输入法 |
+| P2-76 两项 | 130 个新打开及重启后未激活的标签各 3 次。首屏行号逐行比对 | 滚动到中部后的行号 |
+
+组合输入由浏览器接口模拟，剪贴板为页面内替身。
+
 <a id="phase2-editor-handling"></a>
 ## P2-75 · 轻量编辑：操作手感与编辑中的外部修改
 
