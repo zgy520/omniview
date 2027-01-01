@@ -15,7 +15,7 @@
     <img src="https://img.shields.io/github/v/release/zgy520/omniview?style=flat-square&label=Release" alt="Latest Release" />
   </a>
   <a href="https://github.com/zgy520/omniview/releases/latest">
-    <img src="https://img.shields.io/badge/Windows%20Installer-~7.1%20MB-2563eb?style=flat-square" alt="Installer Size" />
+    <img src="https://img.shields.io/badge/Windows%20Installer-~10.3%20MB-2563eb?style=flat-square" alt="Installer Size" />
   </a>
   <img src="https://img.shields.io/badge/Core-Rust%202021-orange?style=flat-square" alt="Rust" />
   <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-06b6d4?style=flat-square" alt="Tauri v2" />
@@ -46,7 +46,7 @@
 
 ## 核心亮点
 
-- **开发分支（未包含在 v0.4.0）**：管理文件，按 `Ctrl+E` 编辑支持的文本，或在文档旁打开无限画布做笔记。已有文件默认只读。
+- **v0.5.0 新增**：管理文件，按 `Ctrl+E` 编辑支持的文本，或在文档旁打开无限画布做笔记。已有文件默认只读。
 - **轻量安装**：复用 Windows 系统 WebView2，随包内置 `pdfium.dll`。
 - **多格式只读查看**：开箱即用支持 **PDF、EPUB、Office (DOCX / XLSX / PPTX)、图片、Markdown、代码与 100 MB+ 大文本/日志**，无需安装 LibreOffice 或重型运行时。
 - **屏幕截图与标注（`Alt+Shift+S`）**：软件内随时按 `Alt+Shift+S` 截图（可在设置中按需开启系统级全局热键与托盘驻留，首次启动默认不注册全局热键、关闭直接退出），支持框选微调、智能贴边、矩形/箭头/画笔/荧光笔/马赛克/文字标注、撤销重做、复制到剪贴板与保存 PNG。

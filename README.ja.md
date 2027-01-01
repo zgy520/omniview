@@ -4,7 +4,7 @@
 
 PDF、電子書籍、Office 文書、画像、大容量のログをひとつのウィンドウで閲覧できます。OmniView は **Windows 10/11 x64** 向けのオープンソースのローカルファイルビューアです。システムの Microsoft Edge WebView2 を利用し、PDFium を同梱しています。Office ソフトのインストールは不要です。
 
-**開発ブランチ（v0.4.0 には未収録）**：ファイル管理、`Ctrl+E` による対応テキストの編集、文書の横に開く無限キャンバスでのメモに対応。既存ファイルは既定で読み取り専用で開きます。
+**v0.5.0 の新機能**：ファイル管理、`Ctrl+E` による対応テキストの編集、文書の横に開く無限キャンバスでのメモに対応。既存ファイルは既定で読み取り専用で開きます。
 
 [![CI の状態](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![最新リリース](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 

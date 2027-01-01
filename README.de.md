@@ -4,7 +4,7 @@
 
 PDFs, E-Books, Office-Dokumente, Bilder und große Protokolldateien in einem Fenster lesen: OmniView ist ein quelloffener Dateibetrachter für **Windows 10/11 x64**, der lokal arbeitet. Er nutzt Microsoft Edge WebView2 vom System und bringt PDFium mit. Ein Office-Paket ist nicht erforderlich.
 
-**Entwicklungszweig (nicht in v0.4.0):** Dateien verwalten, unterstützte Textdateien mit `Ctrl+E` bearbeiten und neben dem Dokument auf einer unbegrenzten Arbeitsfläche Notizen machen. Vorhandene Dateien öffnen sich zunächst schreibgeschützt.
+**Neu in v0.5.0:** Dateien verwalten, unterstützte Textdateien mit `Ctrl+E` bearbeiten und neben dem Dokument auf einer unbegrenzten Arbeitsfläche Notizen machen. Vorhandene Dateien öffnen sich zunächst schreibgeschützt.
 
 [![CI-Status](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![Aktuelle Version](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 

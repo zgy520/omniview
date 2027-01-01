@@ -4,7 +4,7 @@
 
 在同一個視窗閱讀 PDF、電子書、Office 文件、圖片與大型記錄檔。OmniView 是 **Windows 10/11 x64** 的開源本機檔案檢視器。使用系統的 Microsoft Edge WebView2，內建 PDFium，不必另裝 Office 軟體。
 
-**開發分支（v0.4.0 尚未提供）**：管理檔案、按 `Ctrl+E` 編輯支援的文字檔，或在文件旁的無限畫布上做筆記。現有檔案預設以唯讀模式開啟。
+**v0.5.0 新功能**：管理檔案、按 `Ctrl+E` 編輯支援的文字檔，或在文件旁的無限畫布上做筆記。現有檔案預設以唯讀模式開啟。
 
 [![持續整合狀態](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![最新版本](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 

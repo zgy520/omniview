@@ -4,7 +4,7 @@
 
 Lisez des PDF, des livres numériques, des documents Office, des images et de volumineux journaux dans une seule fenêtre. OmniView est une visionneuse libre qui ouvre les fichiers localement sous **Windows 10/11 x64**. Elle utilise Microsoft Edge WebView2, déjà présent sur le système, et inclut PDFium. Aucune suite bureautique n’est nécessaire.
 
-**Branche de développement (hors v0.4.0) :** gérez vos fichiers, modifiez les textes compatibles avec `Ctrl+E` et prenez des notes sur un canevas infini à côté du document. Les fichiers existants s’ouvrent en lecture seule par défaut.
+**Nouveautés de la v0.5.0 :** gérez vos fichiers, modifiez les textes compatibles avec `Ctrl+E` et prenez des notes sur un canevas infini à côté du document. Les fichiers existants s’ouvrent en lecture seule par défaut.
 
 [![État de l’intégration continue](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![Dernière version](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 

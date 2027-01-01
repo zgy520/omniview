@@ -932,7 +932,7 @@ DTO 已按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户�
   PRAGMA synchronous = NORMAL;
   PRAGMA busy_timeout = 5000;
   ```
-- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），在 [db.rs](../crates/omniview-storage/src/db.rs) 的 `MIGRATIONS` 与 `LATEST_SCHEMA_VERSION` 中登记。v0.4.0 支持至 V006；当前开发版至 V008。已有库先校验并以 `VACUUM INTO` 备份，待执行迁移和版本登记同事务提交，旧程序拒开更高版本。数据库备份不含外部附件、设备标识与恢复日志。
+- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），在 [db.rs](../crates/omniview-storage/src/db.rs) 的 `MIGRATIONS` 与 `LATEST_SCHEMA_VERSION` 中登记。v0.4.0 支持至 V006，v0.5.0 支持至 V008。已有库先校验并以 `VACUUM INTO` 备份，待执行迁移和版本登记同事务提交，旧程序拒开更高版本。数据库备份不含外部附件、设备标识与恢复日志。
 - [V007](../crates/omniview-storage/migrations/V007__notes_canvas.sql) 新增笔记本、分区、页面、视口、块、边、附件、块附件关系、来源引用和块本机状态。`canvas_block_refs` 保存来源与锚点，受管文件在 `notes_assets/`。[V008](../crates/omniview-storage/migrations/V008__notes_sync_hygiene.sql) 补关系墓碑、引用设备、边索引和 `canvas_local_uri_bindings`，回填已有附件和来源的本机 URI。未修改 V001～V006 的业务表结构。
 - 迁移器以 `schema_migrations` 中的 `MAX(version)` 判断进度，所有待执行迁移在同一个 `IMMEDIATE` 事务内执行；升级已有数据库前先做完整性检查并 `VACUUM INTO` 备份；遇到比当前构建更新的库版本拒绝打开。
 - **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。CI 中 `tests/scripts/check_architecture.py` 校验迁移文件命名与连续编号、`MIGRATIONS` 逐一登记且版本号与文件名一致、`LATEST_SCHEMA_VERSION` 等于最新编号；已执行文件的内容是否被改动目前不做校验。

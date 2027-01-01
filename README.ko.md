@@ -4,7 +4,7 @@
 
 PDF, 전자책, Office 문서, 이미지, 대용량 로그를 한 창에서 읽을 수 있습니다. OmniView는 **Windows 10/11 x64**용 오픈 소스 로컬 파일 뷰어입니다. 시스템의 Microsoft Edge WebView2를 사용하며 PDFium을 포함합니다. Office 프로그램을 따로 설치할 필요가 없습니다.
 
-**개발 브랜치(v0.4.0 미포함)**: 파일을 관리하고 `Ctrl+E`로 지원되는 텍스트 파일을 편집하거나 문서 옆의 무한 캔버스에 메모할 수 있습니다. 기존 파일은 기본적으로 읽기 전용으로 열립니다.
+**v0.5.0의 새로운 기능**: 파일을 관리하고 `Ctrl+E`로 지원되는 텍스트 파일을 편집하거나 문서 옆의 무한 캔버스에 메모할 수 있습니다. 기존 파일은 기본적으로 읽기 전용으로 열립니다.
 
 [![CI 상태](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![최신 릴리스](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 

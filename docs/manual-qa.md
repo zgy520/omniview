@@ -1595,6 +1595,8 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 对应[自测记录](phase2-roadmap.md#phase2-release-050)。
 
 - [ ] **很长的代码行**：在画布新建文字块，粘贴一段含超长行的代码块，停一秒。画布不移动，代码块内横向滚动到光标。按 Home、End 和继续输入都只滚动代码块，按 Esc 后文字块仍在原处。
+- [ ] **安装与升级**：从 [GitHub Release](https://github.com/zgy520/omniview/releases/tag/v0.5.0) 下载安装包，用 `Get-FileHash` 核对 SHA256SUMS.txt。退出旧版（含托盘）后从 v0.4.0 覆盖安装，关于页显示 0.5.0，书签、最近文件、阅读位置和主题保留，数据目录中有 `.bak` 备份。
+- [ ] **中文输入法**：在画布和文本编辑器中用日常输入法连续输入长句，无漏字、重复字或残留拼音，候选框跟随光标。
 
 <a id="phase2-editor-native-qa"></a>
 ## P2-76 · 编辑器人工项自动执行与两处修复
