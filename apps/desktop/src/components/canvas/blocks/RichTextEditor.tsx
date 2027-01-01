@@ -110,6 +110,29 @@ function caretRect(root: HTMLElement): DOMRect | null {
   return near instanceof Element && near !== root ? near.getBoundingClientRect() : null;
 }
 
+/**
+ * Long lines of code scroll inside their block. The caret is brought into view there first, or
+ * the page would move by the whole length of the line and leave the note behind.
+ */
+function caretInView(root: HTMLElement): { left: number; top: number; right: number; bottom: number } | null {
+  let caret = caretRect(root);
+  if (!caret || caret.height <= 0) return null;
+  const at = window.getSelection()?.focusNode;
+  const code = (at instanceof Element ? at : at?.parentElement)?.closest('pre');
+  if (!code || !root.contains(code)) return caret;
+  const box = code.getBoundingClientRect();
+  // Scroll offsets ignore the zoom of the page, rectangles on screen include it.
+  const zoom = code.offsetWidth > 0 && box.width > 0 ? box.width / code.offsetWidth : 1;
+  const inset = 12 * zoom;
+  const beyond = Math.max(0, caret.right - (box.right - inset)) || Math.min(0, caret.left - (box.left + inset));
+  if (beyond) {
+    code.scrollLeft += beyond / zoom;
+    caret = caretRect(root) ?? caret;
+  }
+  const within = (x: number) => Math.min(box.right, Math.max(box.left, x));
+  return { left: within(caret.left), top: caret.top, right: within(caret.right), bottom: caret.bottom };
+}
+
 const runKeys = keydownHandler(noteKeys);
 
 const styleOf = (state: EditorState) => state.doc.attrs as TextBlockStyle;
@@ -204,8 +227,8 @@ export default function RichTextEditor({
     if (revealFrame.current !== null) return;
     revealFrame.current = window.requestAnimationFrame(() => {
       revealFrame.current = null;
-      const caret = editorRef.current && caretRect(editorRef.current);
-      if (caret && caret.height > 0) props.current.onRevealCaret?.(caret);
+      const caret = editorRef.current && caretInView(editorRef.current);
+      if (caret) props.current.onRevealCaret?.(caret);
     });
   }, []);
   useEffect(() => () => {

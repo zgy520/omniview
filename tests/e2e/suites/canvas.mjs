@@ -1017,6 +1017,49 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-wide-code',
+    checks: ['P2-77:1'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      const pageId = await ui.read("id('notes-canvas-stage').dataset.fileCanvas");
+      const settle = () => ui.read('new Promise(done => setTimeout(done, 250))');
+      const code = 'const wide = true; '.repeat(20).trim();
+      const view = `(() => { const m = new DOMMatrix(getComputedStyle(id('canvas-block-text').parentElement).transform); return [m.e, m.f]; })()`;
+      const inView = `(() => { const b = id('canvas-block-text')?.getBoundingClientRect(), s = id('notes-canvas-stage').getBoundingClientRect();
+        return !!b && b.left >= s.left && b.right <= s.right && b.top >= s.top && b.bottom <= s.bottom; })()`;
+      const caret = `(() => { const s = getSelection(), r = document.createRange(); r.setStart(s.focusNode, s.focusOffset); r.collapse(true);
+        const c = r.getClientRects()[0], p = q('pre', active()).getBoundingClientRect(); return !!c && c.left >= p.left && c.right <= p.right; })()`;
+
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      const before = await ui.read(view);
+      await ui.paste('```\n' + code + '\n```');
+      // The page moves a frame after the paste, so leaving at once would hide a wrong move.
+      await settle();
+      await ui.expect('pasting a long line of code leaves the page where it is',
+        `${inView} && ${view}[0] === ${before[0]} && q('pre', active()).scrollLeft > 0 && ${caret}`);
+      await ui.key('Home');
+      await settle();
+      await ui.expect('Home scrolls the code back, not the page', `${view}[0] === ${before[0]} && q('pre', active()).scrollLeft < 20 && ${caret}`);
+      for (const deltaY of [-100, 100]) {
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at(500, 300), deltaX: 0, deltaY, modifiers: 2 });
+        await settle();
+        await ui.key('End');
+        await settle();
+        await ui.expect(`End shows the end of the line after zooming ${deltaY < 0 ? 'in' : 'out'}`, `${inView} && ${caret}`);
+        await ui.key('Home');
+      }
+      await ui.key('End');
+      await ui.type(' // end');
+      await settle();
+      await ui.expect('typing at the end stays in view', `${inView} && ${caret}`);
+      await ui.key('Escape');
+      await ui.expect('the note is still there after leaving it', `${inView} && !!q('.ov-note-codeblock')`);
+      await ui.expect('and was saved in full', `window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})
+        .then(page => JSON.stringify(page).includes(${JSON.stringify(code + ' // end')}))`);
+    },
+  },
+  {
     name: 'phase2-canvas-drag-while-panning',
     checks: ['P2-63:5', 'P2-63:6'],
     async run(ui, app) {

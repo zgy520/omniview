@@ -1589,6 +1589,13 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-release-050"></a>
+## P2-77 · v0.5.0 发布准备
+
+对应[自测记录](phase2-roadmap.md#phase2-release-050)。
+
+- [ ] **很长的代码行**：在画布新建文字块，粘贴一段含超长行的代码块，停一秒。画布不移动，代码块内横向滚动到光标。按 Home、End 和继续输入都只滚动代码块，按 Esc 后文字块仍在原处。
+
 <a id="phase2-editor-native-qa"></a>
 ## P2-76 · 编辑器人工项自动执行与两处修复
 
