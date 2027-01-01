@@ -1,23 +1,30 @@
 import {
+  EditorSelection,
+  Prec,
   StateEffect,
   StateField,
   type EditorState,
   type Extension,
+  type Text,
 } from '@codemirror/state';
 import {
   SearchQuery,
   closeSearchPanel,
-  findNext,
-  findPrevious,
   getSearchQuery,
   openSearchPanel,
   replaceAll,
-  replaceNext,
   search,
   searchPanelOpen,
   setSearchQuery,
 } from '@codemirror/search';
-import type { EditorView, Panel, ViewUpdate } from '@codemirror/view';
+import { EditorView, keymap, type Panel, type ViewUpdate } from '@codemirror/view';
+import {
+  scanInSlices,
+  searchMatchBefore,
+  searchMatches,
+  unquoteSearch,
+  type SearchMatch,
+} from './searchMatches';
 
 export interface EditorSearchLabels {
   findPlaceholder: string;
@@ -43,6 +50,11 @@ interface ScopeRange {
 }
 
 const MAX_MATCH_COUNT = 1000;
+/** Typing in a document too large to be counted at once is counted after this pause. */
+const RECOUNT_DELAY_MS = 250;
+
+/** Commands of the open panel, for the keys pressed in the text. */
+const panelSteps = new WeakMap<EditorView, (forward: boolean) => void>();
 
 const setSearchScopeEffect = StateEffect.define<ScopeRange[] | null>();
 const focusReplaceEffect = StateEffect.define<boolean>();
@@ -81,34 +93,51 @@ function captureSelectionScopes(state: EditorState): ScopeRange[] | null {
   return nonEmpty.length > 0 ? nonEmpty : null;
 }
 
-function computeMatchStatus(
-  state: EditorState,
-  query: SearchQuery,
-): { current: number; total: number; capped: boolean } {
-  if (!query.search || !query.valid) {
-    return { current: 0, total: 0, capped: false };
+/** Matches of one query in one version of the document, in order and possibly still growing. */
+interface MatchCount {
+  doc: Text;
+  query: SearchQuery;
+  found: { from: number; to: number }[];
+  done: boolean;
+  /** Finished within the first slice: cheap enough to repeat on every keystroke. */
+  quick: boolean;
+}
+
+/** Whether both look for the same thing; what matches are replaced with does not matter. */
+function sameSearch(a: SearchQuery, b: SearchQuery): boolean {
+  return (
+    a.search === b.search &&
+    a.caseSensitive === b.caseSensitive &&
+    a.regexp === b.regexp &&
+    a.wholeWord === b.wholeWord &&
+    a.test === b.test
+  );
+}
+
+/** Index of the first match that starts at or after `pos`. */
+function firstFrom(found: MatchCount['found'], pos: number): number {
+  let low = 0;
+  let high = found.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (found[mid]!.from < pos) low = mid + 1;
+    else high = mid;
   }
-  const main = state.selection.main;
-  let total = 0;
-  let current = 0;
-  let capped = false;
-  try {
-    const cursor = query.getCursor(state);
-    for (let next = cursor.next(); !next.done; next = cursor.next()) {
-      total += 1;
-      const { from, to } = next.value;
-      if (current === 0 && from === main.from && to === main.to) {
-        current = total;
-      }
-      if (total >= MAX_MATCH_COUNT) {
-        capped = true;
-        break;
-      }
+  return low;
+}
+
+function replacementText(query: SearchQuery, { match }: SearchMatch): string {
+  const text = unquoteSearch(query, query.replace);
+  if (!query.regexp || !match) return text;
+  return text.replace(/\$([$&]|\d+)/g, (whole, ref: string) => {
+    if (ref === '&') return match[0];
+    if (ref === '$') return '$';
+    for (let length = ref.length; length > 0; length -= 1) {
+      const group = Number(ref.slice(0, length));
+      if (group > 0 && group < match.length) return (match[group] ?? '') + ref.slice(length);
     }
-  } catch {
-    return { current: 0, total: 0, capped: false };
-  }
-  return { current, total, capped };
+    return whole;
+  });
 }
 
 /**
@@ -248,6 +277,164 @@ export function createEditorSearchExtension(
     let inSelection = false;
     let autoSelectedMatch: { from: number; to: number } | null = null;
 
+    let count: MatchCount | null = null;
+    let stopCounting = () => {};
+    let stopSeeking = () => {};
+    let recountTimer = 0;
+
+    const showCount = () => {
+      if (!count) return;
+      const l = getLabels();
+      const { found, done, doc } = count;
+      const total = found.length;
+      // Positions of an older version say nothing about the selection in this one.
+      if (doc !== view.state.doc) return;
+      const { main } = view.state.selection;
+      const at = firstFrom(found, main.from);
+      const current = found[at]?.from === main.from && found[at]?.to === main.to ? at + 1 : 0;
+      if (total === 0) countBadge.textContent = done ? l.noMatches : '…';
+      else countBadge.textContent = l.matchCount(current, total, !done || total >= MAX_MATCH_COUNT);
+    };
+
+    const startCounting = (state: EditorState, query: SearchQuery) => {
+      stopCounting();
+      window.clearTimeout(recountTimer);
+      recountTimer = 0;
+      const next: MatchCount = { doc: state.doc, query, found: [], done: false, quick: true };
+      count = next;
+      stopCounting = scanInSlices(
+        searchMatches(state, query),
+        ({ from, to }) => next.found.push({ from, to }) >= MAX_MATCH_COUNT,
+        () => {
+          next.done = true;
+          showCount();
+        },
+        () => {
+          next.quick = false;
+          showCount();
+        },
+      );
+    };
+
+    /** All matches of the current text, or `null` while they are not known. */
+    const knownMatches = () =>
+      count && count.done && count.doc === view.state.doc && count.found.length < MAX_MATCH_COUNT
+        ? count.found
+        : null;
+
+    /** Runs `use` on the first match found, unless text, query or selection changed by then. */
+    const seek = (
+      find: (state: EditorState, query: SearchQuery) => Iterator<SearchMatch | null>,
+      use: (match: { from: number; to: number }) => void,
+    ) => {
+      stopSeeking();
+      const { state } = view;
+      const query = getSearchQuery(state);
+      let hit: SearchMatch | null = null;
+      stopSeeking = scanInSlices(
+        find(state, query),
+        (match) => {
+          hit = match;
+          return true;
+        },
+        () => {
+          if (
+            hit &&
+            view.state.doc === state.doc &&
+            view.state.selection.eq(state.selection) &&
+            sameSearch(getSearchQuery(view.state), query)
+          ) {
+            use(hit);
+          }
+        },
+      );
+    };
+
+    /** The first match at or after `pos`, continuing at the top of the document. */
+    const seekFrom = (pos: number, use: (match: { from: number; to: number }) => void) => {
+      const known = knownMatches();
+      if (known) {
+        stopSeeking();
+        const match = known[firstFrom(known, pos)] ?? known[0];
+        if (match) use(match);
+        return;
+      }
+      seek(function* (state, query) {
+        yield* searchMatches(state, query, pos);
+        if (pos > 0) yield* searchMatches(state, query, 0, pos);
+      }, use);
+    };
+
+    const goTo = ({ from, to }: { from: number; to: number }) => {
+      const { state } = view;
+      view.dispatch({
+        selection: EditorSelection.single(from, to),
+        effects: [
+          EditorView.scrollIntoView(EditorSelection.range(from, to)),
+          EditorView.announce.of(
+            `${state.phrase('current match')}. ${state.phrase('on line')} ${state.doc.lineAt(from).number}.`,
+          ),
+        ],
+        userEvent: 'select.search',
+      });
+      if (document.activeElement === findInput) findInput.select();
+    };
+
+    const step = (forward: boolean) => {
+      const { main } = view.state.selection;
+      if (forward) {
+        seekFrom(main.to, goTo);
+        return;
+      }
+      const known = knownMatches();
+      if (known) {
+        stopSeeking();
+        const match = known.filter(({ to }) => to <= main.from).pop() ?? known[known.length - 1];
+        if (match) goTo(match);
+        return;
+      }
+      seek(function* (state, query) {
+        yield* searchMatchBefore(state, query, main.from);
+        yield* searchMatchBefore(state, query, state.doc.length);
+      }, goTo);
+    };
+
+    /** Replaces the selected match, if it is one, and goes on to the next. */
+    const replaceOne = () => {
+      const { state } = view;
+      const query = getSearchQuery(state);
+      if (!query.valid || state.readOnly) return;
+      const { from, to } = state.selection.main;
+      let current: SearchMatch | null = null;
+      if (to > from) {
+        // Only the first match that starts here counts, and only if it is the selection.
+        for (const match of searchMatches(state, query, from, from + 1)) {
+          if (match) {
+            current = match;
+            break;
+          }
+        }
+      }
+      if (!current || current.from !== from || current.to !== to) {
+        seekFrom(from, goTo);
+        return;
+      }
+      if (!current.precise) {
+        seekFrom(to, goTo);
+        return;
+      }
+      const insert = state.toText(replacementText(query, current));
+      view.dispatch({
+        changes: { from, to, insert },
+        selection: { anchor: from + insert.length },
+        effects: EditorView.announce.of(
+          `${state.phrase('replaced match on line $', state.doc.lineAt(from).number)}.`,
+        ),
+        userEvent: 'input.replace',
+      });
+      seekFrom(from + insert.length, goTo);
+    };
+
     const syncToggleStyle = (btn: HTMLButtonElement, active: boolean) => {
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       if (active) {
@@ -307,7 +494,7 @@ export function createEditorSearchExtension(
 
       // When typing in the Find box without an active user selection (so Selection scope is never disturbed),
       // immediately highlight the first matching occurrence so the counter reads `1 / N` instead of `0 / N`.
-      if (jumpToMatch && query.search && query.valid) {
+      if (jumpToMatch && query.valid) {
         const main = view.state.selection.main;
         const canAutoJump =
           main.empty ||
@@ -315,38 +502,20 @@ export function createEditorSearchExtension(
             main.from === autoSelectedMatch.from &&
             main.to === autoSelectedMatch.to);
         if (canAutoJump) {
-          const anchorFrom = main.from;
-          let hit: { from: number; to: number } | null = null;
-          let first: { from: number; to: number } | null = null;
-          try {
-            const cursor = query.getCursor(view.state);
-            for (let next = cursor.next(); !next.done; next = cursor.next()) {
-              if (!first) first = { from: next.value.from, to: next.value.to };
-              if (next.value.from >= anchorFrom) {
-                hit = { from: next.value.from, to: next.value.to };
-                break;
-              }
-            }
-          } catch {
-            // ignore
-          }
-          const chosen = hit ?? first;
-          if (chosen) {
-            autoSelectedMatch = chosen;
+          // Kept until it is replaced: the next letter may come before this search is through.
+          seekFrom(main.from, (match) => {
+            autoSelectedMatch = match;
             view.dispatch({
-              selection: { anchor: chosen.from, head: chosen.to },
+              selection: { anchor: match.from, head: match.to },
               scrollIntoView: true,
             });
-          } else {
-            autoSelectedMatch = null;
-          }
+          });
         }
       }
     };
 
     const refreshFromState = (state: EditorState) => {
       const q = getSearchQuery(state);
-      const l = getLabels();
       if (document.activeElement !== findInput && findInput.value !== q.search) {
         findInput.value = q.search;
       }
@@ -372,18 +541,32 @@ export function createEditorSearchExtension(
         findInput.setAttribute('aria-invalid', 'true');
         findInput.style.borderColor = 'var(--ov-danger)';
         regexErr.classList.remove('hidden');
-        countBadge.textContent = '';
       } else {
         findInput.removeAttribute('aria-invalid');
         findInput.style.borderColor = '';
         regexErr.classList.add('hidden');
-        if (!q.search) {
-          countBadge.textContent = '';
+      }
+      if (!q.valid) {
+        stopCounting();
+        window.clearTimeout(recountTimer);
+        count = null;
+        countBadge.textContent = '';
+      } else if (!count || !sameSearch(count.query, q)) {
+        startCounting(state, q);
+      } else if (count.doc !== state.doc) {
+        stopCounting();
+        if (count.done && count.quick) {
+          startCounting(state, q);
         } else {
-          const { current, total, capped } = computeMatchStatus(state, q);
-          countBadge.textContent =
-            total === 0 ? l.noMatches : l.matchCount(current, total, capped);
+          count.quick = false;
+          window.clearTimeout(recountTimer);
+          recountTimer = window.setTimeout(
+            () => startCounting(view.state, getSearchQuery(view.state)),
+            RECOUNT_DELAY_MS,
+          );
         }
+      } else {
+        showCount();
       }
     };
 
@@ -391,10 +574,10 @@ export function createEditorSearchExtension(
     replaceInput.addEventListener('input', () => commitQuery());
 
     findInput.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
       if (e.key === 'Enter') {
         e.preventDefault();
-        if (e.shiftKey) findPrevious(view);
-        else findNext(view);
+        step(!e.shiftKey);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         closeSearchPanel(view);
@@ -402,11 +585,16 @@ export function createEditorSearchExtension(
       }
     });
 
+    const replaceEvery = () => {
+      if (knownMatches()?.length !== 0) replaceAll(view);
+    };
+
     replaceInput.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
       if (e.key === 'Enter') {
         e.preventDefault();
-        if ((e.ctrlKey || e.metaKey) && e.altKey) replaceAll(view);
-        else replaceNext(view);
+        if ((e.ctrlKey || e.metaKey) && e.altKey) replaceEvery();
+        else replaceOne();
       } else if (e.key === 'Escape') {
         e.preventDefault();
         closeSearchPanel(view);
@@ -438,10 +626,10 @@ export function createEditorSearchExtension(
       }
     });
 
-    prevBtn.addEventListener('click', () => findPrevious(view));
-    nextBtn.addEventListener('click', () => findNext(view));
-    replaceBtn.addEventListener('click', () => replaceNext(view));
-    replaceAllBtn.addEventListener('click', () => replaceAll(view));
+    prevBtn.addEventListener('click', () => step(false));
+    nextBtn.addEventListener('click', () => step(true));
+    replaceBtn.addEventListener('click', replaceOne);
+    replaceAllBtn.addEventListener('click', replaceEvery);
     closeBtn.addEventListener('click', () => {
       closeSearchPanel(view);
       view.focus();
@@ -454,6 +642,7 @@ export function createEditorSearchExtension(
       top: true,
       dom,
       mount() {
+        panelSteps.set(view, step);
         applyLabels();
         refreshFromState(view.state);
         findInput.select();
@@ -476,6 +665,10 @@ export function createEditorSearchExtension(
         }
       },
       destroy() {
+        stopCounting();
+        stopSeeking();
+        window.clearTimeout(recountTimer);
+        if (panelSteps.get(view) === step) panelSteps.delete(view);
         if (view.state.field(searchScopeField, false)) {
           // Clear scope when panel closes so next search starts across the whole buffer.
           queueMicrotask(() => {
@@ -501,5 +694,17 @@ export function createEditorSearchExtension(
     };
   };
 
-  return [searchScopeField, search({ top: true, createPanel })];
+  const stepFromText = (forward: boolean) => (view: EditorView) => {
+    const step = panelSteps.get(view);
+    step?.(forward);
+    return Boolean(step);
+  };
+
+  return [
+    searchScopeField,
+    search({ top: true, createPanel }),
+    Prec.high(
+      keymap.of([{ key: 'F3', run: stepFromText(true), shift: stepFromText(false), preventDefault: true }]),
+    ),
+  ];
 }

@@ -90,6 +90,77 @@ async function editFixture(ui, app, name, text) {
 
 export const phase2 = [
   {
+    name: 'phase2-editor-large-find',
+    checks: ['P2-74:1', 'P2-74:2'],
+    async run(ui, app) {
+      const line = (i) => `  {"id": ${i}, "name": "user ${i}"},\n`;
+      let body = '';
+      for (let i = 0; body.length < 6 * 1024 * 1024; i++) body += line(i);
+      body += 'needle one\nneedle two\n';
+      const file = new URL(app.fixture('large-find.txt'));
+      await writeFile(file, body, { flag: 'wx' });
+      await ui.open('large-find.txt');
+      await ui.wait("text(document.body).includes('user 0')", 'large text', 10000);
+      await ui.ctrl('e');
+      await ui.wait("visible(q('.cm-content')) && active() === q('.cm-content')", 'editor', 15000);
+      await ui.ctrl('f');
+      await ui.hit('editor-search-input');
+      // A generous bound: scanning the whole text for every letter took seconds.
+      const started = performance.now();
+      for (const letter of 'needle') await ui.type(letter);
+      await ui.expect('the only matches, at the far end, are found and counted',
+        "text(id('editor-search-count')) === '1 / 2' && text(q('.cm-searchMatch-selected')) === 'needle'", 8000);
+      ui.metrics.largeFind = performance.now() - started;
+      if (ui.metrics.largeFind > 4000) throw Error('Finding in a large text holds up typing');
+      await ui.key('Enter');
+      await ui.expect('Enter goes on to the next match', "text(id('editor-search-count')) === '2 / 2'");
+      await ui.key('Enter', 8);
+      await ui.expect('Shift+Enter goes back', "text(id('editor-search-count')) === '1 / 2'");
+      await ui.hit('editor-replace-input');
+      await ui.type('thread');
+      await ui.hit('editor-replace-btn');
+      await ui.expect('replacing moves on to the next match',
+        "text(id('editor-search-count')) === '1 / 1' && text(q('.cm-content')).includes('thread one')", 8000);
+      await ui.hit('editor-save-btn');
+      await ui.wait("!id('titlebar-dirty-dot')", 'saved', 10000);
+      if (await readFile(file, 'utf8') !== body.replace('needle one', 'thread one')) throw Error('Unexpected text after replacing once');
+    },
+  },
+  {
+    name: 'phase2-editor-moved-tables',
+    checks: ['P2-74:3'],
+    async run(ui, app) {
+      const table = (name) => `| ${name} | n |\n| :--- | ---: |\n| ${name}1 | 1 |`;
+      const source = `start\n\n${table('a')}\n\nmiddle\n\n${table('b')}\n`;
+      const file = new URL(app.fixture('moved.md'));
+      await writeFile(file, source, { flag: 'wx' });
+      await ui.open('moved.md');
+      await ui.wait("text(document.body).includes('middle')");
+      await ui.ctrl('e');
+      await ui.wait("all('[data-testid=\"editor-live-table\"]').length === 2");
+      await ui.key('Home', 2);
+      await ui.type('new');
+      await ui.key('Enter');
+      const cell = (n) => `id('editor-live-table-cell-0-0', all('[data-testid="editor-live-table"]')[${n}])`;
+      await ui.click(cell(1));
+      await ui.key('End');
+      await ui.type('!');
+      await ui.click("find('.cm-line', 'middle')");
+      await ui.key('Home');
+      await ui.type('```');
+      await ui.key('Enter');
+      await ui.expect('an opened fence shows everything below it as written',
+        "all('[data-testid=\"editor-live-table\"]').length === 1 && text(q('.cm-content')).includes('| b1! | 1 |')");
+      await ui.ctrl('z');
+      await ui.ctrl('z');
+      await ui.expect('undoing the fence brings the table back', "all('[data-testid=\"editor-live-table\"]').length === 2");
+      await ui.hit('editor-save-btn');
+      await ui.wait("!id('titlebar-dirty-dot')");
+      const saved = await readFile(file, 'utf8');
+      if (saved !== 'new\n' + source.replace('| b1 |', '| b1! |')) throw Error('An edit reached the wrong place');
+    },
+  },
+  {
     name: 'phase2-editor-keeps-position',
     checks: ['P2-73:3', 'P2-73:4'],
     async run(ui, app) {

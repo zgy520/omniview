@@ -1589,6 +1589,15 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-editor-performance"></a>
+## P2-74 · 轻量编辑：大文件查找与长 Markdown 输入
+
+对应[自测记录](phase2-roadmap.md#phase2-editor-performance)。只用测试副本，在 Release 版本核对手感。
+
+- [ ] **大文件查找**：编辑约 8 MB 的文本，Ctrl+F 逐字输入只在文件末尾出现的词，再输入不存在的词。输入框不卡顿，很快跳到匹配处或显示 `0 / 0`。Enter、Shift+Enter、F3 和 Shift+F3 前后跳转，到头后从另一端继续。查找栏开着时在正文输入不卡顿，停下后计数更新。
+- [ ] **查找与替换结果**：用中文、大小写、全字、正则分组（如 `(\d+)` 替换为 `[$1]`）和选区查找，逐个替换与全部替换均正确，每次替换可单独撤销。用中文输入法在查找框选词按 Enter，只上屏，不跳转。
+- [ ] **长 Markdown 与表格**：在约 200 KB、含许多表格和代码块的文件中，于开头和末尾连续输入，无明显延迟。在表格上方增删行后再改表格，改动落在正确的格子。在表格上方输入 ```` ``` ````，下方变为原文，撤销后恢复表格。查找时表格内的匹配格仍高亮。
+
 <a id="phase2-editor-content-position"></a>
 ## P2-73 · 轻量编辑：内容不被改坏、位置不丢失
 

@@ -198,6 +198,11 @@ const DIAG_CODE_TO_I18N_KEY: Record<string, string> = {
 
 const DIAGNOSTICS_DEBOUNCE_MS = 350;
 const MARKDOWN_PREVIEW_DEBOUNCE_MS = 200;
+/**
+ * Diagnostics and preview hand over the whole text. The longer that takes, the longer the pause
+ * in typing has to be before it is worth it: 2 s more at 8 MB.
+ */
+const quietTime = (base: number, chars: number) => base + Math.round(chars / 4096);
 const AUTO_SAVE_DEBOUNCE_MS = 1500;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 28;
@@ -1740,7 +1745,7 @@ export function LightweightTextEditor({
           setDiagnostics(res.diagnostics);
         })
         .catch(() => {});
-    }, DIAGNOSTICS_DEBOUNCE_MS);
+    }, quietTime(DIAGNOSTICS_DEBOUNCE_MS, cmRef.current?.state.doc.length ?? 0));
     return () => {
       if (diagTimerRef.current !== null) {
         window.clearTimeout(diagTimerRef.current);
@@ -1774,7 +1779,7 @@ export function LightweightTextEditor({
           if (reqId !== mdReqRef.current) return;
           setMdLoading(false);
         });
-    }, MARKDOWN_PREVIEW_DEBOUNCE_MS);
+    }, quietTime(MARKDOWN_PREVIEW_DEBOUNCE_MS, cmRef.current?.state.doc.length ?? 0));
     return () => {
       if (mdTimerRef.current !== null) {
         window.clearTimeout(mdTimerRef.current);
@@ -2660,11 +2665,15 @@ export function LightweightTextEditor({
                   queueMicrotask(() => {
                     if (pendingTableFocusPosRef.current === tableFrom) {
                       pendingTableFocusPosRef.current = null;
-                      hostRef.current
-                        ?.querySelector<HTMLInputElement>(
-                          `[data-table-from="${tableFrom}"] [data-testid="editor-live-table-head-0"]`,
-                        )
-                        ?.focus();
+                      for (const wrap of view.contentDOM.querySelectorAll<HTMLElement>(
+                        '[data-testid="editor-live-table"]',
+                      )) {
+                        if (view.posAtDOM(wrap) === tableFrom) {
+                          wrap
+                            .querySelector<HTMLInputElement>('[data-testid="editor-live-table-head-0"]')
+                            ?.focus();
+                        }
+                      }
                     }
                   });
                 }}
