@@ -90,6 +90,138 @@ async function editFixture(ui, app, name, text) {
 
 export const phase2 = [
   {
+    name: 'phase2-editor-outside-change',
+    checks: ['P2-75:2'],
+    async run(ui, app) {
+      const file = await editFixture(ui, app, 'outside.txt', 'version 1');
+      const back = () => ui.read("(window.dispatchEvent(new Event('focus')), true)");
+      const notice = "id('editor-disk-notice')";
+      const content = "q('.cm-content').textContent";
+      await ui.key('End', 2);
+      await ui.type('!');
+      await ui.ctrl('s');
+      await ui.wait("!id('titlebar-dirty-dot')");
+      await back();
+      await sleep(500);
+      if (await ui.read(`visible(${notice})`)) throw Error('Our own save was reported as an outside change');
+
+      await writeFile(file, 'version 2 from outside');
+      await back();
+      await ui.expect('an outside change is announced on return', `visible(${notice}) && ${notice}.dataset.changeKind === 'modified'`);
+      await ui.hit('editor-disk-compare');
+      await ui.expect('both versions can be compared', "text(id('editor-conflict-modal')).includes('version 2 from outside')");
+      await ui.key('Escape');
+      await ui.hit('editor-disk-ignore');
+      await back();
+      await sleep(500);
+      if (await ui.read(`visible(${notice})`)) throw Error('An ignored change came back');
+
+      await writeFile(file, 'version 3 from outside, longer');
+      await back();
+      await ui.wait(`visible(${notice})`);
+      await ui.hit('editor-disk-reload');
+      await ui.expect('reloading takes the outside version',
+        `${content} === 'version 3 from outside, longer' && !visible(${notice}) && !id('titlebar-dirty-dot')`);
+
+      await ui.key('End', 2);
+      await ui.type(' mine');
+      await rm(file);
+      await back();
+      await ui.expect('a file that is gone is announced and the text stays',
+        `${notice}?.dataset.changeKind === 'missing' && ${content}.endsWith(' mine')`);
+    },
+  },
+  {
+    name: 'phase2-editor-handling',
+    checks: ['P2-75:1', 'P2-75:3', 'P2-75:4', 'P2-75:5'],
+    async run(ui, app) {
+      await editFixture(ui, app, 'handling.ts', 'function f() ');
+      const size = "parseFloat(getComputedStyle(q('.cm-editor')).fontSize)";
+      const wheel = async (deltaY) => {
+        const at = await ui.point("q('.cm-content')");
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY, modifiers: 2 });
+      };
+      await wheel(-120);
+      await ui.expect('Ctrl+wheel enlarges the text', `${size} === 14`);
+      await wheel(120);
+      await ui.wait(`${size} === 13`);
+      await ui.ctrl(',');
+      await ui.click(`id('settings-category-editor_canvas')`);
+      await ui.click(`id('settings-editor-fontsize-input')`);
+      await ui.ctrl('a');
+      await ui.type('16');
+      await ui.key('Tab');
+      await ui.key('Escape');
+      await ui.wait(`${size} === 16`);
+      await wheel(-120);
+      await ui.wait(`${size} === 17`);
+      await ui.click("q('.cm-content')");
+      await ui.ctrl('0');
+      await ui.expect('Ctrl+0 returns to the size from the settings', `${size} === 16`);
+
+      await ui.wait("id('lightweight-text-editor').dataset.langLoaded === 'typescript'");
+      const lines = "all('.cm-line').map(e => e.textContent).join('\\n')";
+      await ui.key('End', 2);
+      // One character at a time, as the browser reports typing.
+      await ui.type('{');
+      await ui.key('Enter');
+      for (const ch of 'g("a")') await ui.type(ch);
+      await ui.expect('pairs are closed, indented and typed over', `${lines} === 'function f() {\\n  g("a")\\n}'`);
+      await ui.key('Enter');
+      await ui.type('}');
+      await ui.expect('a closing brace goes back one level', `${lines} === 'function f() {\\n  g("a")\\n}\\n}'`);
+
+      const broken = new URL(app.fixture('broken.json'));
+      await writeFile(broken, '{\n  "名称": oops\n}\n', { flag: 'wx' });
+      await ui.open('broken.json');
+      await ui.wait("text(document.body).includes('oops')");
+      await ui.ctrl('e');
+      await ui.expect('the invalid word is marked where it stands', "q('.ov-cm-diag-error')?.textContent === 'oops' && !!q('.ov-cm-diag-error').title");
+
+      await writeFile(new URL(app.fixture('keys.md')), 'a **bold** b\n', { flag: 'wx' });
+      await ui.open('keys.md');
+      await ui.wait("text(document.body).includes('bold')");
+      await ui.ctrl('e');
+      await ui.wait("text(q('.cm-line')) === 'a bold b'");
+      await ui.key('Home', 2);
+      const caret = "Math.round(q('.cm-cursor-primary').getBoundingClientRect().left * 10)";
+      let last = await ui.read(caret);
+      for (let i = 0; i < 8; i++) {
+        await ui.key('ArrowRight');
+        await ui.wait(`${caret} > ${last}`, `visible caret movement at step ${i + 1}`, 1000);
+        last = await ui.read(caret);
+      }
+      ui.steps.push('every arrow key moved the caret');
+      for (let i = 0; i < 3; i++) await ui.key('ArrowLeft');
+      await ui.key('Delete');
+      await ui.expect('Delete takes the visible letter', "text(q('.cm-line')) === 'a bol b'");
+    },
+  },
+  {
+    name: 'phase2-editor-long-markdown',
+    checks: ['P2-75:6'],
+    async run(ui, app) {
+      let body = '';
+      for (let i = 0; body.length < 300 * 1024; i++) body += `## Part ${i}\n\nSome **bold** text.\n\n`;
+      const file = new URL(app.fixture('long.md'));
+      await writeFile(file, body + '- item', { flag: 'wx' });
+      await ui.open('long.md');
+      await ui.wait("text(document.body).includes('Part 0')", 'long text', 10000);
+      await ui.ctrl('e');
+      await ui.expect('a long Markdown file is edited without the grammar but with the formatted view',
+        "id('editor-language-badge')?.dataset.highlight === 'off' && id('editor-language-badge').value === 'markdown' && !!q('.ov-cm-fmt-h2') && !!id('editor-format-bar')", 10000);
+      await ui.key('End', 2);
+      await ui.key('Enter');
+      await ui.type('next');
+      await ui.ctrl('s');
+      await ui.wait("!id('titlebar-dirty-dot')");
+      if (await readFile(file, 'utf8') !== body + '- item\n- next') throw Error('Lists no longer go on in a long file');
+      await ui.ctrl('a');
+      await ui.type('# short');
+      await ui.expect('highlighting returns with a short text', "!id('editor-language-badge').dataset.highlight");
+    },
+  },
+  {
     name: 'phase2-editor-large-find',
     checks: ['P2-74:1', 'P2-74:2'],
     async run(ui, app) {

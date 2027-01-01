@@ -2100,6 +2100,7 @@
     "print_truncated": "Truncated to first {count} lines",
     "eol_mixed": "Mixed ({eol})",
     "encoding_convert_hint": "Convert encoding and save with this encoding",
+    "highlight_off_hint": "Syntax highlighting is off because this file is large",
     "reopen_with_encoding": "Reopen with encoding",
     "insert_timestamp": "Insert current date & time",
     "recovery_show_all": "Show all ({count})",

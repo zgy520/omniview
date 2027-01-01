@@ -2100,6 +2100,7 @@
     "print_truncated": "先頭 {count} 行までに切り詰めました",
     "eol_mixed": "混在（{eol}）",
     "encoding_convert_hint": "文字コードを変換して保存",
+    "highlight_off_hint": "ファイルが大きいため構文ハイライトはオフです",
     "reopen_with_encoding": "文字コードを指定して開き直す",
     "insert_timestamp": "現在の日時を挿入",
     "recovery_show_all": "すべて表示（{count}）",

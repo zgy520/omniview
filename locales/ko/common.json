@@ -2100,6 +2100,7 @@
     "print_truncated": "처음 {count}줄까지만 표시됨",
     "eol_mixed": "혼합({eol})",
     "encoding_convert_hint": "인코딩을 변환하여 저장",
+    "highlight_off_hint": "파일이 커서 구문 강조가 꺼져 있습니다",
     "reopen_with_encoding": "지정 인코딩으로 다시 열기",
     "insert_timestamp": "현재 날짜 및 시간 삽입",
     "recovery_show_all": "모두 보기({count})",

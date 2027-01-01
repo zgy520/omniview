@@ -2100,6 +2100,7 @@
     "print_truncated": "Tronqué aux {count} premières lignes",
     "eol_mixed": "Mixte ({eol})",
     "encoding_convert_hint": "Convertir et enregistrer avec cet encodage",
+    "highlight_off_hint": "Coloration syntaxique désactivée en raison de la taille du fichier",
     "reopen_with_encoding": "Rouvrir avec l’encodage",
     "insert_timestamp": "Insérer la date et l’heure actuelles",
     "recovery_show_all": "Tout afficher ({count})",

@@ -2100,6 +2100,7 @@
     "print_truncated": "Auf die ersten {count} Zeilen gekürzt",
     "eol_mixed": "Gemischt ({eol})",
     "encoding_convert_hint": "Zeichenkodierung konvertieren und so speichern",
+    "highlight_off_hint": "Syntaxhervorhebung ist wegen der Dateigröße ausgeschaltet",
     "reopen_with_encoding": "Mit Kodierung erneut öffnen",
     "insert_timestamp": "Aktuelles Datum und Uhrzeit einfügen",
     "recovery_show_all": "Alle anzeigen ({count})",

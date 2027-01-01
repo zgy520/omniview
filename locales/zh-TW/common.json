@@ -2100,6 +2100,7 @@
     "print_truncated": "已截斷至前 {count} 行",
     "eol_mixed": "混合（{eol}）",
     "encoding_convert_hint": "轉換編碼並以此編碼儲存",
+    "highlight_off_hint": "檔案較大，已關閉語法醒目提示",
     "reopen_with_encoding": "以指定編碼重新開啟",
     "insert_timestamp": "插入目前日期與時間",
     "recovery_show_all": "展開全部（{count}）",

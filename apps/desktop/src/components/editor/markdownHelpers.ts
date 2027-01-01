@@ -619,6 +619,23 @@ function isInFence(state: EditorState, lineNumber: number): boolean {
   return fence !== null;
 }
 
+/** `Enter` at the visible start of a heading moves it down whole, marker included. */
+export function insertLineAboveHeading(view: EditorView): boolean {
+  const { state } = view;
+  const { main, ranges } = state.selection;
+  if (!main.empty || ranges.length > 1) return false;
+  const line = state.doc.lineAt(main.head);
+  const prefix = RE_HEADING_PREFIX.exec(line.text);
+  if (!prefix || line.length === prefix[0].length || main.head !== line.from + prefix[0].length) return false;
+  if (isInFence(state, line.number)) return false;
+  view.dispatch({
+    changes: { from: line.from, insert: '\n' },
+    userEvent: 'input.format',
+    scrollIntoView: true,
+  });
+  return true;
+}
+
 /**
  * Continues bullet, ordered, or task lists on `Enter` in formatted view,
  * and exits the list cleanly when pressing `Enter` on an empty list item.

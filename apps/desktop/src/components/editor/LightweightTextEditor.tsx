@@ -35,6 +35,7 @@ import {
   bracketMatching,
   foldGutter,
   foldKeymap,
+  indentOnInput,
   indentUnit,
   syntaxHighlighting,
 } from '@codemirror/language';
@@ -104,6 +105,10 @@ import {
   uriMatchesMutation,
 } from '../../utils/directoryUri';
 import { EditorConflictModal } from './EditorConflictModal';
+import { autoPairs } from './autoPairs';
+import { diagnosticMarks, diagnosticPosition, setDiagnosticMarks } from './diagnosticMarks';
+import { useEditorDiskWatch } from './useEditorDiskWatch';
+import { useCtrlWheelZoom } from '../../hooks/useCtrlWheelZoom';
 import { EditorFormatBar } from './EditorFormatBar';
 import { editorBytes } from './editorBytes';
 import { createLiveFormatExtension, parseGfmTables, type LiveFormatLabels } from './liveFormatExtension';
@@ -128,6 +133,7 @@ import {
   extractMarkdownHeadings,
   findBalancedMarkdownLinks,
   findMarkdownLinkAtSelection,
+  handleFormattedEnter,
   indentEditorLines,
   insertMarkdownLinkWithValues,
   insertMarkdownTableWithPos,
@@ -206,7 +212,15 @@ const quietTime = (base: number, chars: number) => base + Math.round(chars / 409
 const AUTO_SAVE_DEBOUNCE_MS = 1500;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 28;
-const DEFAULT_FONT_SIZE = 13;
+/** Above this, the Markdown grammar takes longer per keystroke than a frame lasts. */
+const MAX_HIGHLIGHTED_MARKDOWN = 256 * 1024;
+/** It comes back below this, so that typing around the limit does not switch it to and fro. */
+const RESUME_HIGHLIGHTED_MARKDOWN = 200 * 1024;
+/** What the grammar otherwise provides besides colours: lists that go on, and commenting. */
+const longMarkdownKeys = [
+  keymap.of([{ key: 'Enter', run: handleFormattedEnter }]),
+  EditorState.languageData.of(() => [{ commentTokens: { block: { open: '<!--', close: '-->' } } }]),
+];
 const MAX_PRINT_LINES = 5000;
 const MAX_PRINT_LINE_CHARS = 4096;
 
@@ -712,6 +726,11 @@ export function LightweightTextEditor({
 
   const detectedLanguage: EditorLanguageId = useMemo(() => resolveEditorLanguage(title), [title]);
   const language: EditorLanguageId = languageOverride ?? detectedLanguage;
+  const isLongRef = useRef(false);
+  isLongRef.current =
+    (cmRef.current?.state.doc.length ?? cachedSession?.content.length ?? initialContent.length) >
+    (isLongRef.current ? RESUME_HIGHLIGHTED_MARKDOWN : MAX_HIGHLIGHTED_MARKDOWN);
+  const highlightOff = language === 'markdown' && isLongRef.current;
   // "Plain" also covers scripts, sources and tables without a grammar, where `#` and `*` are content.
   const supportsFormatBar =
     language === 'markdown' || (language === 'plain' && (uri === null || /\.txt$/i.test(title)));
@@ -874,6 +893,7 @@ export function LightweightTextEditor({
   }, [initialContent]);
 
   const clearRecoveryTimer = useCallback(() => cancelRecovery(draftId), [draftId]);
+  const { diskNotice, clearDiskNotice, ignoreDiskNotice } = useEditorDiskWatch(draftId, docId, uri);
 
   const scheduleRecovery = useCallback(() => {
     const entry = getEditorSessionCache(draftId);
@@ -1057,6 +1077,9 @@ export function LightweightTextEditor({
         }
         // Acknowledging an older snapshot must not dismiss a newer dirty guard.
         const clean = revision === entry.revision;
+        entry.diskBaseline = res.baseline;
+        if (originalUri && res.uri !== originalUri) entry.diskUnwatched = true;
+        clearDiskNotice();
         if (clean) clearRecoveryTimer();
         else scheduleDraftRecovery(draftId);
         const stillMixed =
@@ -1117,7 +1140,7 @@ export function LightweightTextEditor({
         setSaving(false);
       }
     },
-    [clearRecoveryTimer, currentContent, draftId, t],
+    [clearDiskNotice, clearRecoveryTimer, currentContent, draftId, t],
   );
 
   const handleSaveAs = useCallback(
@@ -1174,6 +1197,8 @@ export function LightweightTextEditor({
           highlightActiveLine(),
           history(),
           editorBytes,
+          diagnosticMarks,
+          indentOnInput(),
           bracketMatching(),
           foldGutter(),
           drawSelection(),
@@ -1644,8 +1669,9 @@ export function LightweightTextEditor({
     printReaderArticle('text', window, docId, () => setPrintPayload(null));
   }, [docId, printPayload]);
 
-  const handleReopenWithEncoding = useCallback(
-    async (enc: EditorEncoding) => {
+  /** Opens the file anew: with the given encoding, or the one it has now when that is `null`. */
+  const handleReopen = useCallback(
+    async (enc: EditorEncoding | null) => {
       const targetUri = uriRef.current;
       if (!targetUri || missingRef.current || !onReloadedSession) return;
       setMoreMenuOpen(false);
@@ -1685,14 +1711,19 @@ export function LightweightTextEditor({
     return registerViewportFitController(docId, {
       zoomIn: () => setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1)),
       zoomOut: () => setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1)),
-      resetZoom: () => setFontSize(DEFAULT_FONT_SIZE),
-      getZoomLabel: () => `${Math.round((fontSize / DEFAULT_FONT_SIZE) * 100)}%`,
+      resetZoom: () => setFontSize(getEditorPrefs().fontSize),
+      getZoomLabel: () => `${Math.round((fontSize / getEditorPrefs().fontSize) * 100)}%`,
       toggleFind: () => {
         if (cmRef.current) openSearchPanel(cmRef.current);
       },
       print: handlePrint,
     });
   }, [docId, fontSize, handlePrint]);
+
+  const adjustFontSize = useCallback((step: -1 | 1) => {
+    setFontSize((s) => Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, s + step)));
+  }, []);
+  useCtrlWheelZoom(hostRef, adjustFontSize, [draftId, adjustFontSize]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -1707,14 +1738,14 @@ export function LightweightTextEditor({
   const [langLoadedId, setLangLoadedId] = useState<string>('plain');
   useEffect(() => {
     let cancelled = false;
-    void loadLanguageExtension(language)
+    void loadLanguageExtension(highlightOff ? 'plain' : language)
       .then((ext) => {
         if (cancelled) return;
         const view = cmRef.current;
         const compartment = languageCompartmentRef.current;
         if (!view || !compartment) return;
         view.dispatch({
-          effects: compartment.reconfigure(ext ?? []),
+          effects: compartment.reconfigure(ext ?? (highlightOff ? longMarkdownKeys : [])),
         });
         setLangLoadedId(language);
       })
@@ -1722,7 +1753,7 @@ export function LightweightTextEditor({
     return () => {
       cancelled = true;
     };
-  }, [language, draftId]);
+  }, [language, highlightOff, draftId]);
 
   // Debounced structural diagnostics for config formats (JSON/YAML/XML/TOML/INI).
   useEffect(() => {
@@ -1753,6 +1784,27 @@ export function LightweightTextEditor({
       }
     };
   }, [configKind, currentContent, docTick, draftId]);
+
+  const diagnosticText = useCallback(
+    ({ code, message }: EditorDiagnostic) =>
+      DIAG_CODE_TO_I18N_KEY[code] ? t(DIAG_CODE_TO_I18N_KEY[code]) : message,
+    [t],
+  );
+
+  useEffect(() => {
+    const view = cmRef.current;
+    if (!view) return;
+    const { doc } = view.state;
+    view.dispatch({
+      effects: setDiagnosticMarks.of(
+        diagnostics.map((diag) => ({
+          at: diagnosticPosition(doc, diag, configKind),
+          severity: diag.severity,
+          title: diagnosticText(diag),
+        })),
+      ),
+    });
+  }, [configKind, diagnosticText, diagnostics, draftId]);
 
   // Debounced server-sanitized Markdown split preview.
   useEffect(() => {
@@ -1827,16 +1879,13 @@ export function LightweightTextEditor({
   const jumpToDiagnostic = useCallback((diag: EditorDiagnostic) => {
     const view = cmRef.current;
     if (!view) return;
-    const clampedLine = Math.max(1, Math.min(diag.line, view.state.doc.lines));
-    const lineInfo = view.state.doc.line(clampedLine);
-    const colOffset = Math.max(0, diag.column - 1);
-    const pos = Math.min(lineInfo.from + colOffset, lineInfo.to);
+    const pos = diagnosticPosition(view.state.doc, diag, configKind);
     view.dispatch({
       selection: { anchor: pos },
       effects: EditorView.scrollIntoView(pos, { y: 'center' }),
     });
     view.focus();
-  }, []);
+  }, [configKind]);
 
   const handleFormatJson = useCallback(
     async (minify: boolean) => {
@@ -2128,9 +2177,9 @@ export function LightweightTextEditor({
           },
           { key: 'Mod-`', run: (v) => toggleMarkdownWrap(v, '`') },
         ])
-      : [];
+      : autoPairs(language);
     view.dispatch({ effects: comp.reconfigure(ext) });
-  }, [supportsFormatBar]);
+  }, [language, supportsFormatBar]);
 
   const toggleMdOutline = useCallback(() => {
     setMdOutlineOpen((prev) => {
@@ -2215,7 +2264,7 @@ export function LightweightTextEditor({
         setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1));
       } else if (key === '0') {
         e.preventDefault();
-        setFontSize(DEFAULT_FONT_SIZE);
+        setFontSize(getEditorPrefs().fontSize);
       }
     }
   };
@@ -2271,7 +2320,7 @@ export function LightweightTextEditor({
         }
         if (key === '0') {
           e.preventDefault();
-          setFontSize(DEFAULT_FONT_SIZE);
+          setFontSize(getEditorPrefs().fontSize);
           return true;
         }
       }
@@ -2927,7 +2976,7 @@ export function LightweightTextEditor({
                         role="menuitem"
                         data-testid={`editor-reopen-enc-${enc.value}`}
                         disabled={saving}
-                        onClick={() => void handleReopenWithEncoding(enc.value)}
+                        onClick={() => void handleReopen(enc.value)}
                         className={`ov-menu-item justify-between gap-2 text-[11px] ${
                           encoding === enc.value ? 'ov-menu-item-active' : ''
                         }`}
@@ -2997,6 +3046,60 @@ export function LightweightTextEditor({
           >
             {t('editor.save_as')}
           </button>
+        </div>
+      )}
+
+      {diskNotice && !missing && !conflict && (
+        <div
+          role="status"
+          data-testid="editor-disk-notice"
+          data-change-kind={diskNotice}
+          className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+        >
+          <span className="min-w-0 flex-1 wrap-anywhere">{t(`external_change.${diskNotice}`)}</span>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {diskNotice === 'missing' ? (
+              <button
+                type="button"
+                data-testid="editor-disk-save-as"
+                disabled={saving}
+                onClick={() => void handleSaveAs()}
+                className="ov-btn-ghost h-6 min-w-0 px-2"
+              >
+                {t('editor.save_as')}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  data-testid="editor-disk-compare"
+                  onClick={() => void handleViewDiff()}
+                  className="ov-btn-ghost h-6 min-w-0 px-2"
+                >
+                  {t('editor.diff_review_title')}
+                </button>
+                {onReloadedSession && (
+                  <button
+                    type="button"
+                    data-testid="editor-disk-reload"
+                    disabled={saving}
+                    onClick={() => void handleReopen(null)}
+                    className="ov-btn-ghost h-6 min-w-0 px-2"
+                  >
+                    {t('external_change.reload')}
+                  </button>
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              data-testid="editor-disk-ignore"
+              onClick={ignoreDiskNotice}
+              className="ov-btn-ghost h-6 min-w-0 px-2"
+            >
+              {t('external_change.ignore')}
+            </button>
+          </div>
         </div>
       )}
 
@@ -3320,7 +3423,7 @@ export function LightweightTextEditor({
                     {d.line}:{d.column}
                   </span>
                   <span className="min-w-0 flex-1 wrap-anywhere text-[var(--ov-fg)]">
-                    {DIAG_CODE_TO_I18N_KEY[d.code] ? t(DIAG_CODE_TO_I18N_KEY[d.code]!) : d.message}
+                    {diagnosticText(d)}
                   </span>
                 </button>
               </li>
@@ -3463,6 +3566,8 @@ export function LightweightTextEditor({
           </button>
           <select
             aria-label={t('editor.language')}
+            title={highlightOff ? t('editor.highlight_off_hint') : undefined}
+            data-highlight={highlightOff ? 'off' : undefined}
             data-testid="editor-language-badge"
             value={language}
             onChange={(e) => {

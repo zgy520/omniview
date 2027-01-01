@@ -1,4 +1,4 @@
-import type { EditorEncoding, EditorLineEnding } from '../generated/core';
+import type { EditorEncoding, EditorLineEnding, EditorStatSnapshot } from '../generated/core';
 import { editorClient } from './editorClient';
 import { getEditorPrefs } from './phase2Prefs';
 import { subscribeResourceMutated } from './resourceMutationBus';
@@ -67,6 +67,12 @@ export interface CachedEditorSession {
   opaqueScroll?: unknown;
   /** Last jump request carried out; a remount receives the same one again. */
   handledJumpSeq?: number;
+  /** The file as it was when opened or last saved. */
+  diskBaseline?: EditorStatSnapshot | null;
+  /** Saved under another name: the engine document still stands for the original file. */
+  diskUnwatched?: boolean;
+  /** The outside change the user chose to ignore. */
+  ignoredDiskChange?: string;
   onSavedUri?: (uri: string, title: string, sizeBytes: number) => void;
 }
 
@@ -209,6 +215,8 @@ async function saveInBackground(
       return false;
     }
     const clean = entry.revision === revision;
+    entry.diskBaseline = res.baseline;
+    if (uri && res.uri !== uri) entry.diskUnwatched = true;
     entry.uri = res.uri;
     entry.title = res.title;
     if (clean) entry.content = content;

@@ -20,6 +20,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from '@codemirror/view';
+import { HIDDEN, deleteAcrossHidden, moveAcrossHidden } from './hiddenMarkers';
 import {
   findFences,
   findTables,
@@ -33,6 +34,7 @@ import {
   handleFormattedBackspace,
   handleFormattedEnter,
   handleFormattedHome,
+  insertLineAboveHeading,
   isSafeEditorLinkUrl,
 } from './markdownHelpers';
 import { appendCell, removeCell, rewriteCell, tableCells, type LineChange } from './markdownTable';
@@ -613,7 +615,7 @@ function collectInlineDecorations(
         const absLabelStart = lineFrom + scanStart + link.labelStart;
         const absLabelEnd = lineFrom + scanStart + link.labelEnd;
         const absEnd = lineFrom + scanStart + link.end;
-        out.push(Decoration.replace({}).range(absStart, absLabelStart));
+        out.push(HIDDEN.range(absStart, absLabelStart));
         out.push(
           Decoration.mark({
             class: 'ov-cm-fmt-link',
@@ -623,7 +625,7 @@ function collectInlineDecorations(
             },
           }).range(absLabelStart, absLabelEnd),
         );
-        out.push(Decoration.replace({}).range(absLabelEnd, absEnd));
+        out.push(HIDDEN.range(absLabelEnd, absEnd));
         cursor = link.end;
       }
       if (cursor < sub.length) {
@@ -650,47 +652,47 @@ function collectInlineDecorations(
 
     if (match[1] !== undefined) {
       // ***bold+italic***
-      out.push(Decoration.replace({}).range(start, start + 3));
+      out.push(HIDDEN.range(start, start + 3));
       out.push(
         Decoration.mark({ class: 'ov-cm-fmt-bold ov-cm-fmt-italic' }).range(start + 3, end - 3),
       );
-      out.push(Decoration.replace({}).range(end - 3, end));
+      out.push(HIDDEN.range(end - 3, end));
       collectInlineDecorations(lineFrom, text, absMatchIdx + 3, absMatchIdx + match[0].length - 3, out, openLinkHint, depth + 1);
       continue;
     }
 
     if (match[2] !== undefined) {
       // **bold**
-      out.push(Decoration.replace({}).range(start, start + 2));
+      out.push(HIDDEN.range(start, start + 2));
       out.push(Decoration.mark({ class: 'ov-cm-fmt-bold' }).range(start + 2, end - 2));
-      out.push(Decoration.replace({}).range(end - 2, end));
+      out.push(HIDDEN.range(end - 2, end));
       collectInlineDecorations(lineFrom, text, absMatchIdx + 2, absMatchIdx + match[0].length - 2, out, openLinkHint, depth + 1);
       continue;
     }
 
     if (match[3] !== undefined) {
       // ~~strike~~
-      out.push(Decoration.replace({}).range(start, start + 2));
+      out.push(HIDDEN.range(start, start + 2));
       out.push(Decoration.mark({ class: 'ov-cm-fmt-strike' }).range(start + 2, end - 2));
-      out.push(Decoration.replace({}).range(end - 2, end));
+      out.push(HIDDEN.range(end - 2, end));
       collectInlineDecorations(lineFrom, text, absMatchIdx + 2, absMatchIdx + match[0].length - 2, out, openLinkHint, depth + 1);
       continue;
     }
 
     if (match[4] !== undefined || match[5] !== undefined) {
       // *italic*
-      out.push(Decoration.replace({}).range(start, start + 1));
+      out.push(HIDDEN.range(start, start + 1));
       out.push(Decoration.mark({ class: 'ov-cm-fmt-italic' }).range(start + 1, end - 1));
-      out.push(Decoration.replace({}).range(end - 1, end));
+      out.push(HIDDEN.range(end - 1, end));
       collectInlineDecorations(lineFrom, text, absMatchIdx + 1, absMatchIdx + match[0].length - 1, out, openLinkHint, depth + 1);
       continue;
     }
 
     if (match[6] !== undefined) {
       // `code`
-      out.push(Decoration.replace({}).range(start, start + 1));
+      out.push(HIDDEN.range(start, start + 1));
       out.push(Decoration.mark({ class: 'ov-cm-fmt-code' }).range(start + 1, end - 1));
-      out.push(Decoration.replace({}).range(end - 1, end));
+      out.push(HIDDEN.range(end - 1, end));
     }
   }
 }
@@ -734,7 +736,7 @@ function buildInlineViewportDecorations(
         ranges.push(Decoration.line({ attributes: { class: cls } }).range(line.from));
         const hideFrom = line.from + hMatch[1]!.length;
         const hideTo = hideFrom + hMatch[2]!.length + hMatch[3]!.length;
-        ranges.push(Decoration.replace({}).range(hideFrom, hideTo));
+        ranges.push(HIDDEN.range(hideFrom, hideTo));
         scanStart = hMatch[0].length;
       } else {
         // 2. Blockquote
@@ -743,7 +745,7 @@ function buildInlineViewportDecorations(
           ranges.push(Decoration.line({ attributes: { class: 'ov-cm-fmt-quote' } }).range(line.from));
           const hideFrom = line.from + qMatch[1]!.length;
           const hideTo = hideFrom + qMatch[2]!.length;
-          ranges.push(Decoration.replace({}).range(hideFrom, hideTo));
+          ranges.push(HIDDEN.range(hideFrom, hideTo));
           scanStart = qMatch[0].length;
         } else {
           // 3. Task list (- [ ] / - [x])
@@ -1029,13 +1031,45 @@ export function createLiveFormatExtension(
   // Past the size limit nothing is hidden, so the keys must not act as if it were.
   const whileHidden = (run: (view: EditorView) => boolean) => (view: EditorView) =>
     view.state.doc.length <= MAX_LIVE_FORMAT_CHARS && run(view);
+  const hidden = (view: EditorView) => view.plugin(inlinePlugin)?.decorations ?? Decoration.none;
+  const move = (forward: boolean, options: { byGroup?: boolean; extend?: boolean } = {}) =>
+    (view: EditorView) => moveAcrossHidden(view, hidden(view), forward, options);
+  const remove = (forward: boolean) => (view: EditorView) =>
+    deleteAcrossHidden(view, hidden(view), forward);
+  const arrow = (side: 'Left' | 'Right', forward: boolean) => [
+    { key: `Arrow${side}`, run: move(forward), shift: move(forward, { extend: true }) },
+    {
+      key: `Ctrl-Arrow${side}`,
+      mac: `Alt-Arrow${side}`,
+      run: move(forward, { byGroup: true }),
+      shift: move(forward, { byGroup: true, extend: true }),
+    },
+  ];
   const liveKeymap = Prec.high(
     keymap.of([
+      { key: 'Enter', run: whileHidden(insertLineAboveHeading) },
       { key: 'Enter', run: handleFormattedEnter },
       { key: 'Backspace', run: whileHidden(handleFormattedBackspace) },
+      { key: 'Backspace', run: remove(false) },
+      { key: 'Delete', run: remove(true) },
       { key: 'Home', run: whileHidden(handleFormattedHome) },
+      ...arrow('Left', false),
+      ...arrow('Right', true),
     ]),
   );
+
+  // In front of a hidden heading or quote marker looks the same as behind it, but text typed
+  // there would end up before the marker and break it.
+  const behindPrefix = EditorState.transactionFilter.of((tr) => {
+    if (!tr.selection || tr.docChanged || !tr.isUserEvent('select')) return tr;
+    const { main, ranges } = tr.newSelection;
+    if (ranges.length > 1 || !main.empty || tr.newDoc.length > MAX_LIVE_FORMAT_CHARS) return tr;
+    const line = tr.newDoc.lineAt(main.head);
+    const prefix = /^([ \t]*)(?:#{1,6}[ \t]+|>[ \t]?)/.exec(line.text);
+    if (!prefix || main.head !== line.from + prefix[1]!.length) return tr;
+    if (isFenced(tr.startState.field(blockField).fences, line.from)) return tr;
+    return [tr, { selection: EditorSelection.cursor(line.from + prefix[0].length), sequential: true }];
+  });
 
   return [
     liveFormatTheme,
@@ -1044,6 +1078,7 @@ export function createLiveFormatExtension(
     inlinePlugin,
     linkClickHandler,
     liveKeymap,
+    behindPrefix,
   ];
 }
 

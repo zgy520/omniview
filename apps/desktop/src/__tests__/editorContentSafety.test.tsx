@@ -7,6 +7,7 @@ import { LightweightTextEditor } from '../components/editor/LightweightTextEdito
 import { handleFormattedBackspace, handleFormattedEnter } from '../components/editor/markdownHelpers';
 import { appendCell, removeCell, rewriteCell, tableCells, type LineChange } from '../components/editor/markdownTable';
 import { initI18nWithManifest } from '../i18n';
+import { docClient } from '../services/docClient';
 import { editorClient } from '../services/editorClient';
 import { clearAllEditorSessionCaches, getEditorSessionCache, initEditorSessionCache } from '../services/editorSessionCache';
 import { engineClient } from '../services/engineClient';
@@ -233,6 +234,55 @@ describe('editor content safety', () => {
     // Undoing past the save differs from the disk again.
     fireEvent.click(screen.getByTestId('editor-undo-btn'));
     expect(screen.getByTestId('editor-save-btn')).toHaveClass('ov-btn-ghost-active');
+  });
+
+  it('tells of an outside change, once per version, and not of the original after saving elsewhere', async () => {
+    const baseline = { size_bytes: 5, modified_unix_nanos: '1700000000000000000' };
+    const status = { availability: 'available', size_bytes: 9, modified_at: 1700000005000 };
+    const probe = vi.spyOn(docClient, 'docGetResourceStatus').mockImplementation(async () => ({ ...status }) as never);
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    const title = `${'sehr_langer_dateiname_'.repeat(8)}.ts`;
+    const common = {
+      viewId: 'v', docId: 1, draftId: 'd', encoding: 'utf8', lineEnding: 'lf', dirty: false, missing: false,
+      savedAny: false, wordWrap: false, fontSize: 13, mdPreviewOpen: false, autoSave: false,
+    } as const;
+    initEditorSessionCache({ ...common, uri: `file:///D:/work/${title}`, title, content: 'start', diskBaseline: baseline });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <div className="flex h-[520px] w-[480px] flex-col">
+          <LightweightTextEditor
+            viewId="v" docId={1} draftId="d" initialUri={`file:///D:/work/${title}`} initialTitle={title}
+            initialContent="start" initialEncoding="utf8" initialLineEnding="lf" onReloadedSession={vi.fn()}
+          />
+        </div>
+      </I18nextProvider>,
+    );
+    const returnToWindow = async () => {
+      const calls = probe.mock.calls.length;
+      fireEvent(window, new Event('focus'));
+      await waitFor(() => expect(probe.mock.calls.length).toBeGreaterThan(calls));
+      await act(async () => {});
+    };
+    const notice = () => screen.queryByTestId('editor-disk-notice');
+    await waitFor(() => expect(notice()).toHaveAttribute('data-change-kind', 'modified'));
+    fireEvent.click(screen.getByTestId('editor-disk-ignore'));
+    await returnToWindow();
+    expect(notice()).toBeNull();
+    status.size_bytes = 12;
+    await returnToWindow();
+    expect(notice()).not.toBeNull();
+
+    vi.mocked(editorClient.pickSaveUri).mockResolvedValue('file:///D:/work/copy.ts');
+    vi.mocked(editorClient.saveAs).mockResolvedValue({ ...saved('copy.ts'), baseline });
+    fireEvent.click(screen.getByTestId('editor-more-menu-btn'));
+    fireEvent.click(await screen.findByTestId('editor-save-as-btn'));
+    await waitFor(() => expect(editorClient.saveAs).toHaveBeenCalled());
+    await waitFor(() => expect(notice()).toBeNull());
+    const calls = probe.mock.calls.length;
+    fireEvent(window, new Event('focus'));
+    await act(async () => {});
+    expect(probe.mock.calls.length).toBe(calls);
+    probe.mockRestore();
   });
 
   it('does not save on leaving while automatic saving is off', async () => {
