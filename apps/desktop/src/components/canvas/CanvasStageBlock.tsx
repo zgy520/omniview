@@ -42,6 +42,7 @@ export interface CanvasBlockRenderState {
   connected: boolean;
   searchMatch?: 'active' | 'match';
   mediaKey: string;
+  lowDetail?: boolean;
 }
 
 export type CanvasBlockRenderer = (
@@ -113,6 +114,8 @@ export interface CanvasStageBlockProps {
   state: CanvasBlockRenderState;
   hovered: boolean;
   isEphemeralEmpty: boolean;
+  /** Low-zoom overview LOD: renders compact outline card instead of full rich block DOM. */
+  lowDetail?: boolean;
   onHover: (hovered: boolean) => void;
   onBeginDrag: (e: React.MouseEvent, block: CanvasBlockDto, opts?: { forceMove?: boolean }) => void;
   onBeginResize: (e: React.MouseEvent, block: CanvasBlockDto, handle: ResizeHandle) => void;
@@ -130,6 +133,7 @@ export function CanvasStageBlock({
   state,
   hovered,
   isEphemeralEmpty,
+  lowDetail = false,
   onHover,
   onBeginDrag,
   onBeginResize,
@@ -325,14 +329,25 @@ export function CanvasStageBlock({
               : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl'
         }
       >
-        <CanvasBlockContent
-          block={block}
-          selected={selected}
-          editing={editing}
-          isEphemeralEmpty={isEphemeralEmpty && isBlankNote(block.payload_json)}
-          suppressPlaceholder={Boolean(emptyClearance?.suppressPlaceholder)}
-          render={renderContent}
-        />
+        {(lowDetail || Boolean(state.lowDetail)) && !selected && !editing && !isLine ? (
+          <div
+            data-testid="canvas-block-lod"
+            className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden p-2 text-center"
+          >
+            <span className="truncate text-[11px] font-medium uppercase tracking-wide text-[var(--ov-muted)]">
+              {block.block_type}
+            </span>
+          </div>
+        ) : (
+          <CanvasBlockContent
+            block={block}
+            selected={selected}
+            editing={editing}
+            isEphemeralEmpty={isEphemeralEmpty && isBlankNote(block.payload_json)}
+            suppressPlaceholder={Boolean(emptyClearance?.suppressPlaceholder)}
+            render={renderContent}
+          />
+        )}
       </div>
 
       {alone && !editing && !locked && !isLine && (

@@ -2439,6 +2439,8 @@
     "trash_restore_failed": "Could not restore it. The item is still here.",
     "trash_kind_notebook": "Notebook",
     "trash_kind_section": "Section",
-    "trash_kind_page": "Page"
+    "trash_kind_page": "Page",
+    "export_selection_png": "Export Selection PNG",
+    "export_selection_markdown": "Export Selection Markdown"
   }
 }

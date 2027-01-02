@@ -1,6 +1,9 @@
 import type { TFunction } from 'i18next';
-import type { NotesExportResult } from '../../generated/core';
+import type { CanvasBlockDto, NotesExportResult } from '../../generated/core';
+import { docToMarkdown } from './noteDoc';
+import { readingOrder } from './readingOrder';
 import type { WorldRect } from './spatialIndex';
+import { parseTextPayload } from './textPayload';
 
 /** What an export wrote, and whether attachments had to be left out of it. */
 export function exportSummary(t: TFunction, res: NotesExportResult): { text: string; incomplete: boolean } {
@@ -151,12 +154,29 @@ export interface Scene {
 
 /**
  * Copies the blocks and connectors under `world` into an SVG of the size of `content`.
- * Every block has to be mounted at this point.
+ * When `includeBlockIds` is provided, only matching blocks and their internal edges are kept.
  */
-export async function buildScene(world: HTMLElement, content: WorldRect): Promise<Scene> {
+export async function buildScene(
+  world: HTMLElement,
+  content: WorldRect,
+  includeBlockIds?: ReadonlySet<string>,
+): Promise<Scene> {
   const width = Math.ceil(content.w + SCENE_PADDING * 2);
   const height = Math.ceil(content.h + SCENE_PADDING * 2);
   const copy = world.cloneNode(true) as HTMLElement;
+  if (includeBlockIds) {
+    for (const el of Array.from(copy.querySelectorAll<HTMLElement>('[data-block-id]'))) {
+      const id = el.dataset.blockId;
+      if (!id || !includeBlockIds.has(id)) el.remove();
+    }
+    for (const edgeEl of Array.from(copy.querySelectorAll<SVGElement>('[data-edge-from][data-edge-to]'))) {
+      const from = edgeEl.getAttribute('data-edge-from');
+      const to = edgeEl.getAttribute('data-edge-to');
+      if (!from || !to || !includeBlockIds.has(from) || !includeBlockIds.has(to)) {
+        edgeEl.remove();
+      }
+    }
+  }
   const missingImages = await inlineImages(world, copy);
   renameMarkers(copy);
   for (const control of Array.from(copy.querySelectorAll(CONTROLS))) control.remove();
@@ -250,6 +270,59 @@ export async function sceneToPng(scene: Scene, themeSource: HTMLElement): Promis
     canvas.width = 0;
     image.removeAttribute('src');
   }
+}
+
+/** Converts a subset of canvas blocks (selection or frame) to readable Markdown in reading order. */
+export function selectionToMarkdown(
+  blocks: readonly CanvasBlockDto[],
+  imageNote: string,
+): string {
+  const ordered = readingOrder(blocks);
+  const parts: string[] = [];
+  for (const block of ordered) {
+    if (block.block_type === 'text') {
+      const parsed = parseTextPayload(block.payload_json);
+      const md = docToMarkdown(parsed.doc, (_, alt) => [`[${imageNote}]`, alt].filter(Boolean).join(' ')).trim();
+      if (md) parts.push(md);
+      continue;
+    }
+    try {
+      const p = JSON.parse(block.payload_json) as Record<string, unknown>;
+      const str = (k: string) => (typeof p[k] === 'string' ? (p[k] as string).trim() : '');
+      if (block.block_type === 'frame') {
+        const title = str('title');
+        if (title) parts.push(`## ${title}`);
+      } else if (block.block_type === 'doc_ref') {
+        const title = str('title');
+        const excerpt = str('excerpt');
+        const lines: string[] = [];
+        if (title) lines.push(`**${title}**`);
+        if (excerpt) lines.push(`> ${excerpt.replace(/\r?\n/g, '\n> ')}`);
+        if (lines.length) parts.push(lines.join('\n\n'));
+      } else if (block.block_type === 'link') {
+        const url = str('url');
+        const title = str('title') || url;
+        if (url) parts.push(`[${title}](${url})`);
+      } else if (block.block_type === 'table' && Array.isArray(p.rows)) {
+        const rows = (p.rows as unknown[][]).map((r) => r.map((c) => String(c ?? '').replace(/\|/g, '\\|')));
+        if (rows.length > 0 && rows[0]!.length > 0) {
+          const head = `| ${rows[0]!.join(' | ')} |`;
+          const sep = `| ${rows[0]!.map(() => '---').join(' | ')} |`;
+          const body = rows.slice(1).map((r) => `| ${r.join(' | ')} |`);
+          parts.push([head, sep, ...body].join('\n'));
+        }
+      } else if (block.block_type === 'shape') {
+        const text = str('text');
+        if (text) parts.push(text);
+      } else {
+        const caption = str('caption') || str('title') || block.fallback_text || `[${block.block_type}]`;
+        parts.push(caption);
+      }
+    } catch {
+      if (block.fallback_text) parts.push(block.fallback_text);
+    }
+  }
+  return parts.join('\n\n');
 }
 
 /** Puts the scene on one sheet, ready for `printReaderArticle`. Remove it after printing. */

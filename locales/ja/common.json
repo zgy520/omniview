@@ -2439,6 +2439,8 @@
     "trash_restore_failed": "復元できませんでした。項目はここに残っています。",
     "trash_kind_notebook": "ノートブック",
     "trash_kind_section": "セクション",
-    "trash_kind_page": "ページ"
+    "trash_kind_page": "ページ",
+    "export_selection_png": "選択範囲を PNG に書き出し",
+    "export_selection_markdown": "選択範囲を Markdown に書き出し"
   }
 }

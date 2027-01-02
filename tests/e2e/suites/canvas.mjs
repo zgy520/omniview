@@ -1262,7 +1262,7 @@ export const canvas = [
         window.qaClip = { clip: JSON.stringify({ version: 1, pageId: '', blocks, edges }), text: '' };
       })()`);
       await paste(ui);
-      await ui.wait(`all('[data-testid=canvas-edge-path]').length === 200`, '200 connectors', 15000);
+      await ui.wait(`all('[data-testid=canvas-edge-path]').length > 0 && all('[data-testid=canvas-edge-path]').length < 200`, 'culled visible connectors', 15000);
       const mounted = await ui.read(`all('[data-block-id]').length`);
       await copy(ui, 'copy');
       await ui.expect('copy includes selected objects outside the viewport',
@@ -1342,7 +1342,7 @@ export const canvas = [
       await ui.wait(`!!window.qaSheet && !q('.ov-canvas-print')`, 'sheet', 60000);
       await ui.read(`(() => { document.body.append(window.qaSheet); document.documentElement.dataset.ovPrint = 'canvas'; })()`);
       await app.send('Emulation.setEmulatedMedia', { media: 'print' });
-      await ui.expect('prints dark text on white from the dark theme', `getComputedStyle(q('.ov-canvas-print')).getPropertyValue('--ov-fg').trim() === '#111827' && getComputedStyle(q('.ov-canvas-print')).getPropertyValue('--ov-hl-0-bg').trim() === '#fef08a'`);
+      await ui.expect('prints dark text on white from the dark theme with all 200 connectors', `window.qaSheet.querySelectorAll('[data-testid=canvas-edge-path]').length === 200 && getComputedStyle(q('.ov-canvas-print')).getPropertyValue('--ov-fg').trim() === '#111827' && getComputedStyle(q('.ov-canvas-print')).getPropertyValue('--ov-hl-0-bg').trim() === '#fef08a'`);
       await app.send('Emulation.setEmulatedMedia', { media: '' });
       await ui.read(`(() => { window.qaSheet.remove(); delete document.documentElement.dataset.ovPrint; })()`);
     },

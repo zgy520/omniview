@@ -2439,6 +2439,8 @@
     "trash_restore_failed": "未能還原，該項目仍保留在這裡。",
     "trash_kind_notebook": "筆記本",
     "trash_kind_section": "分區",
-    "trash_kind_page": "頁面"
+    "trash_kind_page": "頁面",
+    "export_selection_png": "匯出選取區域 PNG",
+    "export_selection_markdown": "匯出選取區域 Markdown"
   }
 }

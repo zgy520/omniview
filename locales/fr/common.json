@@ -2439,6 +2439,8 @@
     "trash_restore_failed": "Restauration impossible. L’élément est toujours ici.",
     "trash_kind_notebook": "Bloc-notes",
     "trash_kind_section": "Section",
-    "trash_kind_page": "Page"
+    "trash_kind_page": "Page",
+    "export_selection_png": "Exporter la sélection en PNG",
+    "export_selection_markdown": "Exporter la sélection en Markdown"
   }
 }

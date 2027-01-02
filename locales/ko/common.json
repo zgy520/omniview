@@ -2439,6 +2439,8 @@
     "trash_restore_failed": "복원하지 못했습니다. 항목은 여기에 그대로 있습니다.",
     "trash_kind_notebook": "노트북",
     "trash_kind_section": "섹션",
-    "trash_kind_page": "페이지"
+    "trash_kind_page": "페이지",
+    "export_selection_png": "선택 영역 PNG 내보내기",
+    "export_selection_markdown": "선택 영역 Markdown 내보내기"
   }
 }

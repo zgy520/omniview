@@ -1589,6 +1589,18 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-canvas-deepening-perf"></a>
+## P2-88 · 画布阶段拆分、低缩放 LOD、选区导出与摘录智能排布
+
+对应[自测记录](phase2-roadmap.md#phase2-canvas-deepening-perf)（已完成定向自动化验证与 AI 隔离 Windows Release 真机模拟验收，未打标签、未发布）。
+
+- [x] **低缩放视图级 LOD（`< 35%`）与恢复**：新建画布添加文本块与链接卡后使用 `Ctrl+滚轮` 缩至 `< 35%`（实测 `10%`），未选中卡片自动降级为紧凑轮廓卡（`canvas-block-lod`），缩放回 `100%`（`Ctrl+0`）后无缝恢复完整富块内容，全程零横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p288.qa`）
+- [x] **选区 / 单分区框导出 PNG 与 Markdown 入口联动**：框选块 `Ctrl+G` 创建分区框后点击右上角更多菜单，确认「导出所选区域 PNG」与「导出所选区域 Markdown」多语言条目高亮可用；清空选区后两项入口自动收敛隐藏，不干扰整页导出入口。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p288.qa`）
+- [x] **摘录 / 长媒体智能排布**：在包含 `4000px` 高度矩形块的画布页通过后端 `notes_append_doc_ref` 插入文档摘录卡，摘录卡精准落位至首屏邻近列（`x=408, y=80`），不沉底至 `4000px` 底部视口外，零横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p288.qa`）
+
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p288.qa`，WebView2 `Edg/159.0.4402.78`，3/3 通过，按用户明确授权签收）：
+- 冷启动可交互耗时 **287 ms**（`< 300 ms` 达标），3 张真机截图（`p288-lod.png`、`p288-selection-export.png`、`p288-smart-excerpt.png`）视觉排版清晰且全流程 `scrollWidth <= innerWidth + 1`；NSIS 安装包 **10.33 MB**、组合 LZMA **10.02 MB**（`check_fitness.py` 通过）。
+
 <a id="phase2-navigation-properties-capability"></a>
 ## P2-87 · CAP-04 文内导航历史与 CAP-07 属性入口收口（彻底退役 `viewportFitRegistry`）
 

@@ -2439,6 +2439,8 @@
     "trash_restore_failed": "Wiederherstellen fehlgeschlagen. Das Element ist weiterhin hier.",
     "trash_kind_notebook": "Notizbuch",
     "trash_kind_section": "Abschnitt",
-    "trash_kind_page": "Seite"
+    "trash_kind_page": "Seite",
+    "export_selection_png": "Auswahl als PNG exportieren",
+    "export_selection_markdown": "Auswahl als Markdown exportieren"
   }
 }

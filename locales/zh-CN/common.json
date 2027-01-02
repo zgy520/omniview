@@ -2439,6 +2439,8 @@
     "trash_restore_failed": "未能恢复，该项仍保留在这里。",
     "trash_kind_notebook": "笔记本",
     "trash_kind_section": "分区",
-    "trash_kind_page": "页面"
+    "trash_kind_page": "页面",
+    "export_selection_png": "导出所选区域 PNG",
+    "export_selection_markdown": "导出所选区域 Markdown"
   }
 }

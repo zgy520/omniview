@@ -18,6 +18,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
+- [画布阶段拆分、低缩放 LOD、选区导出与摘录智能排布](#phase2-canvas-deepening-perf)（`P2-88`）已实施并完成定向自动化验证与 AI 隔离 Windows Release 真机人工模拟验收（3/3 通过，未打标签、未发布）。
 - [CAP-04 文内导航历史与 CAP-07 属性入口收口](#phase2-navigation-properties-capability)（`P2-87`）已实施并完成自测与 AI 隔离 Windows Release 真机人工模拟验收（彻底退役 `viewportFitRegistry.ts`，2/2 通过，未打标签、未发布）。
 - [图片与 PDF 查看器模块化拆分](#phase2-image-pdf-decomposition)（`P2-86`）已提交（`8940692f`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，2/2 通过，未打标签、未发布）。
 - [CAP-03 跨格式缩放与适配能力独立化](#phase2-zoom-fit-capability)（`P2-85`）已提交（`898b9c93`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（2/2 通过，未打标签、未发布）。
@@ -29,6 +30,26 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [轻量编辑器与无限画布体验及性能深化](#phase2-editor-canvas-perf-052)（`P2-79`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
 - [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已提交并推送 `master`（未打标签、未发布），已补齐 AI 隔离 Windows Release 真机 WebView2 复验，待用户签收。
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
+
+<a id="phase2-canvas-deepening-perf"></a>
+### P2-88 · 画布阶段拆分、低缩放 LOD、选区导出与摘录智能排布（2027-01-02，AI 授权模拟人工验收通过）
+
+将超大单文件组件 `CanvasViewportStage.tsx`（3,703 → **2,173 行**，`-1,530 / -41.3%`，达 `< 2,200` 目标）拆分为 5 个同目录内聚 Hook，并落地画布阅读与摘录体验三项优化（**不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更，补充 7 语种完整选区导出词条，[人工复验](manual-qa.md#phase2-canvas-deepening-perf)。
+
+- **关键结构**：
+  - **画布模块拆分**：抽取 `useCanvasMediaImport.ts`、`useCanvasHistoryAndAlign.ts`、`useCanvasClipboardAndKeyboard.ts`、`useCanvasSearchAndLifecycle.ts`、`useCanvasBlockMutations.ts`，主组件 `CanvasViewportStage.tsx` 收敛至 **2,173 行**，完整保留既有快捷键、协同合并、脏保护及 Vite 懒加载分块。
+  - **低缩放视图级 LOD（`< 35%`）**：在 `CanvasViewportStage.tsx` 计算 `lowDetail = !capturing && viewport.zoom < 0.35 && !selected && !editing && !playingMediaIds.has(block.id)`，透传至 `CanvasBlockItem` / `CanvasStageBlock.tsx`，在宏观概览缩放下渲染轻量轮廓卡（`data-testid="canvas-block-lod"`），选中、编辑、连线或导出捕获时自动恢复完整块渲染。
+  - **选区 / 单分区框导出 PNG 与 Markdown**：扩展 `CanvasEdgeLayer.tsx`（`data-edge-from` / `data-edge-to`）、`canvasExport.ts`（`buildScene(..., includeBlockIds)`、`selectionToMarkdown` 按阅读顺序输出）、`useCanvasExportPrint.ts`（`handleExportSelectionPng` / `handleExportSelectionMarkdown`，单 Frame 自动展开包含内容并以 Frame 标题命名）与 `CanvasToolbar.tsx`（`canvas-export-selection-png-btn` / `canvas-export-selection-md-btn`）。
+  - **摘录/截屏智能入位**：升级 `crates/omniview-notes/src/lib.rs` `next_slot_position`（结合当前活跃 `CanvasViewport` 可见区、优先首屏与邻近非重叠列排布，`rects_overlap_with_gap` 避让 `4000px` 等高长媒体），不再机械沉底于页面最下方。
+- **ADR-010** 01/04/05/07/10/11：纯本地画布渲染与纯内核位置算法；选区导出复用既有只读导出管线且未新增外部依赖或 IPC 接口。
+- **自测结果**（遵守每日全量频率限制，执行定向严格验证）：
+  - `python tests/scripts/check_architecture.py`（0 违规）、Python `test_*.py`（40/40）、`cargo fmt --check`、`cargo clippy -p omniview-notes -p omniview-desktop -- -D warnings`、`cargo test -p omniview-notes`（33/33 通过）。
+  - `pnpm.cmd --dir apps/desktop typecheck`（0 错误）；定向 Vitest 12 文件（含新增 `canvasExportSelectionLod.test.tsx` 4 项）：**195/195 通过**。
+  - 定向 E2E（8/8 通过）：`phase2-notes-canvas`、`explorer-add-to-canvas`、`notes-beside-reading`、`phase2-canvas-selection-zoom`、`phase2-canvas-details`、`phase2-canvas-frames-and-shapes` 与 `phase2-canvas-large-dark-export`（同步校准其边缘裁剪前置断言为 `0 < visibleEdges < 200` 并强化打印表 `200` 条连线全量断言；`1,000` 块平移帧 P50 `16.7 ms` / P95 `16.8 ms`，全场景高分 PNG 导出 `1,716 ms`）。
+- **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p288`、标识 `com.omniview.p288.qa`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop`）：
+  - **体积**：`check_fitness.py` 通过——Release EXE `22.75 MB`（LZMA `7.12 MB`）、PDFium `7.50 MB`（LZMA `2.91 MB`）、组合 LZMA **`10.02 MB`**、NSIS `OmniView_0.5.0_x64-setup.exe` **`10.33 MB`**。
+  - **授权模拟人工验收**（`manual-qa.md` 3 项已勾选 `[x]`，3/3 通过，冷启动交互 `287 ms`）：`10%` 缩放进入 `canvas-block-lod`（`Ctrl+0` 恢复 `100%` 完整渲染）、框选 `Ctrl+G` 建区展开菜单启用 `导出所选区域 PNG / Markdown`（空选区隐藏）、`4000px` 超高块旁通过后端 `notes_append_doc_ref` 将摘录卡置入邻近首屏列（`x: 408, y: 80`）；3 张截图核对清晰且零横向溢出。
+  - **清理**：已清理 `target/review-p288/release/{build,incremental,omniview_desktop.pdb}`。
 
 <a id="phase2-navigation-properties-capability"></a>
 ### P2-87 · CAP-04 文内导航历史与 CAP-07 属性入口收口（彻底退役 `viewportFitRegistry`）（2027-01-02，AI 授权模拟人工验收通过）

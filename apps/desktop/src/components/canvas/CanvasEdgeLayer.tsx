@@ -75,6 +75,8 @@ const CanvasEdge = memo(function CanvasEdge({
   return (
     <g
       data-edge-id={edge.id}
+      data-edge-from={edge.from_block_id}
+      data-edge-to={edge.to_block_id}
       opacity={reconnecting ? 0.25 : undefined}
       data-reconnecting={reconnecting ? 'true' : undefined}
       data-search-match={searchMatch}

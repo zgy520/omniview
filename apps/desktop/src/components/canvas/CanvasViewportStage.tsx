@@ -1,63 +1,37 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   CanvasBlockDto,
   CanvasEdgeDto,
   CanvasViewport,
   NotePageSnapshot,
-  NotesProbeFileResult,
 } from '../../generated/core';
-import { notesClient } from '../../services/notesClient';
-import { registerCanvasOsDropHandler } from '../../services/notesBridge';
-import { systemClient } from '../../services/systemClient';
-import { subscribeResourceMutated } from '../../services/resourceMutationBus';
-import {
-  relocateUriOnMutation,
-  uriMatchesMutation,
-} from '../../utils/directoryUri';
 import {
   notifyDirtyGuardChanged,
-  registerDirtyGuard,
 } from '../../utils/dirtyGuardRegistry';
 import {
-  classifyMediaKind,
-  fitsCanvasPayload,
-  hasManagedCopy,
   isBlockLocked,
   isLineShape,
-  isSafeExternalHttpUrl,
-  MAX_CANVAS_PAYLOAD_BYTES,
   parseEdgeStyle,
   parseImagePayload,
   parseLinkPayload,
   parseShapePayload,
   patchJson,
   shownImageAspect,
-  withBlockLocked,
   type EdgeStylePayload,
   type ImageCrop,
   type ShapeKind,
 } from './blockSchemas';
-import { fitImageInitialBox, probeImageDimensions } from './imageSizing';
-import { createFlow, fileBlockContent, PICTURE_SLOT } from './fileBlocks';
-import { getLargeMediaThresholdBytes, usePhase2Prefs } from '../../services/phase2Prefs';
+import { usePhase2Prefs } from '../../services/phase2Prefs';
+import { renderCanvasBlockContent } from './blockRegistry';
 import {
-  extractBlockSearchText,
-  renderCanvasBlockContent,
-} from './blockRegistry';
-import {
-  blockEqual,
-  buildEdgePath,
-  clampZoom,
   DEFAULT_TEXT_SPAWN_WIDTH,
-  edgeEqual,
   edgeWorldBounds,
   findNonOverlappingPosition,
   FRAME_INNER_PAD,
   makeId,
   placeTextBoxWithoutOverlap,
   portPoint,
-  pushBlocksDownOnGrowth,
   rectsOverlap,
   SNAP_GRID,
   type PortSide,
@@ -103,55 +77,28 @@ import {
   type DragState,
   type StagePointer,
 } from './useCanvasStagePointer';
-import {
-  buildClip,
-  CANVAS_CLIP_MIME,
-  clipToText,
-  copiedTable,
-  instantiateClip,
-  parseClip,
-  pastedImages,
-  rememberCopy,
-  serializeClip,
-  type CanvasClip,
-} from './canvasClipboard';
-import {
-  boundsOf,
-  enclosingFrameAt,
-  isFrame,
-  stackOrder,
-  withFrameContents,
-} from './canvasFrames';
-import { applyCopiedStyle, copyStyle, hasStyle } from './canvasStyleClipboard';
-import {
-  drawnShape,
-  type ResizeHandle,
-  type SnapGuide,
-} from './canvasTransform';
-import { scrollerUnder, WHEEL_GESTURE_MS, wheelZoomFactor } from './canvasViewport';
+import { boundsOf, enclosingFrameAt, isFrame, stackOrder } from './canvasFrames';
+import { drawnShape, type ResizeHandle, type SnapGuide } from './canvasTransform';
 import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
 import { CanvasMinimapHud } from './CanvasMinimapHud';
 import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
 import { preloadNoteEditor, type ActiveTextFormats, type RichTextEditorHandle } from './blocks/RichTextBlock';
-import { htmlToDoc } from './blocks/htmlToDoc';
 import type { TableUndoHandle } from './blocks/TableBlock';
-import { looksLikeMarkdown, markdownToDoc } from './markdownToDoc';
-import { isEmptyDoc, noteAttachmentIds, textToDoc } from './noteDoc';
-import { isBlankNote, newTextPayload, parseTextPayload, withDoc } from './textPayload';
+import { isBlankNote, newTextPayload, parseTextPayload } from './textPayload';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
 import { CanvasHistoryStack } from './canvasHistory';
-import { readingOrder } from './readingOrder';
 import { SpatialGridIndex } from './spatialIndex';
 import { useModalFocusTrap } from '../../utils/focusTrap';
-import {
-  DISMISS_PRIORITY,
-  isEditableTargetElement,
-  registerDismissible,
-} from '../../utils/shortcut';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { useAppStore } from '../../store/appStore';
 import { ViewerStatusItems } from '../ShellSlots';
 import { deliverRecording, retryRecordings } from './recordingDelivery';
 import { useAudioRecorder } from './useAudioRecorder';
+import { useCanvasBlockMutations } from './useCanvasBlockMutations';
+import { useCanvasMediaImport } from './useCanvasMediaImport';
+import { useCanvasHistoryAndAlign } from './useCanvasHistoryAndAlign';
+import { ownsMediaKeys, useCanvasClipboardAndKeyboard } from './useCanvasClipboardAndKeyboard';
+import { useCanvasSearchAndLifecycle } from './useCanvasSearchAndLifecycle';
 
 export { pendingCanvasSaves };
 
@@ -176,27 +123,8 @@ export interface CanvasViewportStageProps {
   onRelinkSource?: (blockId: string, uri: string) => void;
 }
 
-/** Files added in one go: they stand side by side, end up selected and are undone together. */
-interface ImportBatch {
-  next: (w: number, h: number) => { wx: number; wy: number };
-  ids: string[];
-  /** Length of the undo history after the last file, to notice an edit in between. */
-  depth: number | null;
-}
-
-/** A large file waiting for the user to choose between copying and linking it. */
-interface LargeMedia {
-  probe: NotesProbeFileResult;
-  batch: ImportBatch;
-  pos: { wx: number; wy: number };
-}
-
 /** Tools that act on the page, also when the pointer is over a block. */
 const PAGE_TOOLS: ReadonlySet<CanvasToolMode> = new Set(['pan', 'insert_space', 'shape']);
-
-function ownsMediaKeys(target: EventTarget | null): boolean {
-  return target instanceof HTMLMediaElement || target instanceof HTMLSelectElement;
-}
 
 function canFill(block: CanvasBlockDto): boolean {
   return block.block_type === 'shape' && !isLineShape(parseShapePayload(block.payload_json).kind);
@@ -373,10 +301,6 @@ export function CanvasViewportStage({
       return false;
     });
   }, [searchOpen, toolMode, editingBlockId, selectedBlockIds, selectedEdgeId]);
-  const [pendingLargeMediaQueue, setPendingLargeMediaQueue] = useState<
-    LargeMedia[]
-  >([]);
-  const pendingLargeMedia = pendingLargeMediaQueue[0] ?? null;
   const [, setHistoryVersion] = useState(0);
 
   const dragRef = useRef<DragState | null>(null);
@@ -426,6 +350,8 @@ export function CanvasViewportStage({
   blocksRef.current = blocks;
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
+  const selectedBlockIdsRef = useRef(selectedBlockIds);
+  selectedBlockIdsRef.current = selectedBlockIds;
   // Written with the state, never while rendering: saving and the next wheel step read it at once.
   const viewportRef = useRef(viewport);
   const mountedRef = useRef(true);
@@ -620,6 +546,21 @@ export function CanvasViewportStage({
     };
   }, [stageSize.h, stageSize.w]);
 
+  const screenToWorld = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      const sx = clientX - (rect?.left ?? 0);
+      const sy = clientY - (rect?.top ?? 0);
+      return {
+        sx,
+        sy,
+        wx: (sx - viewportRef.current.x) / viewportRef.current.zoom,
+        wy: (sy - viewportRef.current.y) / viewportRef.current.zoom,
+      };
+    },
+    [],
+  );
+
   const isWorldPointVisible = useCallback(
     (wx: number, wy: number): boolean => {
       const vp = viewportRef.current;
@@ -785,511 +726,86 @@ export function CanvasViewportStage({
     return resolveInsertPosition(360, 240, { preferCursor: true });
   }, [discardEphemeralBlockIfEmpty, editingBlockId, resolveInsertPosition]);
 
-  const insertBlock = useCallback(
-    (
-      blockType: string,
-      payload: unknown,
-      opts?: {
-        wx?: number;
-        wy?: number;
-        w?: number;
-        h?: number;
-        attachmentIds?: string[];
-        fileId?: string | null;
-        canonicalKey?: string | null;
-        sourceUri?: string | null;
-        edit?: boolean;
-        ephemeral?: boolean;
-        /** Pan to the block if it ends up out of view. Always done when no place is given. */
-        reveal?: boolean;
-        batch?: ImportBatch;
-      },
-    ) => {
-      const batch = opts?.batch;
-      const history = historyRef.current;
-      const sameStep = batch && batch.depth === history.undoDepth && !history.canRedo;
-      if (!opts?.ephemeral && !sameStep) pushHistory();
-      if (batch) batch.depth = history.undoDepth;
-      const w = opts?.w ?? 260;
-      const h = opts?.h ?? 140;
-      const fallbackPos =
-        opts?.wx === undefined || opts?.wy === undefined
-          ? resolveInsertPosition(w, h)
-          : null;
-      const wx = opts?.wx ?? fallbackPos!.wx;
-      const wy = opts?.wy ?? fallbackPos!.wy;
-      const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
-      const id = makeId('blk');
-      const block: CanvasBlockDto = {
-        id,
-        page_id: pageId,
-        block_type: blockType,
-        x: Math.round(wx / SNAP_GRID) * SNAP_GRID,
-        y: Math.round(wy / SNAP_GRID) * SNAP_GRID,
-        w,
-        h,
-        z_index: maxZ + 1,
-        payload_json: JSON.stringify(payload),
-        attachment_ids: opts?.attachmentIds ?? [],
-        file_id: opts?.fileId ?? null,
-        canonical_key: opts?.canonicalKey ?? null,
-        source_uri: opts?.sourceUri ?? null,
-        anchor_json: null,
-        source_missing: false,
-        fallback_text: null,
-        schema_version: 1,
-        updated_at: Date.now(),
-      };
-      if (opts?.ephemeral && blockType === 'link') {
-        ephemeralLinkBlockIdRef.current = id;
-      }
-      if (opts?.ephemeral && blockType === 'text') {
-        ephemeralTextBlockIdRef.current = id;
-      }
-      // A pending page switch can flush in the same microtask, before React renders.
-      commitBlocks((prev) => [...prev, block]);
-      batch?.ids.push(id);
-      setSelectedBlockIds(new Set(batch?.ids ?? [id]));
-      setSelectedEdgeId(null);
-      if (opts?.edit) setEditingBlockId(id);
-      if ((fallbackPos || opts?.reveal) && (batch?.ids.length ?? 1) === 1) revealBlock(block);
-      if (!opts?.ephemeral) scheduleSave();
-      return id;
-    },
-    [commitBlocks, pageId, pushHistory, resolveInsertPosition, revealBlock, scheduleSave],
-  );
+  const {
+    insertBlock,
+    updateBlockPayload,
+    handleAutoHeight,
+    handleAutoSize,
+    handleNaturalImageSize,
+  } = useCanvasBlockMutations({
+    pageId,
+    editingBlockId,
+    blocksRef,
+    edgesRef,
+    dragRef,
+    historyRef,
+    editSnapshotBlockRef,
+    editingBlockIdRef,
+    coalesceSnapshotRef,
+    coalescedGrowSnapshotBlockRef,
+    ephemeralTextBlockIdRef,
+    ephemeralLinkBlockIdRef,
+    ephemeralExpandedFrameRef,
+    addedTextBlockIdRef,
+    markUserGrowBlock,
+    isUserGrowingBlock,
+    restoreEphemeralFrame,
+    resolveInsertPosition,
+    revealBlock,
+    commitBlocks,
+    setSelectedBlockIds,
+    setSelectedEdgeId,
+    setEditingBlockId,
+    setHistoryVersion,
+    pushHistory,
+    scheduleSave,
+  });
 
-  const updateBlockPayload = useCallback(
-    (blockId: string, nextJsonRaw: string, coalesceKey?: string) => {
-      const current = blocksRef.current.find((item) => item.id === blockId);
-      if (!current) return;
-      const nextJson = isBlockLocked(current.payload_json)
-        ? withBlockLocked(nextJsonRaw, true)
-        : nextJsonRaw;
-      if (current.payload_json === nextJson) return;
-      markUserGrowBlock(blockId);
-      if (ephemeralTextBlockIdRef.current === blockId || ephemeralLinkBlockIdRef.current === blockId) {
-        // Promote ephemeral text/link container on first real edit, recording
-        // the pre-creation state so Undo removes it cleanly.
-        if (editSnapshotBlockRef.current !== blockId) {
-          historyRef.current.push({
-            blocks: restoreEphemeralFrame(
-              blocksRef.current.filter((item) => item.id !== blockId),
-              blockId,
-            ),
-            edges: edgesRef.current,
-          });
-          if (addedTextBlockIdRef.current === blockId) {
-            historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
-          }
-          setHistoryVersion((v) => v + 1);
-        }
-        if (ephemeralTextBlockIdRef.current === blockId) {
-          ephemeralTextBlockIdRef.current = null;
-          if (ephemeralExpandedFrameRef.current?.blockId === blockId) {
-            ephemeralExpandedFrameRef.current = null;
-          }
-        }
-        if (ephemeralLinkBlockIdRef.current === blockId) ephemeralLinkBlockIdRef.current = null;
-        editSnapshotBlockRef.current = blockId;
-      } else if (editingBlockId === blockId) {
-        // Record a single undo snapshot per active block edit session so Ctrl+Z
-        // reverts typing/formatting instead of deleting the entire block.
-        if (editSnapshotBlockRef.current !== blockId) {
-          pushHistory();
-          editSnapshotBlockRef.current = blockId;
-        }
-      } else if (coalesceKey) {
-        const now = Date.now();
-        const prev = coalesceSnapshotRef.current;
-        if (
-          !prev ||
-          prev.blockId !== blockId ||
-          prev.key !== coalesceKey ||
-          now - prev.at > 800
-        ) {
-          pushHistory();
-        }
-        coalesceSnapshotRef.current = { blockId, key: coalesceKey, at: now };
-      } else {
-        coalesceSnapshotRef.current = null;
-        pushHistory();
-      }
-      const nextAttachmentIds =
-        current.block_type === 'text'
-          ? noteAttachmentIds(nextJson)
-          : current.attachment_ids;
-      const now = Date.now();
-      const apply = (list: CanvasBlockDto[]) =>
-        list.map((item) =>
-          item.id === blockId
-            ? {
-                ...item,
-                payload_json: nextJson,
-                attachment_ids: nextAttachmentIds,
-                updated_at: now,
-              }
-            : item,
-        );
-      // A page switch waiting for a pasted picture can save before React renders.
-      commitBlocks(apply);
-      scheduleSave();
-    },
-    [commitBlocks, editingBlockId, markUserGrowBlock, pushHistory, restoreEphemeralFrame, scheduleSave],
-  );
-
-  const appendInlineImage = useCallback(
-    (blockId: string, attachmentId: string) => {
-      const block = blocksRef.current.find((item) => item.id === blockId);
-      if (!block) return;
-      const { doc } = parseTextPayload(block.payload_json);
-      const image = { type: 'image', attrs: { attachmentId } };
-      updateBlockPayload(blockId, withDoc(block.payload_json, { ...doc, content: [...doc.content, image] }));
-    },
-    [updateBlockPayload],
-  );
-
-  const ingestInlineImage = useCallback(
-    async (
-      bytes: Uint8Array,
-      mime: string,
-      _title: string,
-    ): Promise<{ attachmentId: string } | null> => {
-      try {
-        const res = await notesClient.ingestAttachment(pageId, mime, bytes);
-        return { attachmentId: res.attachment.id };
-      } catch {
-        setNoticeError(t('notes.save_failed'));
-        return null;
-      }
-    },
-    [pageId, t],
-  );
-
-  const handleAutoHeight = useCallback((blockId: string, neededH: number) => {
-    const prev = blocksRef.current;
-    const idx = prev.findIndex((b) => b.id === blockId);
-    if (idx < 0) return;
-    const cur = prev[idx]!;
-    const rounded = Math.max(44, Math.ceil(neededH));
-    if (Math.abs(rounded - cur.h) < 4) return;
-    const grew = rounded > cur.h;
-    const next = prev.slice();
-    next[idx] = { ...cur, h: rounded };
-    const isEmptyEphemInit =
-      ephemeralTextBlockIdRef.current === blockId &&
-      rounded <= 44 &&
-      cur.block_type === 'text' &&
-      isEmptyDoc(parseTextPayload(cur.payload_json).doc);
-    if (grew && !isEmptyEphemInit && isUserGrowingBlock(blockId)) {
-      const { movedYs, expandedFrameHeights } = pushBlocksDownOnGrowth(blockId, next);
-      if (movedYs.size > 0 || expandedFrameHeights.size > 0) {
-        const alreadySnapshotted =
-          (dragRef.current?.kind === 'resize' &&
-            dragRef.current.blockIds?.[0] === blockId &&
-            Boolean(dragRef.current.snapshotTaken)) ||
-          editSnapshotBlockRef.current === blockId ||
-          coalescedGrowSnapshotBlockRef.current === blockId;
-        if (!alreadySnapshotted && editingBlockIdRef.current === blockId) {
-          historyRef.current.push({
-            blocks:
-              ephemeralTextBlockIdRef.current === blockId
-                ? restoreEphemeralFrame(
-                    prev.filter((item) => item.id !== blockId),
-                    blockId,
-                  )
-                : prev,
-            edges: edgesRef.current,
-          });
-          setHistoryVersion((v) => v + 1);
-          editSnapshotBlockRef.current = blockId;
-        }
-        const now = Date.now();
-        next[idx] = { ...next[idx]!, updated_at: now };
-        for (let i = 0; i < next.length; i += 1) {
-          const item = next[i]!;
-          const movedY = movedYs.get(item.id);
-          const expandedH = expandedFrameHeights.get(item.id);
-          if (movedY !== undefined || expandedH !== undefined) {
-            next[i] = {
-              ...item,
-              ...(movedY !== undefined ? { y: movedY } : {}),
-              ...(expandedH !== undefined ? { h: expandedH } : {}),
-              updated_at: now,
-            };
-          }
-        }
-        commitBlocks(next);
-        scheduleSave();
-        return;
-      }
-    }
-    commitBlocks(next);
-  }, [commitBlocks, isUserGrowingBlock, restoreEphemeralFrame, scheduleSave]);
-
-  const handleAutoSize = useCallback(
-    (blockId: string, w: number, h: number, anchorCenter = false) => {
-      const prev = blocksRef.current;
-      const idx = prev.findIndex((b) => b.id === blockId);
-      if (idx < 0) return;
-      const cur = prev[idx]!;
-      const nextW = Math.min(1200, Math.max(80, Math.round(w)));
-      const nextH = Math.min(1200, Math.max(80, Math.round(h)));
-      if (nextW === cur.w && nextH === cur.h) return;
-      const nextX = anchorCenter ? Math.round(cur.x + (cur.w - nextW) / 2) : cur.x;
-      const nextY = anchorCenter ? Math.round(cur.y + (cur.h - nextH) / 2) : cur.y;
-      const next = prev.slice();
-      next[idx] = { ...cur, x: nextX, y: nextY, w: nextW, h: nextH, updated_at: Date.now() };
-      commitBlocks(next);
-    },
-    [commitBlocks],
-  );
-
-  const handleNaturalImageSize = useCallback(
-    (blockId: string, naturalW: number, naturalH: number) => {
-      const prev = blocksRef.current;
-      const idx = prev.findIndex((b) => b.id === blockId);
-      if (idx < 0) return;
-      const cur = prev[idx]!;
-      const parsed = parseImagePayload(cur.payload_json);
-      if (!parsed) return;
-      const needsSnap = Boolean(parsed.autoSizePending);
-      if (
-        !needsSnap &&
-        parsed.naturalWidth === naturalW &&
-        parsed.naturalHeight === naturalH
-      ) {
-        return;
-      }
-      const nextPayload = {
-        ...parsed,
-        naturalWidth: naturalW,
-        naturalHeight: naturalH,
-        autoSizePending: false,
-      };
-      const box = needsSnap ? fitImageInitialBox(naturalW, naturalH) : { w: cur.w, h: cur.h };
-      const next = prev.slice();
-      next[idx] = {
-        ...cur,
-        w: box.w,
-        h: box.h,
-        payload_json: withBlockLocked(JSON.stringify(nextPayload), isBlockLocked(cur.payload_json)),
-        ...(needsSnap ? { updated_at: Date.now() } : {}),
-      };
-      commitBlocks(next);
-      if (needsSnap) scheduleSave();
-    },
-    [commitBlocks, scheduleSave],
-  );
-
-  // A page switch must include every pending read, even before the first block exists.
-  const imports = useRef(new Set<Promise<boolean>>());
-  const trackImport = useCallback((work: Promise<void>) => {
-    const pending = work.then(() => true, () => {
-      setNoticeError(t('notes.paste_failed'));
-      return false;
-    }).finally(() => {
-      imports.current.delete(pending);
-      notifyDirtyGuardChanged();
-    });
-    imports.current.add(pending);
-    notifyDirtyGuardChanged();
-  }, [t]);
-
-  const flushAfterImports = useCallback(async () => {
-    while (imports.current.size) {
-      const results = await Promise.all(imports.current);
-      if (results.includes(false)) return false;
-    }
-    if (!dirtyRef.current && !inFlight.current && saveTimerRef.current === null) {
-      const saved = lastSavedRef.current.viewport;
-      const now = viewportRef.current;
-      if (saved.x === now.x && saved.y === now.y && saved.zoom === now.zoom) return true;
-    }
-    return flushSave();
-  }, [flushSave]);
-
-  const startBatch = useCallback((at: { wx: number; wy: number }, count: number): ImportBatch => {
-    const flow = createFlow(at.wx, at.wy);
-    return {
-      ids: [],
-      depth: null,
-      next: (w, h) => {
-        const { x, y } = flow(w, h);
-        // One file goes exactly where it was dropped. Several look for room.
-        const free = count > 1 ? findNonOverlappingPosition(x, y, w, h, blocksRef.current) : { x, y };
-        return { wx: free.x, wy: free.y };
-      },
-    };
-  }, []);
-
-  const ingestRawMediaBlob = useCallback(
-    async (
-      bytes: Uint8Array,
-      mime: string,
-      title: string,
-      batch: ImportBatch,
-      dims?: { w?: number; h?: number; naturalWidth?: number; naturalHeight?: number },
-    ) => {
-      const kind = classifyMediaKind(mime, title);
-      if (kind === 'file') return;
-      try {
-        let imageBox: { w: number; h: number } | null = null;
-        let natW = dims?.naturalWidth;
-        let natH = dims?.naturalHeight;
-        if (kind === 'image') {
-          if (dims?.w && dims?.h) {
-            imageBox = { w: dims.w, h: dims.h };
-          } else {
-            const probed = await probeImageDimensions(bytes, mime);
-            if (probed) {
-              natW = probed.w;
-              natH = probed.h;
-              imageBox = fitImageInitialBox(probed.w, probed.h);
-            } else {
-              imageBox = { w: 360, h: 240 };
-            }
-          }
-        }
-        const res = await notesClient.ingestAttachment(pageId, mime, bytes);
-        if (kind === 'image') {
-          insertBlock(
-            'image',
-            {
-              attachmentId: res.attachment.id,
-              mime: res.attachment.mime,
-              caption: '',
-              rotation: 0,
-              ...(natW && natH ? { naturalWidth: natW, naturalHeight: natH } : { autoSizePending: true }),
-            },
-            {
-              ...batch.next(imageBox?.w ?? 360, imageBox?.h ?? 240),
-              w: imageBox?.w ?? 360,
-              h: imageBox?.h ?? 240,
-              attachmentIds: [res.attachment.id],
-              reveal: true,
-              batch,
-            },
-          );
-        } else if (kind === 'audio') {
-          insertBlock(
-            'audio',
-            {
-              attachmentId: res.attachment.id,
-              title,
-              mime: res.attachment.mime,
-              storageMode: res.attachment.storage_mode,
-              sizeBytes: res.attachment.size_bytes,
-              timestamps: [],
-            },
-            { ...batch.next(300, 170), w: 300, h: 170, attachmentIds: [res.attachment.id], reveal: true, batch },
-          );
-        } else if (kind === 'video') {
-          insertBlock(
-            'video',
-            {
-              attachmentId: res.attachment.id,
-              title,
-              mime: res.attachment.mime,
-              storageMode: res.attachment.storage_mode,
-              sizeBytes: res.attachment.size_bytes,
-              timestamps: [],
-            },
-            { ...batch.next(340, 260), w: 340, h: 260, attachmentIds: [res.attachment.id], reveal: true, batch },
-          );
-        }
-      } catch {
-        setNoticeError(t('notes.save_failed'));
-      }
-    },
-    [insertBlock, pageId, t],
-  );
-
-  const ingestFileUriWithMode = useCallback(
-    async (
-      probe: NotesProbeFileResult,
-      mode: 'managed' | 'linked',
-      batch: ImportBatch,
-      pos?: { wx: number; wy: number },
-    ) => {
-      const kind = classifyMediaKind(probe.mime, probe.title);
-      try {
-        const res = await notesClient.ingestFileUri({
-          pageId,
-          uri: probe.uri,
-          mode,
-          mime: probe.mime,
-        });
-        if (kind === 'file') return;
-        const { type, payload, w, h, attachmentIds } = fileBlockContent(probe, res.attachment);
-        const slot = type === 'image' ? PICTURE_SLOT : { w, h };
-        insertBlock(type, payload, {
-          ...(pos ?? batch.next(slot.w, slot.h)), w, h, attachmentIds, sourceUri: probe.uri, reveal: true, batch,
-        });
-      } catch {
-        setNoticeError(t('notes.save_failed'));
-      }
-    },
-    [insertBlock, pageId, t],
-  );
-
-  // Cards from an archive name no file, so there is no old address to replace: only this card
-  // changes. Whether the content is what was quoted is said when jumping, as for any source.
-  const linkCardToFile = useCallback(async (blockId: string) => {
-    const uri = await systemClient.pickFileUri();
-    if (!uri) return;
-    try {
-      const probe = await notesClient.probeFileUri(uri);
-      const target = blocksRef.current.find((b) => b.id === blockId);
-      if (!target) return;
-      let next: Partial<CanvasBlockDto> = { source_uri: probe.uri, source_missing: false };
-      if (target.block_type === 'audio' || target.block_type === 'video') {
-        if (classifyMediaKind(probe.mime, probe.title) !== target.block_type) {
-          throw new Error('not_the_same_kind');
-        }
-        const { attachment } = await notesClient.ingestFileUri({
-          pageId, uri: probe.uri, mode: 'linked', mime: probe.mime,
-        });
-        next = {
-          ...next,
-          attachment_ids: [attachment.id],
-          payload_json: patchJson(target.payload_json, {
-            attachmentId: attachment.id, mime: attachment.mime,
-            storageMode: attachment.storage_mode, sizeBytes: probe.size_bytes,
-          }),
-        };
-      } else if (target.block_type === 'file') {
-        next = {
-          ...next,
-          payload_json: patchJson(target.payload_json, {
-            sizeBytes: probe.size_bytes,
-          }),
-        };
-      }
-      pushHistory();
-      const now = Date.now();
-      commitBlocks((list) =>
-        list.map((b) => (b.id === blockId ? { ...b, ...next, updated_at: now } : b)),
-      );
-      if (target.block_type === 'audio' || target.block_type === 'video' || target.block_type === 'image') {
-        bumpMediaRev([blockId]);
-      }
-      scheduleSave();
-      setNoticeError(null);
-      setNoticeInfo(t('notes.relink_done', { count: 1, name: probe.title }));
-    } catch {
-      setNoticeError(t('notes.relink_failed'));
-    }
-  }, [bumpMediaRev, commitBlocks, pageId, pushHistory, scheduleSave, t]);
-
-  const importFileUrisAtRef = useRef<(uris: string[], wx: number, wy: number) => Promise<void>>(async () => {});
-  const handleImportPickedFiles = useCallback(async (dropPos?: { wx: number; wy: number }) => {
-    const uris = await systemClient.pickFileUris();
-    if (uris.length === 0) return;
-    setNoticeError(null);
-    const at = dropPos ?? resolveInsertPosition(320, 200);
-    await importFileUrisAtRef.current(uris, at.wx, at.wy);
-  }, [resolveInsertPosition]);
+  const {
+    imports,
+    trackImport,
+    flushAfterImports,
+    startBatch,
+    ingestRawMediaBlob,
+    linkCardToFile,
+    handleImportPickedFiles,
+    handleDrop,
+    insertClip,
+    ingestInlineImage,
+    appendInlineImage,
+    pendingLargeMedia,
+    resolvePendingLargeMedia,
+    dismissPendingLargeMedia,
+  } = useCanvasMediaImport({
+    pageId,
+    stageRef,
+    blocksRef,
+    edgesRef,
+    viewportRef,
+    lastSavedRef,
+    dirtyRef,
+    inFlight,
+    saveTimerRef,
+    historyRef,
+    t,
+    commitBlocks,
+    setBlocks,
+    setEdges,
+    setSelectedBlockIds,
+    setSelectedEdgeId,
+    setNoticeError,
+    setNoticeInfo,
+    setReloadedMedia,
+    bumpMediaRev,
+    pushHistory,
+    scheduleSave,
+    flushSave,
+    revealBlock,
+    screenToWorld,
+    resolveInsertPosition,
+    insertBlock,
+    updateBlockPayload,
+  });
 
   // Cleared before the recorder hook below stops, so a recording cut short by leaving this
   // page is written to storage instead of to a canvas that no longer exists.
@@ -1339,221 +855,69 @@ export function CanvasViewportStage({
     retryRecordings(pageId);
   }, [pageId]);
 
-  // Reset state strictly when switching to a DIFFERENT page id (never on title rename or external merge).
-  useEffect(() => {
-    const snap = latestSnapshotRef.current;
-    historyRef.current.clear();
-    ephemeralTextBlockIdRef.current = null;
-    ephemeralExpandedFrameRef.current = null;
-    ephemeralLinkBlockIdRef.current = null;
-    userGrowBlockIdsRef.current.clear();
-    coalescedGrowSnapshotBlockRef.current = null;
-    activeAnchorRef.current = null;
-    const pending = pendingCanvasSaves.get(viewId);
-    const restored = pending?.pageId === pageId ? pending : undefined;
-    if (restored) pendingCanvasSaves.delete(viewId);
-    const initBlocks = restored?.blocks ?? snap.blocks;
-    const initEdges = restored?.edges ?? snap.edges;
-    const initViewport = restored?.viewport ?? snap.viewport;
-    commitBlocks(initBlocks);
-    commitEdges(initEdges);
-    commitViewport(initViewport);
-    setSelectedBlockIds(new Set());
-    setSelectedEdgeId(null);
-    setEditingBlockId(null);
-    const restoredDirty = Boolean(restored?.contentPending);
-    setSaveState(restoredDirty ? 'error' : 'saved');
-    dirtyRef.current = restoredDirty;
-    lastSavedRef.current = restored?.baseline() ?? {
-      blocks: new Map(snap.blocks.map((b) => [b.id, b])),
-      edges: new Map(snap.edges.map((e) => [e.id, e])),
-      viewport: snap.viewport,
-    };
-    setHistoryVersion((v) => v + 1);
-    // Try again now: a conflict is only explained, and can only be settled, after a save.
-    if (restoredDirty) scheduleSave();
-    return () => {
-      const savedVp = lastSavedRef.current.viewport;
-      const curVp = viewportRef.current;
-      const vpDirty =
-        savedVp.x !== curVp.x || savedVp.y !== curVp.y || savedVp.zoom !== curVp.zoom;
-      if (dirtyRef.current || vpDirty || saveTimerRef.current !== null || inFlight.current) {
-        const contentPending = dirtyRef.current;
-        const settled = flushSave();
-        const copy = {
-          pageId, settled, contentPending, baseline: () => lastSavedRef.current,
-          blocks: blocksRef.current, edges: edgesRef.current, viewport: viewportRef.current,
-        };
-        pendingCanvasSaves.set(viewId, copy);
-        // Reopening this tab must await its position, but panning alone needs no close prompt.
-        if (!contentPending) {
-          void settled.finally(() => {
-            if (pendingCanvasSaves.get(viewId) === copy) pendingCanvasSaves.delete(viewId);
-          });
-          return;
-        }
-        let unregister = () => {};
-        const release = () => {
-          if (pendingCanvasSaves.get(viewId) === copy) pendingCanvasSaves.delete(viewId);
-          unregister();
-        };
-        const guardCopy = () => {
-          pendingCanvasSaves.set(viewId, copy);
-          unregister = registerDirtyGuard({
-            viewId, isDirty: () => true, getTitle: () => pageTitleRef.current,
-            save: async () => {
-              if (!(await flushSave())) return false;
-              release();
-              return true;
-            },
-            discard: () => {
-              release();
-              return guardCopy;
-            },
-          });
-        };
-        guardCopy();
-        void settled.then((ok) => { if (ok) release(); });
-      } else if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-    };
-  }, [commitBlocks, commitEdges, commitViewport, pageId, flushSave, scheduleSave, viewId]);
+  const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
 
-  // Expose flushSave to parent workspace so page switches never lose pending debounced edits.
-  useEffect(() => {
-    if (!flushRef) return;
-    flushRef.current = flushAfterImports;
-    return () => {
-      if (flushRef.current === flushAfterImports) flushRef.current = null;
-    };
-  }, [flushRef, flushAfterImports]);
-
-  // Merge external inserts (Editor excerpt / Snapshot Studio) into the active page without
-  // wiping viewport pan/zoom or clearing the local Undo/Redo stack.
-  useEffect(() => {
-    if (!externalMergeRef) return;
-    const merge = (incoming: NotePageSnapshot) => {
-      if (incoming.page.id !== pageId) return;
-      const baseline = lastSavedRef.current;
-      const prevBlocks = blocksRef.current;
-      const prevEdges = edgesRef.current;
-      const localBlockById = new Map(prevBlocks.map((b) => [b.id, b]));
-      const localEdgeById = new Map(prevEdges.map((e) => [e.id, e]));
-
-      if (dirtyRef.current) {
-        // Never drop newly arriving external excerpts/screenshots while local edits are unsaved.
-        const addedBlocks = incoming.blocks.filter(
-          (inc) => !baseline.blocks.has(inc.id) && !localBlockById.has(inc.id),
-        );
-        const addedEdges = incoming.edges.filter(
-          (inc) => !baseline.edges.has(inc.id) && !localEdgeById.has(inc.id),
-        );
-        if (addedBlocks.length === 0 && addedEdges.length === 0) return;
-        const nextBlocks = [...prevBlocks, ...addedBlocks];
-        const nextEdges = [...prevEdges, ...addedEdges];
-        const nextBaselineBlocks = new Map(baseline.blocks);
-        const nextBaselineEdges = new Map(baseline.edges);
-        for (const b of addedBlocks) nextBaselineBlocks.set(b.id, { ...b });
-        for (const e of addedEdges) nextBaselineEdges.set(e.id, { ...e });
-        const addedOnlyAfter = {
-          blocks: [...baseline.blocks.values(), ...addedBlocks],
-          edges: [...baseline.edges.values(), ...addedEdges],
-        };
-        historyRef.current.rebase(baseline, addedOnlyAfter);
-        lastSavedRef.current = {
-          blocks: nextBaselineBlocks,
-          edges: nextBaselineEdges,
-          viewport: { ...baseline.viewport },
-        };
-        commitBlocks(nextBlocks);
-        commitEdges(nextEdges);
-        return;
-      }
-
-      historyRef.current.rebase(baseline, incoming);
-      const incomingBlockIds = new Set(incoming.blocks.map((b) => b.id));
-      const incomingEdgeIds = new Set(incoming.edges.map((e) => e.id));
-      const changedMediaIds: string[] = [];
-
-      const nextBlocks: CanvasBlockDto[] = [];
-      for (const inc of incoming.blocks) {
-        const local = localBlockById.get(inc.id);
-        if (!local || inc.updated_at >= local.updated_at) {
-          nextBlocks.push(inc);
-          if (
-            local &&
-            (inc.block_type === 'image' || inc.block_type === 'audio' || inc.block_type === 'video') &&
-            (inc.source_uri !== local.source_uri || inc.updated_at > local.updated_at)
-          ) {
-            changedMediaIds.push(inc.id);
-          }
-        } else {
-          nextBlocks.push(local);
-        }
-      }
-      // Keep any newly added local block not yet reflected in incoming snapshot.
-      for (const local of prevBlocks) {
-        if (!incomingBlockIds.has(local.id) && !baseline.blocks.has(local.id)) {
-          nextBlocks.push(local);
-        }
-      }
-
-      const nextEdges: CanvasEdgeDto[] = [];
-      for (const inc of incoming.edges) {
-        const local = localEdgeById.get(inc.id);
-        if (!local || inc.updated_at >= local.updated_at) nextEdges.push(inc);
-        else nextEdges.push(local);
-      }
-      for (const local of prevEdges) {
-        if (!incomingEdgeIds.has(local.id) && !baseline.edges.has(local.id)) {
-          nextEdges.push(local);
-        }
-      }
-
-      // Sync refs AND baseline together so an immediate save cannot diff stale refs against new baseline.
-      lastSavedRef.current = {
-        blocks: new Map(incoming.blocks.map((b) => [b.id, { ...b }])),
-        edges: new Map(incoming.edges.map((e) => [e.id, { ...e }])),
-        viewport: { ...baseline.viewport },
-      };
-      userGrowBlockIdsRef.current.clear();
-      coalescedGrowSnapshotBlockRef.current = null;
-      ephemeralExpandedFrameRef.current = null;
-      commitBlocks(nextBlocks);
-      commitEdges(nextEdges);
-      if (changedMediaIds.length > 0) bumpMediaRev(changedMediaIds);
-    };
-    externalMergeRef.current = merge;
-    return () => {
-      if (externalMergeRef.current === merge) externalMergeRef.current = null;
-    };
-  }, [bumpMediaRev, commitBlocks, commitEdges, externalMergeRef, pageId]);
-
-  useEffect(() => {
-    return registerDirtyGuard({
-      viewId,
-      isDirty: () => dirtyRef.current || imports.current.size > 0 || recorderRef.current.recording,
-      getTitle: () => pageTitleRef.current,
-      save: async () => {
-        if (recorderRef.current.recording && !(await recorderRef.current.finish())) return false;
-        return flushAfterImports();
-      },
-      discard: async () => {
-        if (recorderRef.current.recording) recorderRef.current.discard();
-        if (saveTimerRef.current !== null) {
-          window.clearTimeout(saveTimerRef.current);
-          saveTimerRef.current = null;
-        }
-        dirtyRef.current = false;
-        notifyDirtyGuardChanged();
-        return () => {
-          if (!dirtyRef.current) scheduleSave();
-        };
-      },
-    });
-  }, [flushAfterImports, scheduleSave, viewId]);
+  const {
+    normalizedSearchQuery,
+    searchMatches,
+    searchMatchIdSet,
+    searchMatchEdgeIdSet,
+    activeSearchBlockId,
+    activeSearchEdgeId,
+    revealTableCell,
+    focusSearchMatch,
+  } = useCanvasSearchAndLifecycle({
+    viewId,
+    pageId,
+    blocks,
+    edges,
+    blockMap,
+    stageSize,
+    selectedBlockIds,
+    searchOpen,
+    searchQuery,
+    searchIndex,
+    focusBlockRequest,
+    flushRef,
+    externalMergeRef,
+    stageRef,
+    worldRef,
+    searchInputRef,
+    latestSnapshotRef,
+    blocksRef,
+    edgesRef,
+    viewportRef,
+    lastSavedRef,
+    dirtyRef,
+    inFlight,
+    saveTimerRef,
+    imports,
+    recorderRef,
+    historyRef,
+    ephemeralTextBlockIdRef,
+    ephemeralExpandedFrameRef,
+    ephemeralLinkBlockIdRef,
+    userGrowBlockIdsRef,
+    coalescedGrowSnapshotBlockRef,
+    activeAnchorRef,
+    pageTitleRef,
+    commitBlocks,
+    commitEdges,
+    commitViewport,
+    setSelectedBlockIds,
+    setSelectedEdgeId,
+    setEditingBlockId,
+    setSaveState,
+    setHistoryVersion,
+    setSearchIndex,
+    bumpMediaRev,
+    scheduleSave,
+    scheduleViewportSave,
+    flushSave,
+    flushAfterImports,
+    panBy,
+    shiftIntoView,
+  });
 
   useEffect(() => {
     if (!titleEditing) return;
@@ -1632,8 +996,14 @@ export function CanvasViewportStage({
     return added ? visible.sort((a, b) => spatialRef.current.compare(a, b)) : visible;
   }, [capturing, indexedBlocks, editingBlockId, playingMediaIds, visibleWorldRect]);
 
-  const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
-  // Precompute conservative world-space bounds only when blocks or edges change (never on pan/zoom).
+  const connectedBlockIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const ed of edges) {
+      ids.add(ed.from_block_id);
+      ids.add(ed.to_block_id);
+    }
+    return ids;
+  }, [edges]);
   const edgeBoundsEntries = useMemo(() => {
     const out: Array<{ edge: CanvasEdgeDto; bounds: ReturnType<typeof edgeWorldBounds> }> = [];
     for (const edge of edges) {
@@ -1644,59 +1014,7 @@ export function CanvasViewportStage({
     }
     return out;
   }, [blockMap, edges]);
-  const connectedBlockIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const ed of edges) {
-      ids.add(ed.from_block_id);
-      ids.add(ed.to_block_id);
-    }
-    return ids;
-  }, [edges]);
-  const normalizedSearchQuery = searchQuery.trim().toLowerCase();
-  const searchMatches = useMemo(() => {
-    if (!normalizedSearchQuery) {
-      return [] as Array<
-        { kind: 'block'; id: string; block: CanvasBlockDto } |
-        { kind: 'edge'; id: string; edge: CanvasEdgeDto }
-      >;
-    }
-    const matches = new Set(
-      blocks.filter((b) => extractBlockSearchText(b).includes(normalizedSearchQuery)),
-    );
-    // Order the whole page: a match keeps its place even when its frame does not match.
-    const blockHits = matches.size
-      ? readingOrder(blocks)
-          .filter((b) => matches.has(b))
-          .map((block) => ({ kind: 'block' as const, id: block.id, block }))
-      : [];
-    const edgeHits = edges
-      .filter(
-        (ed) =>
-          (ed.label ?? '').toLowerCase().includes(normalizedSearchQuery) &&
-          blockMap.has(ed.from_block_id) &&
-          blockMap.has(ed.to_block_id),
-      )
-      .map((edge) => ({ kind: 'edge' as const, id: edge.id, edge }));
-    return [...blockHits, ...edgeHits];
-  }, [blockMap, blocks, edges, normalizedSearchQuery]);
-  const searchMatchIdSet = useMemo(() => {
-    const ids = new Set<string>();
-    for (const m of searchMatches) {
-      if (m.kind === 'block') ids.add(m.id);
-    }
-    return ids.size ? ids : null;
-  }, [searchMatches]);
-  const searchMatchEdgeIdSet = useMemo(() => {
-    const ids = new Set<string>();
-    for (const m of searchMatches) {
-      if (m.kind === 'edge') ids.add(m.id);
-    }
-    return ids.size ? ids : null;
-  }, [searchMatches]);
-  const activeSearchMatch =
-    searchMatches.length > 0 ? searchMatches[searchIndex % searchMatches.length] ?? null : null;
-  const activeSearchBlockId = activeSearchMatch?.kind === 'block' ? activeSearchMatch.id : null;
-  const activeSearchEdgeId = activeSearchMatch?.kind === 'edge' ? activeSearchMatch.id : null;
+
   const visibleEdges = useMemo(() => {
     if (capturing) return edges;
     const reconnectingId = edgePreview?.reconnectEdgeId ?? null;
@@ -1808,111 +1126,52 @@ export function CanvasViewportStage({
     }
   }, [i18n.language, pageSnapshot.page.updated_at]);
 
-  const pendingTextCenter = useRef<string | null>(null);
-  const focusSearchBlock = useCallback((target: CanvasBlockDto) => {
-    // The page can mount with a search target before ResizeObserver reports its size.
-    const w = stageRef.current?.clientWidth || stageSize.w;
-    const h = stageRef.current?.clientHeight || stageSize.h;
-    pendingTextCenter.current = target.block_type === 'text' ? target.id : null;
-    setSelectedBlockIds(new Set([target.id]));
-    setSelectedEdgeId(null);
-    commitViewport((vp) => ({
-      ...vp,
-      x: w / 2 - (target.x + target.w / 2) * vp.zoom,
-      y: h / 2 - (target.y + target.h / 2) * vp.zoom,
-    }));
-    scheduleViewportSave();
-  }, [commitViewport, scheduleViewportSave, stageSize.h, stageSize.w]);
-
-  const revealTableCell = (cell: HTMLElement) => {
-    const rect = cell.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const toolbar = cell
-      .closest('[data-testid="canvas-block-table"]')
-      ?.querySelector('[data-canvas-table-toolbar]')
-      ?.getBoundingClientRect();
-    panBy(shiftIntoView(rect, toolbar?.height ? toolbar : undefined));
-  };
-
-  // A text block can be shorter or taller than its stored box. Measure it once,
-  // after the jump has brought even a previously culled block into the DOM.
-  useLayoutEffect(() => {
-    const id = pendingTextCenter.current;
-    if (!id) return;
-    pendingTextCenter.current = null;
-    const stage = stageRef.current;
-    const world = worldRef.current;
-    if (!stage || !world) return;
-    const el = Array.from(world.children).find((node) => node.getAttribute('data-block-id') === id);
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const area = stage.getBoundingClientRect();
-    const dy = area.top + area.height / 2 - rect.top - rect.height / 2;
-    if (rect.height && Math.abs(dy) >= 1) commitViewport((vp) => ({ ...vp, y: vp.y + dy }));
-  }, [selectedBlockIds]);
-
-  // Apply after page initialization, which restores its previously saved viewport.
-  const lastFocusSeqRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!focusBlockRequest || focusBlockRequest.pageId !== pageId) return;
-    if (lastFocusSeqRef.current === focusBlockRequest.seq) return;
-    const target = blockMap.get(focusBlockRequest.blockId);
-    if (!target) return;
-    lastFocusSeqRef.current = focusBlockRequest.seq;
-    focusSearchBlock(target);
-  }, [blockMap, focusBlockRequest, focusSearchBlock, pageId]);
-
-  const focusSearchMatch = useCallback(
-    (targetIdx: number) => {
-      if (searchMatches.length === 0) return;
-      const wrapped = ((targetIdx % searchMatches.length) + searchMatches.length) % searchMatches.length;
-      const target = searchMatches[wrapped];
-      if (!target) return;
-      setSearchIndex(wrapped);
-      if (target.kind === 'block') {
-        focusSearchBlock(target.block);
-        return;
-      }
-      const from = blockMap.get(target.edge.from_block_id);
-      const to = blockMap.get(target.edge.to_block_id);
-      if (!from || !to) return;
-      const style = parseEdgeStyle(target.edge.style_json);
-      const { midX, midY } = buildEdgePath(
-        portPoint(from, target.edge.from_port),
-        portPoint(to, target.edge.to_port),
-        style.curve ?? 'bezier',
-        target.edge.from_port,
-        target.edge.to_port,
-      );
-      setEditingBlockId(null);
-      setSelectedBlockIds(new Set());
-      setSelectedEdgeId(target.edge.id);
-      commitViewport((vp) => ({
-        ...vp,
-        x: stageSize.w / 2 - midX * vp.zoom,
-        y: stageSize.h / 2 - midY * vp.zoom,
-      }));
-      scheduleViewportSave();
-    },
-    [blockMap, commitViewport, focusSearchBlock, scheduleViewportSave, searchMatches, stageSize.h, stageSize.w],
-  );
-
-  useEffect(() => {
-    if (!searchOpen) return;
-    searchInputRef.current?.focus({ preventScroll: true });
-    searchInputRef.current?.select();
-  }, [searchOpen]);
-
-  useEffect(() => {
-    if (!searchOpen || !normalizedSearchQuery) return;
-    if (searchMatches.length === 0) {
-      setSearchIndex(0);
-      return;
-    }
-    focusSearchMatch(0);
-    // Focus match 0 only when the query changes; manual next/prev controls searchIndex.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchOpen, normalizedSearchQuery]);
+  const {
+    runCanvasUndo,
+    runCanvasRedo,
+    handleUndo,
+    handleRedo,
+    deleteBlocks,
+    deleteSelection,
+    zoomAt,
+    fitView,
+    zoomToSelection,
+    movableIds,
+    alignSelectedBlocks,
+    duplicateBlocks,
+    duplicateSelection,
+  } = useCanvasHistoryAndAlign({
+    pageId,
+    stageSize,
+    blocksRef,
+    edgesRef,
+    viewportRef,
+    historyRef,
+    userGrowBlockIdsRef,
+    coalescedGrowSnapshotBlockRef,
+    ephemeralTextBlockIdRef,
+    ephemeralLinkBlockIdRef,
+    ephemeralExpandedFrameRef,
+    activeTextEditorRef,
+    activeTableUndoRef,
+    selectedBlockIds,
+    selectedEdgeId,
+    selectedEdge,
+    blockMap,
+    editingBlockId,
+    restoreEphemeralFrame,
+    commitBlocks,
+    commitEdges,
+    commitViewport,
+    setSelectedBlockIds,
+    setSelectedEdgeId,
+    setEditingBlockId,
+    setHistoryVersion,
+    pushHistory,
+    scheduleSave,
+    scheduleViewportSave,
+    insertClip,
+  });
 
   // Layer 1: viewport-sized <canvas> dot grid, marquee box, and snap guides.
   useEffect(() => {
@@ -1921,140 +1180,6 @@ export function CanvasViewportStage({
     paintCanvasBackground(canvas, { stageSize, viewport, paperStyle, spaceGuide, guides, marquee });
     // The colors are read from the page, so a new theme has to draw it again.
   }, [guides, marquee, paperStyle, spaceGuide, theme, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
-
-  const screenToWorld = useCallback(
-    (clientX: number, clientY: number) => {
-      const rect = stageRef.current?.getBoundingClientRect();
-      const sx = clientX - (rect?.left ?? 0);
-      const sy = clientY - (rect?.top ?? 0);
-      return {
-        sx,
-        sy,
-        wx: (sx - viewportRef.current.x) / viewportRef.current.zoom,
-        wy: (sy - viewportRef.current.y) / viewportRef.current.zoom,
-      };
-    },
-    [],
-  );
-
-  const canvasSnapshotsEqual = useCallback(
-    (
-      a: { blocks: CanvasBlockDto[]; edges: CanvasEdgeDto[] },
-      b: { blocks: CanvasBlockDto[]; edges: CanvasEdgeDto[] },
-    ): boolean => {
-      if (a.blocks.length !== b.blocks.length || a.edges.length !== b.edges.length) {
-        return false;
-      }
-      for (let i = 0; i < a.blocks.length; i += 1) {
-        const ba = a.blocks[i]!;
-        const bb = b.blocks[i]!;
-        if (blockEqual(ba, bb)) continue;
-        if (
-          ba.block_type === 'text' &&
-          bb.block_type === 'text' &&
-          blockEqual({ ...ba, payload_json: bb.payload_json }, bb) &&
-          JSON.stringify(parseTextPayload(ba.payload_json)) ===
-            JSON.stringify(parseTextPayload(bb.payload_json))
-        ) {
-          continue;
-        }
-        return false;
-      }
-      return a.edges.every((ed, i) => edgeEqual(ed, b.edges[i]!));
-    },
-    [],
-  );
-
-  const runCanvasUndo = useCallback(() => {
-    const ephemId = ephemeralTextBlockIdRef.current;
-    const ephemLinkId = ephemeralLinkBlockIdRef.current;
-    let effectiveBlocks = blocksRef.current;
-    let discardedEphem = false;
-    if (ephemId) {
-      const ephemBlock = effectiveBlocks.find((b) => b.id === ephemId);
-      if (ephemBlock && ephemBlock.block_type === 'text') {
-        if (isBlankNote(ephemBlock.payload_json)) {
-          effectiveBlocks = restoreEphemeralFrame(
-            effectiveBlocks.filter((b) => b.id !== ephemId),
-            ephemId,
-          );
-          ephemeralTextBlockIdRef.current = null;
-          if (ephemeralExpandedFrameRef.current?.blockId === ephemId) {
-            ephemeralExpandedFrameRef.current = null;
-          }
-          discardedEphem = true;
-        }
-      }
-    }
-    if (ephemLinkId) {
-      const ephemLink = effectiveBlocks.find((b) => b.id === ephemLinkId);
-      if (ephemLink && ephemLink.block_type === 'link') {
-        const lp = parseLinkPayload(ephemLink.payload_json);
-        if (!lp.url.trim() && !lp.title?.trim() && !lp.note?.trim()) {
-          effectiveBlocks = effectiveBlocks.filter((b) => b.id !== ephemLinkId);
-          ephemeralLinkBlockIdRef.current = null;
-          discardedEphem = true;
-        }
-      }
-    }
-    const current = { blocks: effectiveBlocks, edges: edgesRef.current };
-    const prev = historyRef.current.undoDifferent(
-      current,
-      (a, b) => canvasSnapshotsEqual(a, b),
-    );
-    if (!prev) {
-      if (discardedEphem) {
-        setEditingBlockId(null);
-        commitBlocks(effectiveBlocks);
-        setSelectedBlockIds(new Set());
-        setSelectedEdgeId(null);
-      }
-      return;
-    }
-    userGrowBlockIdsRef.current.clear();
-    coalescedGrowSnapshotBlockRef.current = null;
-    ephemeralExpandedFrameRef.current = null;
-    setEditingBlockId(null);
-    commitBlocks(prev.blocks);
-    commitEdges(prev.edges);
-    setSelectedBlockIds(new Set());
-    setSelectedEdgeId(null);
-    setHistoryVersion((v) => v + 1);
-    scheduleSave();
-  }, [canvasSnapshotsEqual, commitBlocks, commitEdges, restoreEphemeralFrame, scheduleSave]);
-
-  const runCanvasRedo = useCallback(() => {
-    const current = { blocks: blocksRef.current, edges: edgesRef.current };
-    const next = historyRef.current.redoDifferent(
-      current,
-      (a, b) => canvasSnapshotsEqual(a, b),
-    );
-    if (!next) return;
-    userGrowBlockIdsRef.current.clear();
-    coalescedGrowSnapshotBlockRef.current = null;
-    ephemeralExpandedFrameRef.current = null;
-    setEditingBlockId(null);
-    commitBlocks(next.blocks);
-    commitEdges(next.edges);
-    setSelectedBlockIds(new Set());
-    setSelectedEdgeId(null);
-    setHistoryVersion((v) => v + 1);
-    scheduleSave();
-  }, [canvasSnapshotsEqual, commitBlocks, commitEdges, scheduleSave]);
-
-  const handleUndo = useCallback(() => {
-    if (editingBlockId && (activeTextEditorRef.current ?? activeTableUndoRef.current)?.undo()) {
-      return;
-    }
-    runCanvasUndo();
-  }, [editingBlockId, runCanvasUndo]);
-
-  const handleRedo = useCallback(() => {
-    if (editingBlockId && (activeTextEditorRef.current ?? activeTableUndoRef.current)?.redo()) {
-      return;
-    }
-    runCanvasRedo();
-  }, [editingBlockId, runCanvasRedo]);
 
   const createTextBlockAt = useCallback(
     (
@@ -2117,182 +1242,6 @@ export function CanvasViewportStage({
     const pos = resolveInsertPosition(DEFAULT_TEXT_SPAWN_WIDTH, 44);
     createTextBlockAt(pos.wx, pos.wy, undefined, { ephemeral: true, added: true });
   }, [createTextBlockAt, discardEphemeralBlockIfEmpty, resolveInsertPosition, selectedBlockIds]);
-
-  /** Removes the given blocks and their connectors. Locked blocks stay, and stay selected. */
-  const deleteBlocks = useCallback(
-    (ids: ReadonlySet<string>) => {
-      const unlockedIds = new Set(
-        blocksRef.current
-          .filter((b) => ids.has(b.id) && !isBlockLocked(b.payload_json))
-          .map((b) => b.id),
-      );
-      if (unlockedIds.size === 0) return;
-      pushHistory();
-      commitBlocks((prev) => prev.filter((b) => !unlockedIds.has(b.id)));
-      commitEdges((prev) =>
-        prev.filter((e) => !unlockedIds.has(e.from_block_id) && !unlockedIds.has(e.to_block_id)),
-      );
-      setSelectedBlockIds((prev) => {
-        const next = new Set(prev);
-        for (const id of unlockedIds) next.delete(id);
-        return next;
-      });
-      if (editingBlockId && unlockedIds.has(editingBlockId)) setEditingBlockId(null);
-      scheduleSave();
-    },
-    [commitBlocks, commitEdges, editingBlockId, pushHistory, scheduleSave],
-  );
-
-  const deleteSelection = useCallback(() => {
-    if (selectedEdgeId) {
-      pushHistory();
-      commitEdges((prev) => prev.filter((e) => e.id !== selectedEdgeId));
-      setSelectedEdgeId(null);
-      scheduleSave();
-      return;
-    }
-    deleteBlocks(selectedBlockIds);
-  }, [commitEdges, deleteBlocks, pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
-
-  const zoomAt = useCallback(
-    (target: number | ((current: number) => number), anchorSx?: number, anchorSy?: number) => {
-      const vp = viewportRef.current;
-      const nextZoom = clampZoom(typeof target === 'number' ? target : target(vp.zoom));
-      if (Math.abs(nextZoom - vp.zoom) < 1e-6) return;
-      const sx = anchorSx ?? stageSize.w / 2;
-      const sy = anchorSy ?? stageSize.h / 2;
-      const wx = (sx - vp.x) / vp.zoom;
-      const wy = (sy - vp.y) / vp.zoom;
-      commitViewport({ x: sx - wx * nextZoom, y: sy - wy * nextZoom, zoom: nextZoom });
-      scheduleViewportSave();
-    },
-    [commitViewport, scheduleViewportSave, stageSize.h, stageSize.w],
-  );
-
-  /** Shows all the given blocks, centred and as large as fits. */
-  const fitBlocks = useCallback(
-    (targets: readonly CanvasBlockDto[]) => {
-      const bounds = boundsOf(targets);
-      if (!bounds) return;
-      const bw = Math.max(100, bounds.w + 120);
-      const bh = Math.max(100, bounds.h + 120);
-      const zoom = clampZoom(Math.min(stageSize.w / bw, stageSize.h / bh, 1.5));
-      commitViewport({
-        x: (stageSize.w - bounds.w * zoom) / 2 - bounds.x * zoom,
-        y: (stageSize.h - bounds.h * zoom) / 2 - bounds.y * zoom,
-        zoom,
-      });
-      scheduleViewportSave();
-    },
-    [commitViewport, scheduleViewportSave, stageSize.h, stageSize.w],
-  );
-
-  const fitView = useCallback(() => {
-    if (blocksRef.current.length > 0) {
-      fitBlocks(blocksRef.current);
-      return;
-    }
-    commitViewport({ x: 0, y: 0, zoom: 1 });
-    scheduleViewportSave();
-  }, [commitViewport, fitBlocks, scheduleViewportSave]);
-
-  const zoomToSelection = useCallback(() => {
-    if (selectedBlockIds.size > 0) {
-      fitBlocks(blocksRef.current.filter((b) => selectedBlockIds.has(b.id)));
-      return;
-    }
-    if (selectedEdge) {
-      const from = blockMap.get(selectedEdge.from_block_id);
-      const to = blockMap.get(selectedEdge.to_block_id);
-      if (from && to) fitBlocks([from, to]);
-    }
-  }, [blockMap, fitBlocks, selectedBlockIds, selectedEdge]);
-
-  /** The unlocked blocks among `ids`, with the unlocked contents of the frames among them. */
-  const movableIds = useCallback((ids: ReadonlySet<string>): Set<string> => {
-    const unlocked = blocksRef.current.filter((b) => !isBlockLocked(b.payload_json));
-    return withFrameContents(
-      new Set(unlocked.filter((b) => ids.has(b.id)).map((b) => b.id)),
-      unlocked,
-    );
-  }, []);
-
-  const alignSelectedBlocks = useCallback(
-    (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist_h' | 'dist_v') => {
-      if (selectedBlockIds.size < 2) return;
-      const sel = blocksRef.current.filter(
-        (b) => selectedBlockIds.has(b.id) && !isBlockLocked(b.payload_json),
-      );
-      if (sel.length < 2) return;
-      const now = Date.now();
-      const nextPos = new Map<string, { x: number; y: number }>();
-
-      if (mode === 'left') {
-        const minX = Math.min(...sel.map((b) => b.x));
-        for (const b of sel) nextPos.set(b.id, { x: minX, y: b.y });
-      } else if (mode === 'center') {
-        const avgCx = sel.reduce((sum, b) => sum + b.x + b.w / 2, 0) / sel.length;
-        for (const b of sel) nextPos.set(b.id, { x: Math.round(avgCx - b.w / 2), y: b.y });
-      } else if (mode === 'right') {
-        const maxRight = Math.max(...sel.map((b) => b.x + b.w));
-        for (const b of sel) nextPos.set(b.id, { x: maxRight - b.w, y: b.y });
-      } else if (mode === 'top') {
-        const minY = Math.min(...sel.map((b) => b.y));
-        for (const b of sel) nextPos.set(b.id, { x: b.x, y: minY });
-      } else if (mode === 'middle') {
-        const avgCy = sel.reduce((sum, b) => sum + b.y + b.h / 2, 0) / sel.length;
-        for (const b of sel) nextPos.set(b.id, { x: b.x, y: Math.round(avgCy - b.h / 2) });
-      } else if (mode === 'bottom') {
-        const maxBottom = Math.max(...sel.map((b) => b.y + b.h));
-        for (const b of sel) nextPos.set(b.id, { x: b.x, y: maxBottom - b.h });
-      } else if (mode === 'dist_h' && sel.length >= 3) {
-        const sorted = [...sel].sort((a, b) => a.x - b.x);
-        const first = sorted[0]!;
-        const last = sorted[sorted.length - 1]!;
-        const span = last.x + last.w - first.x;
-        const totalW = sorted.reduce((s, b) => s + b.w, 0);
-        const gap = (span - totalW) / (sorted.length - 1);
-        let cursor = first.x;
-        for (const b of sorted) {
-          nextPos.set(b.id, { x: Math.round(cursor), y: b.y });
-          cursor += b.w + gap;
-        }
-      } else if (mode === 'dist_v' && sel.length >= 3) {
-        const sorted = [...sel].sort((a, b) => a.y - b.y);
-        const first = sorted[0]!;
-        const last = sorted[sorted.length - 1]!;
-        const span = last.y + last.h - first.y;
-        const totalH = sorted.reduce((s, b) => s + b.h, 0);
-        const gap = (span - totalH) / (sorted.length - 1);
-        let cursor = first.y;
-        for (const b of sorted) {
-          nextPos.set(b.id, { x: b.x, y: Math.round(cursor) });
-          cursor += b.h + gap;
-        }
-      }
-
-      if (nextPos.size === 0) return;
-      // What lies in an aligned frame follows it, unless it was aligned itself.
-      for (const frame of sel) {
-        const to = nextPos.get(frame.id);
-        if (!to) continue;
-        for (const id of movableIds(new Set([frame.id]))) {
-          const inner = blocksRef.current.find((b) => b.id === id);
-          if (!inner || nextPos.has(id) || selectedBlockIds.has(id)) continue;
-          nextPos.set(id, { x: inner.x + to.x - frame.x, y: inner.y + to.y - frame.y });
-        }
-      }
-      pushHistory();
-      commitBlocks((prev) =>
-        prev.map((b) => {
-          const p = nextPos.get(b.id);
-          return p ? { ...b, x: p.x, y: p.y, updated_at: now } : b;
-        }),
-      );
-      scheduleSave();
-    },
-    [commitBlocks, movableIds, pushHistory, scheduleSave, selectedBlockIds],
-  );
 
   const {
     handleStageMouseDown,
@@ -2395,98 +1344,76 @@ export function CanvasViewportStage({
     [insertBlock],
   );
 
-  const pasteStyle = (ids: ReadonlySet<string>) => {
-    const next = new Map<string, string>();
-    for (const b of blocksRef.current) {
-      if (!ids.has(b.id) || isBlockLocked(b.payload_json)) continue;
-      const payload = applyCopiedStyle(b);
-      if (payload && payload !== b.payload_json) next.set(b.id, payload);
-    }
-    if (next.size === 0) return;
-    pushHistory();
-    const now = Date.now();
-    commitBlocks((prev) =>
-      prev.map((b) =>
-        next.has(b.id) ? { ...b, payload_json: next.get(b.id)!, updated_at: now } : b,
-      ),
-    );
-    scheduleSave();
-  };
-
-  /** Runs the browser's own copy or cut, which lands in `handleCopy`. */
-  const copyFromMenu = (command: 'copy' | 'cut') => {
-    rootRef.current?.focus({ preventScroll: true });
-    if (!document.execCommand(command)) setNoticeError(t('notes.copy_failed'));
-  };
-
-  /** Pastes text as a link card, a table or a note. `html` tells copied cells from other text. */
-  const pasteText = (raw: string, html: string, position?: { wx: number; wy: number }, replaceSpot = false) => {
-    const text = raw.replace(/\r\n?/g, '\n');
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    const link = /^https?:\/\/\S+$/i.test(trimmed) && isSafeExternalHttpUrl(trimmed);
-    const rows = link ? null : copiedTable(html, text);
-    if (text.length > MAX_CANVAS_PAYLOAD_BYTES) {
-      setNoticeError(t('notes.text_too_large'));
-      return;
-    }
-    const rich = !link && !rows ? htmlToDoc(html) : null;
-    const doc = rich ?? (looksLikeMarkdown(text) ? markdownToDoc(text) : textToDoc(text));
-    const payload = link ? { url: trimmed, title: '', note: '' } : rows ? { rows } : newTextPayload(doc);
-    if (!fitsCanvasPayload(JSON.stringify(payload))) {
-      setNoticeError(t('notes.text_too_large'));
-      return;
-    }
-    setNoticeError(null);
-    const w = link
-      ? 280
-      : rows
-        ? Math.max(240, Math.min(960, rows[0]!.length * 120))
-        : rich || text.length > 60 || text.includes('\n')
-          ? 460
-          : 320;
-    const h = link
-      ? 120
-      : rows
-        ? rows.length * 34
-        : Math.max(48, Math.min(360, Math.min(16, doc.content.length) * 22 + 24));
-    const spot = replaceSpot ? discardEphemeralBlockIfEmpty() : null;
-    if (spot) setEditingBlockId(null);
-    const base = position ?? spot ?? resolveInsertPosition(w, h, { preferCursor: true });
-    if (!link && !rows) {
-      const frame = enclosingFrameAt(base.wx, base.wy, blocksRef.current);
-      const placed = placeTextBoxWithoutOverlap(base.wx, base.wy, h, blocksRef.current, {
-        defaultW: w,
-        enclosingFrame: frame,
-        snap: true,
-      });
-      const newId = insertBlock('text', payload, {
-        wx: placed.x,
-        wy: placed.y,
-        w: placed.w,
-        h,
-        reveal: true,
-      });
-      if (frame && !isBlockLocked(frame.payload_json)) {
-        const neededH =
-          Math.ceil((placed.y + h + FRAME_INNER_PAD - frame.y) / SNAP_GRID) * SNAP_GRID;
-        if (neededH > frame.h) {
-          const now = Date.now();
-          commitBlocks((prev) =>
-            prev.map((b) => (b.id === frame.id ? { ...b, h: neededH, updated_at: now } : b)),
-          );
-        }
-      }
-      markUserGrowBlock(newId);
-      coalescedGrowSnapshotBlockRef.current = newId;
-      return;
-    }
-    const newId = insertBlock(link ? 'link' : 'table', payload, { ...base, w, h, reveal: true });
-    if (rows) {
-      markUserGrowBlock(newId);
-      coalescedGrowSnapshotBlockRef.current = newId;
-    }
-  };
+  const {
+    pasteStyle,
+    copyFromMenu,
+    pasteText,
+    handlePaste,
+    handleCopy,
+    handleKeyDown,
+    handleKeyUp,
+  } = useCanvasClipboardAndKeyboard({
+    pageId,
+    stageSize,
+    toolMode,
+    editingBlockId,
+    selectedBlockIds,
+    selectedEdgeId,
+    connectedBlockIds,
+    pendingLargeMedia,
+    lightboxOpen: Boolean(lightbox),
+    rootRef,
+    stageRef,
+    searchInputRef,
+    titleInputRef,
+    blocksRef,
+    edgesRef,
+    viewportRef,
+    historyRef,
+    dragRef,
+    nudgeRef,
+    wheelGesture,
+    ephemeralTextBlockIdRef,
+    coalescedGrowSnapshotBlockRef,
+    handleStageMouseMoveRef,
+    t,
+    commitBlocks,
+    commitViewport,
+    setSelectedBlockIds,
+    setSelectedEdgeId,
+    setEditingBlockId,
+    setToolMode,
+    setSpaceGuide,
+    setSpacePressed,
+    setSearchOpen,
+    setNoticeError,
+    closeLightbox: () => setLightbox(null),
+    dismissPendingLargeMedia,
+    pushHistory,
+    scheduleSave,
+    scheduleViewportSave,
+    flushSave,
+    cancelActiveDrag,
+    discardEphemeralBlockIfEmpty,
+    resolveInsertPosition,
+    capturePastePositionForMedia,
+    markUserGrowBlock,
+    insertBlock,
+    trackImport,
+    startBatch,
+    ingestRawMediaBlob,
+    insertClip,
+    movableIds,
+    zoomAt,
+    fitView,
+    zoomToSelection,
+    addFrame,
+    handleUndo,
+    handleRedo,
+    duplicateSelection,
+    deleteBlocks,
+    deleteSelection,
+  });
 
   const handleStageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     openCanvasStageContextMenu(e, {
@@ -2521,471 +1448,6 @@ export function CanvasViewportStage({
       insertBlock: insertBlock as never,
       handleImportPickedFiles,
     });
-  };
-
-  // Native non-passive wheel listener so Ctrl+Wheel reliably blocks WebView2 page zoom
-  // and Shift+Wheel pans horizontally.
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement | null)?.closest?.('[data-canvas-ui-overlay="true"]')) {
-        return;
-      }
-      const modeScale =
-        e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(240, stageSize.h) : 1;
-      const dx = e.deltaX * modeScale;
-      const dy = e.deltaY * modeScale;
-      const drag = dragRef.current;
-      if (drag?.kind === 'pan') {
-        e.preventDefault();
-        return;
-      }
-      // What is being dragged stays under the mouse while the page moves.
-      const follow = () => {
-        if (drag?.pointer) handleStageMouseMoveRef.current(drag.pointer);
-      };
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        const rect = el.getBoundingClientRect();
-        const sx = e.clientX - rect.left;
-        const sy = e.clientY - rect.top;
-        zoomAt((zoom) => zoom * wheelZoomFactor(dy), sx, sy);
-        follow();
-        return;
-      }
-      // A gesture stays with what it began on. Otherwise panning across a long card would get
-      // stuck in it, and reaching the end of a card would throw the page away.
-      const now = performance.now();
-      const gesture = wheelGesture.current;
-      const target = e.target instanceof Element ? e.target : null;
-      const sideways = e.shiftKey && Math.abs(dx) < 0.5;
-      const continues = now - gesture.at < WHEEL_GESTURE_MS && (!gesture.scroller || gesture.scroller.contains(target));
-      if (!continues) gesture.scroller = scrollerUnder(target, el, sideways ? dy : dx, sideways ? 0 : dy);
-      gesture.at = now;
-      if (gesture.scroller && !drag) return;
-      if (e.shiftKey && Math.abs(dx) < 0.5 && dy !== 0) {
-        e.preventDefault();
-        commitViewport((vp) => ({
-          ...vp,
-          x: vp.x - dy,
-        }));
-        scheduleViewportSave();
-      } else {
-        e.preventDefault();
-        commitViewport((vp) => ({
-          ...vp,
-          x: vp.x - dx,
-          y: vp.y - dy,
-        }));
-        scheduleViewportSave();
-      }
-      follow();
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [commitViewport, scheduleViewportSave, stageSize.h, zoomAt]);
-
-  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement | null;
-    if (ownsMediaKeys(target)) return;
-    if (
-      target === searchInputRef.current ||
-      target === titleInputRef.current ||
-      target?.tagName === 'INPUT' ||
-      target?.tagName === 'TEXTAREA' ||
-      Boolean(target?.closest?.('[data-canvas-ui-overlay="true"]'))
-    ) {
-      return;
-    }
-    const inEditable = isEditableTargetElement(target);
-    const images = pastedImages(e.clipboardData);
-    if (images.length > 0) {
-      e.preventDefault();
-      const at = capturePastePositionForMedia();
-      trackImport((async () => {
-        const batch = startBatch(at, images.length);
-        for (const image of images) {
-          const bytes = new Uint8Array(await image.arrayBuffer());
-          const dims = await probeImageDimensions(bytes, image.type);
-          const box = dims ? fitImageInitialBox(dims.w, dims.h) : { w: 360, h: 240 };
-          await ingestRawMediaBlob(bytes, image.type, image.name || 'image.png', batch, {
-            w: box.w,
-            h: box.h,
-            naturalWidth: dims?.w,
-            naturalHeight: dims?.h,
-          });
-        }
-      })());
-      return;
-    }
-    const typingInEmptySpot =
-      editingBlockId !== null && editingBlockId === ephemeralTextBlockIdRef.current;
-    if (!inEditable || typingInEmptySpot) {
-      const raw = e.clipboardData?.getData(CANVAS_CLIP_MIME) ?? '';
-      const clip = parseClip(raw);
-      if (raw && !clip) {
-        e.preventDefault();
-        setNoticeError(t('notes.clip_rejected'));
-        return;
-      }
-      const size = clip && boundsOf(clip.blocks);
-      if (clip && size) {
-        e.preventDefault();
-        const spot = typingInEmptySpot ? discardEphemeralBlockIfEmpty() : null;
-        if (spot) setEditingBlockId(null);
-        trackImport(insertClip(clip, spot ?? resolveInsertPosition(size.w, size.h, { preferCursor: true })));
-        return;
-      }
-      const text = e.clipboardData?.getData('text/plain');
-      if (!text) return;
-      e.preventDefault();
-      pasteText(text, e.clipboardData.getData('text/html'), undefined, typingInEmptySpot);
-    }
-  };
-
-  // Hot-rebind open canvas blocks via envelope fields only (payload_json stays opaque & untouched).
-  useEffect(() => {
-    return subscribeResourceMutated((evt) => {
-      if (evt.kind === 'renamed' || evt.kind === 'moved') {
-        if (!evt.target_uri) return;
-        const rewriteBlock = (b: CanvasBlockDto): CanvasBlockDto => {
-          if (!b.source_uri) return b;
-          const nextSource = relocateUriOnMutation(
-            b.source_uri,
-            evt.uri,
-            evt.target_uri!,
-            evt.is_dir,
-          );
-          if (!nextSource || nextSource === b.source_uri) return b;
-          return { ...b, source_uri: nextSource, source_missing: false };
-        };
-        commitBlocks((prev) => prev.map(rewriteBlock));
-        historyRef.current.mapBlocks(rewriteBlock);
-        const nextSaved = new Map<string, CanvasBlockDto>();
-        for (const [id, b] of lastSavedRef.current.blocks) {
-          nextSaved.set(id, rewriteBlock(b));
-        }
-        lastSavedRef.current.blocks = nextSaved;
-        return;
-      }
-
-      if (evt.kind === 'deleted') {
-        const markMissing = (b: CanvasBlockDto) =>
-          b.source_uri && !hasManagedCopy(b) && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir)
-            ? { ...b, source_missing: true }
-            : b;
-        commitBlocks((prev) => prev.map(markMissing));
-        historyRef.current.mapBlocks(markMissing);
-        const baseline = lastSavedRef.current.blocks;
-        for (const [id, block] of baseline) baseline.set(id, markMissing(block));
-      }
-    });
-  }, [commitBlocks]);
-
-  const importFileUrisAt = useCallback(
-    async (uris: string[], wx: number, wy: number) => {
-      const largeQueue: LargeMedia[] = [];
-      const batch = startBatch({ wx, wy }, uris.length);
-      for (const uri of uris) {
-        if (uri.split(/[?#]/)[0]?.endsWith('/')) {
-          setNoticeError(t('notes.drop_folder_unsupported'));
-          continue;
-        }
-        try {
-          const probe = await notesClient.probeFileUri(uri);
-          const kind = classifyMediaKind(probe.mime, probe.title);
-          if (kind === 'file') {
-            const { type, payload, w, h } = fileBlockContent(probe, null);
-            insertBlock(type, payload, { ...batch.next(w, h), w, h, sourceUri: probe.uri, reveal: true, batch });
-          } else if (
-            (kind === 'audio' || kind === 'video') &&
-            probe.size_bytes > getLargeMediaThresholdBytes()
-          ) {
-            // Keeps its place in the row while the user is asked.
-            largeQueue.push({ probe, batch, pos: batch.next(340, 260) });
-            continue;
-          } else {
-            await ingestFileUriWithMode(probe, 'managed', batch);
-          }
-        } catch {
-          setNoticeError(t('notes.save_failed'));
-        }
-      }
-      if (largeQueue.length > 0) {
-        setPendingLargeMediaQueue((prev) => [...prev, ...largeQueue]);
-      }
-    },
-    [ingestFileUriWithMode, insertBlock, startBatch, t],
-  );
-  importFileUrisAtRef.current = importFileUrisAt;
-
-  useEffect(() => {
-    return registerCanvasOsDropHandler({
-      containsPoint: (clientX, clientY) => {
-        const el = stageRef.current;
-        if (!el) return false;
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return false;
-        return (
-          clientX >= rect.left &&
-          clientX <= rect.right &&
-          clientY >= rect.top &&
-          clientY <= rect.bottom
-        );
-      },
-      handleDrop: (uris, clientX, clientY) => {
-        const { wx, wy } = screenToWorld(clientX, clientY);
-        trackImport(importFileUrisAt(uris, wx, wy));
-      },
-    });
-  }, [importFileUrisAt, screenToWorld, trackImport]);
-
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
-
-    // Browser file fallback. Pointer and native Tauri drops use the registered viewport.
-    const files = e.dataTransfer?.files;
-    if (!files || files.length === 0) return;
-    e.preventDefault();
-    const media = Array.from(files)
-      .map((file) => ({ file, mime: file.type || 'application/octet-stream' }))
-      .filter(({ file, mime }) => classifyMediaKind(mime, file.name) !== 'file');
-    const batch = startBatch({ wx, wy }, media.length);
-    trackImport((async () => {
-      for (const { file, mime } of media) {
-        await ingestRawMediaBlob(new Uint8Array(await file.arrayBuffer()), mime, file.name, batch);
-      }
-    })());
-  };
-
-  /** Adds a clip to the page and selects it. `at` is where its top left corner goes. */
-  const insertClip = useCallback(
-    async (clip: CanvasClip, at: { wx: number; wy: number }) => {
-      pushHistory();
-      const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
-      const copy = instantiateClip(
-        clip,
-        pageId,
-        { wx: Math.round(at.wx), wy: Math.round(at.wy) },
-        maxZ + 1,
-      );
-      blocksRef.current = [...blocksRef.current, ...copy.blocks];
-      edgesRef.current = [...edgesRef.current, ...copy.edges];
-      setBlocks(blocksRef.current);
-      setEdges(edgesRef.current);
-      setSelectedBlockIds(new Set(copy.blocks.map((b) => b.id)));
-      setSelectedEdgeId(null);
-      const added = boundsOf(copy.blocks);
-      if (added) revealBlock(added);
-      scheduleSave();
-      const withMedia = copy.blocks.filter((b) => b.attachment_ids.length > 0).map((b) => b.id);
-      if (clip.pageId === pageId || withMedia.length === 0) return;
-      // A page may only read attachments that its stored blocks use, so media copied from
-      // another page loads once this one is saved. The second try covers a save in progress.
-      if ((await flushSave()) || (await flushSave())) {
-        setReloadedMedia((prev) => new Set([...prev, ...withMedia]));
-      }
-    },
-    [flushSave, pageId, pushHistory, revealBlock, scheduleSave],
-  );
-
-  const duplicateBlocks = useCallback(
-    (ids: ReadonlySet<string>) => {
-      const clip = buildClip(ids, blocksRef.current, edgesRef.current, pageId);
-      const from = clip && boundsOf(clip.blocks);
-      if (clip && from) void insertClip(clip, { wx: from.x + 24, wy: from.y + 24 });
-    },
-    [insertClip, pageId],
-  );
-
-  const handleCopy = (e: React.ClipboardEvent<HTMLDivElement>, cut: boolean) => {
-    if (isEditableTargetElement(e.target) || ownsMediaKeys(e.target) || selectedBlockIds.size === 0) return;
-    const clip = buildClip(selectedBlockIds, blocksRef.current, edgesRef.current, pageId);
-    if (!clip) return;
-    e.preventDefault();
-    try {
-      const raw = serializeClip(clip);
-      if (!raw) {
-        setNoticeError(t('notes.clip_rejected'));
-        return;
-      }
-      const text = clipToText(clip);
-      e.clipboardData.setData(CANVAS_CLIP_MIME, raw);
-      e.clipboardData.setData('text/plain', text);
-      rememberCopy(clip, text);
-    } catch {
-      setNoticeError(t('notes.copy_failed'));
-      return;
-    }
-    if (cut) deleteBlocks(new Set(clip.blocks.map((b) => b.id)));
-  };
-
-  const duplicateSelection = useCallback(
-    () => duplicateBlocks(selectedBlockIds),
-    [duplicateBlocks, selectedBlockIds],
-  );
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (
-      e.defaultPrevented ||
-      e.nativeEvent.isComposing ||
-      e.nativeEvent.keyCode === 229 ||
-      e.key === 'Process' ||
-      ownsMediaKeys(e.target)
-    ) {
-      return;
-    }
-    const target = e.target as HTMLElement | null;
-    const inEditable = isEditableTargetElement(target);
-    if (e.key === 'Escape') {
-      if (cancelActiveDrag()) {
-        e.preventDefault();
-        return;
-      }
-      if (lightbox) {
-        e.preventDefault();
-        setLightbox(null);
-      } else if (pendingLargeMedia) {
-        e.preventDefault();
-        setPendingLargeMediaQueue((prev) => prev.slice(1));
-      } else if (toolMode !== 'select') {
-        e.preventDefault();
-        setToolMode('select');
-        setSpaceGuide(null);
-      } else if (editingBlockId) {
-        e.preventDefault();
-        discardEphemeralBlockIfEmpty(editingBlockId);
-        setEditingBlockId(null);
-      } else if (selectedBlockIds.size > 0 || selectedEdgeId) {
-        e.preventDefault();
-        setSelectedBlockIds(new Set());
-        setSelectedEdgeId(null);
-      }
-      return;
-    }
-    if (e.code === 'Space' && !inEditable) {
-      if (target?.tagName === 'BUTTON') {
-        return;
-      }
-      e.preventDefault();
-      setSpacePressed(true);
-      return;
-    }
-    if (!inEditable && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const k = e.key.toLowerCase();
-      if (e.shiftKey && (e.code === 'Digit1' || e.code === 'Digit2')) {
-        e.preventDefault();
-        if (e.code === 'Digit1') fitView();
-        else zoomToSelection();
-        return;
-      }
-      if (k === 'v') {
-        setToolMode('select');
-        setSpaceGuide(null);
-        return;
-      }
-      if (k === 'h') {
-        setToolMode('pan');
-        setSpaceGuide(null);
-        return;
-      }
-      if (k === 'c') {
-        setToolMode('connect');
-        setSpaceGuide(null);
-        return;
-      }
-    }
-    if ((e.ctrlKey || e.metaKey) && e.altKey && !inEditable && selectedBlockIds.size > 0) {
-      if (e.code === 'KeyC') {
-        const source = blocksRef.current.find((b) => selectedBlockIds.has(b.id) && hasStyle(b));
-        if (source) copyStyle(source, { connected: connectedBlockIds.has(source.id) });
-        e.preventDefault();
-        return;
-      }
-      if (e.code === 'KeyV') {
-        e.preventDefault();
-        pasteStyle(selectedBlockIds);
-        return;
-      }
-    }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-      const k = e.key.toLowerCase();
-      if (k === 'f') {
-        e.preventDefault();
-        setSearchOpen(true);
-        window.requestAnimationFrame(() => {
-          searchInputRef.current?.focus({ preventScroll: true });
-          searchInputRef.current?.select();
-        });
-      } else if ((k === 'z' || e.code === 'KeyZ') && !inEditable) {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if ((k === 'y' || e.code === 'KeyY') && !inEditable) {
-        e.preventDefault();
-        handleRedo();
-      } else if (k === 's') {
-        e.preventDefault();
-        void flushSave();
-      } else if (k === '0' && !inEditable) {
-        e.preventDefault();
-        zoomAt(1);
-      } else if ((k === '=' || k === '+') && !inEditable) {
-        e.preventDefault();
-        zoomAt(viewportRef.current.zoom * 1.2);
-      } else if (k === '-' && !inEditable) {
-        e.preventDefault();
-        zoomAt(viewportRef.current.zoom / 1.2);
-      } else if (k === 'a' && !inEditable) {
-        e.preventDefault();
-        setSelectedBlockIds(new Set(blocksRef.current.map((b) => b.id)));
-        setSelectedEdgeId(null);
-      } else if (k === 'g' && !inEditable && selectedBlockIds.size > 0) {
-        e.preventDefault();
-        addFrame(selectedBlockIds);
-      } else if (k === 'd' && !inEditable && selectedBlockIds.size > 0) {
-        e.preventDefault();
-        duplicateSelection();
-      }
-      return;
-    }
-    if (
-      !inEditable &&
-      selectedBlockIds.size > 0 &&
-      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
-    ) {
-      e.preventDefault();
-      const step = e.shiftKey ? 24 : 8;
-      const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
-      const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
-      const moving = movableIds(selectedBlockIds);
-      if (moving.size === 0) return;
-      // Holding a key moves many small steps. Undo takes them back together.
-      const history = historyRef.current;
-      const last = nudgeRef.current;
-      const now = Date.now();
-      if (!last || last.ids !== selectedBlockIds || last.depth !== history.undoDepth || history.canRedo ||
-          now - last.at > 800) pushHistory();
-      nudgeRef.current = { ids: selectedBlockIds, depth: history.undoDepth, at: now };
-      commitBlocks((prev) =>
-        prev.map((b) =>
-          moving.has(b.id)
-            ? { ...b, x: b.x + dx, y: b.y + dy, updated_at: Date.now() }
-            : b,
-        ),
-      );
-      scheduleSave();
-      return;
-    }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && !inEditable) {
-      e.preventDefault();
-      deleteSelection();
-    }
-  };
-
-  const handleKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.code === 'Space') setSpacePressed(false);
   };
 
   const beginConnect = useCallback((e: React.MouseEvent, block: CanvasBlockDto, side: PortSide) => {
@@ -3167,12 +1629,15 @@ export function CanvasViewportStage({
     handleExportOvnote,
     handleExportMarkdownDir,
     handleExportPng,
+    handleExportSelectionPng,
+    handleExportSelectionMarkdown,
     handlePrint,
   } = useCanvasExportPrint({
     docId,
     pageId,
     pageTitleRef,
     blocksRef,
+    selectedBlockIdsRef,
     importsRef: imports,
     sceneBusyRef: sceneBusy,
     stageRef,
@@ -3393,6 +1858,9 @@ export function CanvasViewportStage({
           onExportOvnote={() => void handleExportOvnote()}
           onExportMarkdownDir={() => void handleExportMarkdownDir()}
           onExportPng={() => void handleExportPng()}
+          canExportSelection={selectedBlockIds.size > 0}
+          onExportSelectionPng={() => void handleExportSelectionPng()}
+          onExportSelectionMarkdown={() => void handleExportSelectionMarkdown()}
           onPrint={() => void handlePrint()}
         />
       )}
@@ -3532,13 +2000,20 @@ export function CanvasViewportStage({
 
           {visibleBlocks.map((block) => {
             const selected = selectedBlockIds.has(block.id);
+            const editing = editingBlockId === block.id;
+            const lowDetail =
+              !capturing &&
+              viewport.zoom < 0.35 &&
+              !selected &&
+              !editing &&
+              !playingMediaIds.has(block.id);
             return (
               <CanvasBlockItem
                 key={block.id}
                 block={block}
                 selected={selected}
                 alone={selected && selectedBlockIds.size === 1}
-                editing={editingBlockId === block.id}
+                editing={editing}
                 connecting={connectMode}
                 connected={connectedBlockIds.has(block.id)}
                 searchMatch={
@@ -3547,6 +2022,7 @@ export function CanvasViewportStage({
                     : activeSearchBlockId === block.id ? 'active' : 'match'
                 }
                 mediaKey={`${block.source_uri ?? ''}:${mediaRevByBlock.get(block.id) ?? 0}:${reloadedMedia.has(block.id) ? '1' : '0'}`}
+                lowDetail={lowDetail}
                 render={renderBlock}
               />
             );
@@ -3680,13 +2156,7 @@ export function CanvasViewportStage({
         <MediaImportModeDialog
           title={pendingLargeMedia.probe.title}
           sizeBytes={pendingLargeMedia.probe.size_bytes}
-          onChoose={(choice) => {
-            const item = pendingLargeMedia;
-            setPendingLargeMediaQueue((prev) => prev.slice(1));
-            if (choice === 'managed' || choice === 'linked') {
-              trackImport(ingestFileUriWithMode(item.probe, choice, item.batch, item.pos));
-            }
-          }}
+          onChoose={(choice) => resolvePendingLargeMedia(choice)}
         />
       )}
 

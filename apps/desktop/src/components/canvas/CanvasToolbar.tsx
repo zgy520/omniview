@@ -232,6 +232,9 @@ export interface CanvasToolbarProps {
   onExportOvnote: () => void;
   onExportMarkdownDir: () => void;
   onExportPng: () => void;
+  canExportSelection?: boolean;
+  onExportSelectionPng?: () => void;
+  onExportSelectionMarkdown?: () => void;
   onPrint: () => void;
 }
 
@@ -262,6 +265,9 @@ export function CanvasToolbar({
   onExportOvnote,
   onExportMarkdownDir,
   onExportPng,
+  canExportSelection = false,
+  onExportSelectionPng,
+  onExportSelectionMarkdown,
   onPrint,
 }: CanvasToolbarProps) {
   const { t } = useTranslation('common');
@@ -886,6 +892,36 @@ export function CanvasToolbar({
             <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
             <span className="truncate">{t('notes.export_png')}</span>
           </button>
+          {canExportSelection && onExportSelectionPng && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="canvas-export-selection-png-btn"
+              onClick={() => {
+                onCloseMoreMenu();
+                onExportSelectionPng();
+              }}
+              className="ov-menu-item gap-2"
+            >
+              <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
+              <span className="truncate">{t('notes.export_selection_png')}</span>
+            </button>
+          )}
+          {canExportSelection && onExportSelectionMarkdown && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="canvas-export-selection-md-btn"
+              onClick={() => {
+                onCloseMoreMenu();
+                onExportSelectionMarkdown();
+              }}
+              className="ov-menu-item gap-2"
+            >
+              <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
+              <span className="truncate">{t('notes.export_selection_markdown')}</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"

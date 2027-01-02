@@ -116,13 +116,64 @@ pub(crate) fn validate_edge(edge: &CanvasEdgeDto, expected_page_id: &str) -> Res
     Ok(())
 }
 
-fn next_slot_position(existing: &[CanvasBlockDto]) -> (f64, f64, i64) {
+fn rects_overlap_with_gap(
+    ax: f64,
+    ay: f64,
+    aw: f64,
+    ah: f64,
+    b: &CanvasBlockDto,
+    gap: f64,
+) -> bool {
+    ax < b.x + b.w + gap && ax + aw + gap > b.x && ay < b.y + b.h + gap && ay + ah + gap > b.y
+}
+
+fn next_slot_position(
+    existing: &[CanvasBlockDto],
+    viewport: &CanvasViewport,
+    card_w: f64,
+    card_h: f64,
+) -> (f64, f64, i64) {
     let max_z = existing.iter().map(|b| b.z_index).max().unwrap_or(0);
     if existing.is_empty() {
         return (80.0, 80.0, max_z + 1);
     }
+    let zoom = if viewport.zoom.is_finite() && viewport.zoom > 0.05 {
+        viewport.zoom
+    } else {
+        1.0
+    };
+    let vp_moved = viewport.x.abs() > 8.0 || viewport.y.abs() > 8.0 || (zoom - 1.0).abs() > 0.05;
     let max_y = existing.iter().map(|b| b.y + b.h).fold(0.0_f64, f64::max);
-    let y = ((max_y + 32.0) / 8.0).round() * 8.0;
+    let snap8 = |v: f64| (v / 8.0).round() * 8.0;
+
+    if vp_moved || max_y > 900.0 {
+        let base_x = if vp_moved {
+            snap8((-viewport.x + 64.0) / zoom)
+        } else {
+            80.0
+        };
+        let base_y = if vp_moved {
+            snap8((-viewport.y + 64.0) / zoom)
+        } else {
+            80.0
+        };
+        for row in 0..4 {
+            for col in 0..3 {
+                let cx = snap8(base_x + f64::from(col) * (card_w + 24.0));
+                let cy = snap8(base_y + f64::from(row) * (card_h + 24.0));
+                if !existing
+                    .iter()
+                    .any(|b| rects_overlap_with_gap(cx, cy, card_w, card_h, b, 16.0))
+                {
+                    return (cx, cy, max_z + 1);
+                }
+            }
+        }
+        let y = snap8(max_y + 32.0);
+        return (base_x, y, max_z + 1);
+    }
+
+    let y = snap8(max_y + 32.0);
     (80.0, y, max_z + 1)
 }
 
@@ -919,7 +970,8 @@ impl NotesPort for NotesService {
                 default_page_title: args.default_page_title,
             })?,
         };
-        let (x, y, z_index) = next_slot_position(&target_snap.blocks);
+        let (x, y, z_index) =
+            next_slot_position(&target_snap.blocks, &target_snap.viewport, 300.0, 156.0);
         let page_id = target_snap.page.id;
         let now = now_unix_ms();
         let payload = serde_json::json!({
@@ -977,7 +1029,8 @@ impl NotesPort for NotesService {
         };
         let page_id = target_snap.page.id;
         let ingested = self.ingest_managed_attachment(&page_id, mime, bytes)?;
-        let (x, y, z_index) = next_slot_position(&target_snap.blocks);
+        let (x, y, z_index) =
+            next_slot_position(&target_snap.blocks, &target_snap.viewport, 340.0, 260.0);
         let now = now_unix_ms();
         let payload = serde_json::json!({
             "attachmentId": ingested.attachment.id,
@@ -2982,6 +3035,50 @@ mod tests {
         assert_eq!(img_res.block.block_type, "image");
         assert_eq!(img_res.block.attachment_ids.len(), 1);
         assert!(img_res.block.y > ref_res.block.y);
+
+        // Smart placement keeps new excerpts inside a scrolled viewport or clear beside tall media.
+        let (vp_x, vp_y, _) = next_slot_position(
+            &[ref_res.block.clone(), img_res.block.clone()],
+            &CanvasViewport {
+                x: -1200.0,
+                y: -900.0,
+                zoom: 1.0,
+            },
+            300.0,
+            156.0,
+        );
+        assert!(vp_x >= 1200.0 && vp_y >= 900.0);
+        let tall_block = CanvasBlockDto {
+            id: "tall-img".into(),
+            page_id: ref_res.page_id.clone(),
+            block_type: "image".into(),
+            x: 80.0,
+            y: 80.0,
+            w: 280.0,
+            h: 4000.0,
+            z_index: 1,
+            payload_json: "{}".into(),
+            attachment_ids: vec![],
+            file_id: None,
+            canonical_key: None,
+            source_uri: None,
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: 1,
+        };
+        let (beside_x, beside_y, _) = next_slot_position(
+            &[tall_block],
+            &CanvasViewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            300.0,
+            156.0,
+        );
+        assert!(beside_x > 360.0 && beside_y < 900.0);
 
         // A preview picture on the excerpt card does not stand in for a deleted source, while a
         // picture the page owns does.
