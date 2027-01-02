@@ -19,7 +19,7 @@ import { useExplorerPreview } from './useExplorerPreview';
 import { explorerClient } from '../../services/explorerClient';
 import { nextEngineRequestId } from '../../services/transport';
 import { systemClient } from '../../services/systemClient';
-import type { CompareMode, CompareTarget } from './compare';
+import { compareModeFor, type CompareMode, type CompareTarget } from './compare';
 import { RefreshCoalescer, type DirectoryChangeEvent } from './directoryChange';
 import {
   clampPreviewWidth,
@@ -308,6 +308,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [skeleton, setSkeleton] = useState(false);
   const [previewZoomed, setPreviewZoomed] = useState(false);
   const [previewHidden, setPreviewHidden] = useState(initialScene?.previewHidden ?? false);
+  const [quickLookOpen, setQuickLookOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(initialScene?.sidebarOpen ?? true);
   const [sidebarMode, setSidebarMode] = useState(initialScene?.sidebarMode ?? 'focus');
   const [workRoot, setWorkRoot] = useState(initialScene?.workRoot ?? null);
@@ -332,6 +333,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const sidebarUserToggledRef = useRef(initialScene?.sidebarUserToggled ?? false);
   const previewHiddenRef = useRef(false);
   previewHiddenRef.current = previewHidden;
+  const quickLookOpenRef = useRef(false);
+  quickLookOpenRef.current = quickLookOpen;
+  const previewPaneHiddenRef = useRef(false);
+  previewPaneHiddenRef.current = previewHidden && !quickLookOpen;
+  useEffect(() => {
+    setQuickLookOpen(false);
+  }, [uri]);
   const [restoreMs, setRestoreMs] = useState<number | null>(null);
   const [viewportHeight, setViewportHeight] = useState(560);
   const { navHistory, navFailed, setNavFailed, siblingMenu, setSiblingMenu, navigate,
@@ -470,7 +478,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const focusZoneRef = useRef<'list' | 'filter'>('list');
   const { previewItem, setPreviewItem, previewDoc, previewStatus, setPreviewStatus, previewMs,
     previewDocRef, previewGenRef, previewTimerRef, pendingGridItem, closePreviewDoc, cancelPreviewRequest, openPreview } =
-    useExplorerPreview(viewId, snapshotIdRef, authRef, previewHiddenRef);
+    useExplorerPreview(viewId, snapshotIdRef, authRef, previewPaneHiddenRef);
   useLayoutEffect(() => () => {
     if (pendingGridItem.current) cancelPreviewRequest();
   }, [viewMode, uri, meta?.snapshot_id, sortKey, sortDesc, filterQuery, filterKind, showHidden,
@@ -724,7 +732,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       closePreviewDoc();
       setPreviewZoomed(false);
       setPreviewItem(item);
-      if (item.kind !== 'file' || previewHiddenRef.current) {
+      if (item.kind !== 'file' || previewPaneHiddenRef.current) {
         setPreviewStatus('idle');
       } else if (!delay || item.attrs.cloud_placeholder || item.attrs.offline || item.attrs.unknown) {
         void openPreview(item);
@@ -2101,8 +2109,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const next = !previewHiddenRef.current;
     previewHiddenRef.current = next;
     setPreviewHidden(next);
+    if (!next) setQuickLookOpen(false);
     saveLayoutPrefs();
     if (next) {
+      setQuickLookOpen(false);
       if (pendingGridItem.current) setPreviewItem(pendingGridItem.current);
       cancelPreviewRequest();
       closePreviewDoc();
@@ -2111,6 +2121,34 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       void openPreview(previewItemRef.current);
     }
   }, [cancelPreviewRequest, closePreviewDoc, openPreview, saveLayoutPrefs]);
+
+  const closeQuickLook = useCallback(() => {
+    setQuickLookOpen(false);
+    setPreviewZoomed(false);
+    cancelPreviewRequest();
+    closePreviewDoc();
+  }, [cancelPreviewRequest, closePreviewDoc]);
+
+  const handleSpacePreview = useCallback((item: ExplorerItem | null) => {
+    if (!previewHiddenRef.current) {
+      const target = pendingGridItem.current ?? previewItemRef.current ?? item;
+      if (target?.kind !== 'file') return;
+      if (!previewItemRef.current || previewTimerRef.current !== null) schedulePreview(target, 0);
+      setPreviewZoomed((z) => !z);
+      return;
+    }
+    if (quickLookOpenRef.current) {
+      closeQuickLook();
+      focusSurface();
+      return;
+    }
+    const target = item ?? itemAt(stateRef.current.focusIndex);
+    if (target?.kind !== 'file') return;
+    previewPaneHiddenRef.current = false;
+    setQuickLookOpen(true);
+    setPreviewZoomed(true);
+    void openPreview(target);
+  }, [closeQuickLook, focusSurface, itemAt, openPreview, schedulePreview]);
 
   /** Selects a file by name, scrolls to it and previews it. */
   const selectByName = useCallback(async (name: string, jump?: ReturnType<TypeJump['push']>) => {
@@ -2319,6 +2357,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     filterInputRef,
     addressOpenRef,
     previewZoomedRef,
+    quickLookOpenRef,
     previewHiddenRef,
     previewItemRef,
     previewTimerRef,
@@ -2356,6 +2395,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     pasteLocation,
     selectColumnItem,
     togglePreviewHidden,
+    onSpacePreview: handleSpacePreview,
+    onCloseQuickLook: () => {
+      closeQuickLook();
+      focusSurface();
+    },
     copyOrCutSelected,
     pasteInto,
     openRenameForItem,
@@ -2445,8 +2489,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     : breadcrumbSegments(uri).filter(crumb => !workRoot || sameDirectoryUri(workRoot, crumb.uri) ||
       isAncestorDirectoryUri(workRoot, crumb.uri)), [uri, workRoot, t]);
   const chain = useMemo(() => columnChain(branchUri), [branchUri]);
-  const showPreview = !previewHidden && !skeleton && !error &&
-    (fixedPreview || previewItem?.kind === 'file');
+  const showPreview = quickLookOpen || (!previewHidden && !skeleton && !error &&
+    (fixedPreview || previewItem?.kind === 'file'));
   const shownColumns = visibleColumns(
     chain,
     Math.max(COLUMN_WIDTH_PX, contentWidth - (showPreview ? contentWidth * (previewWidthPct / 100) : 0)),
@@ -3068,7 +3112,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 onDismissPinnedNotice={() => setPinnedNotice(false)}
                 onLoadAnyway={(item) => void openPreview(item, true)}
                 onClosePreviewDoc={() => closePreviewDoc()}
-                onHidePreview={togglePreviewHidden}
+                onHidePreview={() => {
+                  if (previewHidden && quickLookOpen) {
+                    closeQuickLook();
+                    focusSurface();
+                  } else {
+                    togglePreviewHidden();
+                  }
+                }}
               />
             </>
           )}
@@ -3110,6 +3161,43 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         onPreviewCollectionEntry={entry => void activateCollectionEntry(entry, 'preview')}
         onVerifyCollectionEntry={(entry) => void verifyCollectionEntry(entry)}
         onOpenCollectionEntry={entry => void activateCollectionEntry(entry, 'open')}
+        onSendCollectionToCanvas={async (entries) => {
+          const targets: { uri: string; isDir: boolean }[] = [];
+          for (const entry of entries) {
+            if (entry.status === 'missing') continue;
+            const item = await verifyCollectionEntry(entry);
+            targets.push(
+              item?.uri
+                ? { uri: item.uri, isDir: item.kind !== 'file' }
+                : { uri: '', isDir: true },
+            );
+          }
+          const added = await import('../canvas/addFiles').then(({ addFilesToCanvas }) =>
+            addFilesToCanvas(targets, {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            }),
+          );
+          return added ? targets.filter((it) => it.uri && !it.isDir).length : 0;
+        }}
+        onCompareCollection={
+          onCompareSelected
+            ? ([a, b]) => {
+                void (async () => {
+                  const ia = await verifyCollectionEntry(a);
+                  const ib = await verifyCollectionEntry(b);
+                  if (!ia || !ib || ia.kind !== 'file' || ib.kind !== 'file') return;
+                  const mode = compareModeFor([a.name, b.name]);
+                  if (!mode) return;
+                  onCompareSelected(mode, [
+                    { uri: a.uri, name: a.name },
+                    { uri: b.uri, name: b.name },
+                  ]);
+                })();
+              }
+            : undefined
+        }
         contextMenu={contextMenu}
         onCloseContextMenu={() => setContextMenu(null)}
         onRunFolderAction={runFolderAction}

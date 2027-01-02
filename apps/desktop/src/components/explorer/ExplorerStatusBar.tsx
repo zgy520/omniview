@@ -56,9 +56,27 @@ export function ExplorerStatusBar({
         ) : (
           <div className="flex min-w-0 items-center gap-2 overflow-hidden">
             {meta && (
-              <span className="ov-num shrink-0">
-                {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
-              </span>
+              <>
+                <span className="ov-num shrink-0">
+                  {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
+                </span>
+                {meta.bytes_estimate > 0 && (
+                  <span
+                    data-testid="explorer-index-stats"
+                    className="ov-num shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]"
+                  >
+                    {t('explorer.index_memory', { size: formatSize(meta.bytes_estimate, locale) })}
+                  </span>
+                )}
+                {meta.status === 'truncated' && (
+                  <span
+                    data-testid="explorer-truncated-badge"
+                    className="shrink-0 rounded bg-[var(--ov-log-warn)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--ov-log-warn)]"
+                  >
+                    {t('explorer.truncated_badge')}
+                  </span>
+                )}
+              </>
             )}
             <span className="ov-num min-w-0 truncate">
               {t('explorer.selected_count', { count: selectionSummary.count })}

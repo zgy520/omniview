@@ -18,7 +18,8 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
-- [画布阶段拆分、低缩放 LOD、选区导出与摘录智能排布](#phase2-canvas-deepening-perf)（`P2-88`）已实施并完成定向自动化验证与 AI 隔离 Windows Release 真机人工模拟验收（3/3 通过，未打标签、未发布）。
+- [资源管理器索引内存透明度、`Space` 解耦快速预览与临时集合批量协同](#phase2-explorer-deepening)（`P2-89`）已实施并完成定向自动化验证与 AI 隔离 Windows Release 真机人工模拟验收（3/3 通过，未打标签、未发布）。
+- [画布阶段拆分、低缩放 LOD、选区导出与摘录智能排布](#phase2-canvas-deepening-perf)（`P2-88`）已提交（`acfb6089`）、自测并通过 AI 隔离 Windows Release 真机人工模拟验收（3/3 通过，未打标签、未发布）。
 - [CAP-04 文内导航历史与 CAP-07 属性入口收口](#phase2-navigation-properties-capability)（`P2-87`）已实施并完成自测与 AI 隔离 Windows Release 真机人工模拟验收（彻底退役 `viewportFitRegistry.ts`，2/2 通过，未打标签、未发布）。
 - [图片与 PDF 查看器模块化拆分](#phase2-image-pdf-decomposition)（`P2-86`）已提交（`8940692f`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，2/2 通过，未打标签、未发布）。
 - [CAP-03 跨格式缩放与适配能力独立化](#phase2-zoom-fit-capability)（`P2-85`）已提交（`898b9c93`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（2/2 通过，未打标签、未发布）。
@@ -30,6 +31,25 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [轻量编辑器与无限画布体验及性能深化](#phase2-editor-canvas-perf-052)（`P2-79`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
 - [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已提交并推送 `master`（未打标签、未发布），已补齐 AI 隔离 Windows Release 真机 WebView2 复验，待用户签收。
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
+
+<a id="phase2-explorer-deepening"></a>
+### P2-89 · 资源管理器索引内存透明度、`Space` 解耦快速预览与临时集合批量协同（2027-01-02，AI 授权模拟人工验收通过）
+
+强化大目录列表透明度、独立 `Space` 快速预览手感和跨目录临时集合的批量工作流（**不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更，复用既有 `ExplorerSnapshotMeta.bytes_estimate`、`addFilesToCanvas`、`compareModeFor` 与文本/图片对比管线，补充 7 语种 6 项 `explorer.*` 词条，[人工复验](manual-qa.md#phase2-explorer-deepening)。
+
+- **关键结构**：
+  - **目录索引内存与截断透明度（M1）**：扩展 `ExplorerStatusBar.tsx` 展示快照预估内存（`explorer-index-stats`）与截断状态徽标（`explorer-truncated-badge`），扩展 `ExplorerBanners.tsx` 截断提示条（`explorer-truncated-banner` / `explorer-continue-scan-btn`），明确展示已检查条目数与内存估算（`explorer.truncated_detail`）。
+  - **`Space` 解耦快速预览**：在 `ExplorerView.tsx` 与 `useExplorerShortcuts.ts` 中新增独立临时态 `quickLookOpen`（不修改持久化 `previewHidden` 偏好）；持久预览栏关闭时按 `Space` 立即打开/关闭放大快速预览并在导航、`Esc`、关闭时自动释放预览文档。
+  - **临时集合跨目录批量协同**：扩展 `ExplorerOverlays.tsx` 与 `ExplorerView.tsx`，支持一键将集合内所有有效条目批量发送到自由记事画布（`explorer-collection-to-canvas`），以及在跨目录收集 2 项时直接调起对比（`explorer-collection-compare` → 自动进入文本 Diff / 图像对比 / 并排对比）。
+- **ADR-010** 01/04/05/10/11：临时 `quickLookOpen` 仅归属当次查看交互，未污染持久化窗口偏好或目录索引快照模型；零新增依赖或跨层耦合。
+- **自测结果**（执行定向严格验证）：
+  - `python tests/scripts/check_architecture.py`（0 违规）、Python `test_*.py`（40/40）、`pnpm.cmd --dir apps/desktop typecheck`（0 错误）。
+  - 定向 Explorer Vitest 全套 11 文件（含新增 `explorerDeepening.test.tsx`）：**226/226 通过**。
+  - 定向 Explorer E2E 7 项（`directory-collection`、`directory-compare`、`directory-views`、`directory-filters`、`directory-preview-intent`、`directory-compact-chrome`、`directory-shell-commands`）：**7/7 通过**（`navigationToInteractive` P50 `246.0 ms` / P95 `258.6 ms`）。
+- **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p289`、标识 `com.omniview.p289.qa`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop`）：
+  - **体积**：`check_fitness.py` 通过——Release EXE `22.75 MB`（LZMA `7.12 MB`）、PDFium `7.50 MB`（LZMA `2.91 MB`）、组合 LZMA **`10.03 MB`**、NSIS `OmniView_0.5.0_x64-setup.exe` **`10.34 MB`**。
+  - **授权模拟人工验收**（`manual-qa.md` 3 项已勾选 `[x]`，3/3 通过，冷启动交互 `290 ms`）：状态栏实时显示 `索引 ~331 B`、关闭持久预览后按 `Space` 独立唤起并按 `Esc` 收起预览且不改持久偏好、跨父子目录将 `left-compare.txt` 与 `nested/right-compare.txt` 加入临时集合并经「对比 2 项」直接打开文本只读 Diff；3 张截图核对清晰且零横向溢出。
+  - **清理**：已清理 `target/review-p289/release/{build,incremental,omniview_desktop.pdb}`。
 
 <a id="phase2-canvas-deepening-perf"></a>
 ### P2-88 · 画布阶段拆分、低缩放 LOD、选区导出与摘录智能排布（2027-01-02，AI 授权模拟人工验收通过）

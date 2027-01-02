@@ -116,12 +116,22 @@ export function ExplorerBanners({
         </div>
       )}
       {!searching && meta?.status === 'truncated' && (
-        <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-          <span className="min-w-0">
+        <div
+          role="status"
+          data-testid="explorer-truncated-banner"
+          className="flex min-w-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]"
+        >
+          <span className="min-w-0 wrap-anywhere">
             {t(meta.can_continue ? 'explorer.truncated' : 'explorer.truncated_limit', { count: meta.total_known })}
+            {meta.examined > 0 && ` · ${t('explorer.truncated_detail', { examined: meta.examined, memory: formatSize(meta.bytes_estimate, locale) })}`}
           </span>
           {meta.can_continue && (
-            <button type="button" onClick={onContinueScan} className="ov-btn-ghost ov-btn-ghost-active h-6 px-2.5">
+            <button
+              type="button"
+              data-testid="explorer-continue-scan-btn"
+              onClick={onContinueScan}
+              className="ov-btn-ghost ov-btn-ghost-active h-6 shrink-0 px-2.5"
+            >
               {t('explorer.continue_scan')}
             </button>
           )}

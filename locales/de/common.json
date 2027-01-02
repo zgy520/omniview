@@ -1968,7 +1968,13 @@
     "batch_err_invalid_regex": "Ungültige Regex",
     "batch_err_invalid_name": "Ungültiger Name",
     "batch_err_duplicate": "Doppelt",
-    "batch_err_exists": "Existiert bereits"
+    "batch_err_exists": "Existiert bereits",
+    "index_memory": "Index ~{size}",
+    "truncated_badge": "Gekürzt",
+    "truncated_detail": "{examined, number} geprüft · ~{memory}",
+    "collection_compare": "2 Elemente vergleichen",
+    "collection_to_canvas": "Alle auf Zeichenfläche",
+    "collection_canvas_added": "{count, number} Elemente zur Zeichenfläche gesendet"
   },
   "editor": {
     "clipboard_failed": "Kein Zugriff auf die Zwischenablage. Der Text bleibt unverändert.",

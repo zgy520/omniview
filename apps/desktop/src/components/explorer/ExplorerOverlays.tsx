@@ -93,6 +93,8 @@ export interface ExplorerOverlaysProps {
   onPreviewCollectionEntry: (entry: CollectionEntry) => void;
   onVerifyCollectionEntry: (entry: CollectionEntry) => void;
   onOpenCollectionEntry: (entry: CollectionEntry) => void;
+  onSendCollectionToCanvas?: (entries: readonly CollectionEntry[]) => Promise<number>;
+  onCompareCollection?: (entries: [CollectionEntry, CollectionEntry]) => void;
   onCloseContextMenu: () => void;
   contextMenu: { x: number; y: number; item: ExplorerItem | null } | null;
   onRunFolderAction: (actionId: ExplorerFolderActionId) => void;
@@ -114,6 +116,8 @@ export function ExplorerOverlays({
   onPreviewCollectionEntry,
   onVerifyCollectionEntry,
   onOpenCollectionEntry,
+  onSendCollectionToCanvas,
+  onCompareCollection,
   contextMenu,
   onCloseContextMenu,
   onRunFolderAction,
@@ -129,7 +133,11 @@ export function ExplorerOverlays({
   const menuRef = useRef<HTMLDivElement>(null);
   useMenuFocus(contextMenu !== null, menuRef, surfaceRef);
   const contextItem = contextMenu?.item ?? null;
-  const [copyStatus, setCopyStatus] = useState<'collection_copied' | 'collection_copy_failed' | null>(null);
+  const [copyStatus, setCopyStatus] = useState<
+    | { kind: 'copied' | 'copy_failed' | 'canvas_failed' }
+    | { kind: 'canvas_added'; count: number }
+    | null
+  >(null);
   const copyRequest = useRef(0);
   useEffect(() => {
     copyRequest.current++;
@@ -139,9 +147,21 @@ export function ExplorerOverlays({
     const request = ++copyRequest.current;
     try {
       await navigator.clipboard.writeText(collection.map(entry => entry.uri).join('\n'));
-      if (request === copyRequest.current) setCopyStatus('collection_copied');
+      if (request === copyRequest.current) setCopyStatus({ kind: 'copied' });
     } catch {
-      if (request === copyRequest.current) setCopyStatus('collection_copy_failed');
+      if (request === copyRequest.current) setCopyStatus({ kind: 'copy_failed' });
+    }
+  };
+  const sendToCanvas = async () => {
+    if (!onSendCollectionToCanvas || collection.length === 0) return;
+    const request = ++copyRequest.current;
+    try {
+      const count = await onSendCollectionToCanvas(collection);
+      if (request === copyRequest.current) {
+        setCopyStatus(count > 0 ? { kind: 'canvas_added', count } : { kind: 'canvas_failed' });
+      }
+    } catch {
+      if (request === copyRequest.current) setCopyStatus({ kind: 'canvas_failed' });
     }
   };
 
@@ -201,7 +221,42 @@ export function ExplorerOverlays({
               <IconCopy size={12} />
               <span className="min-w-0 wrap-anywhere">{t('explorer.collection_copy')}</span>
             </button>
-            {copyStatus && <span role="status" className="min-w-0 wrap-anywhere text-[11px]">{t(`explorer.${copyStatus}`)}</span>}
+            {onSendCollectionToCanvas && (
+              <button
+                type="button"
+                data-testid="explorer-collection-to-canvas"
+                disabled={!collection.length}
+                onClick={() => void sendToCanvas()}
+                className="ov-btn-ghost min-w-0 px-2 py-1 text-[11px]"
+              >
+                <IconNotes size={12} />
+                <span className="min-w-0 wrap-anywhere">{t('explorer.collection_to_canvas')}</span>
+              </button>
+            )}
+            {onCompareCollection && collection.length === 2 && (
+              <button
+                type="button"
+                data-testid="explorer-collection-compare"
+                onClick={() => {
+                  onCompareCollection([collection[0]!, collection[1]!]);
+                  onCloseCollection();
+                }}
+                className="ov-btn-ghost ov-btn-ghost-active min-w-0 px-2 py-1 text-[11px]"
+              >
+                <span className="min-w-0 wrap-anywhere">{t('explorer.collection_compare')}</span>
+              </button>
+            )}
+            {copyStatus && (
+              <span role="status" className="min-w-0 wrap-anywhere text-[11px]">
+                {copyStatus.kind === 'copied'
+                  ? t('explorer.collection_copied')
+                  : copyStatus.kind === 'copy_failed'
+                    ? t('explorer.collection_copy_failed')
+                    : copyStatus.kind === 'canvas_added'
+                      ? t('explorer.collection_canvas_added', { count: copyStatus.count })
+                      : t('explorer.add_to_canvas_failed')}
+              </span>
+            )}
           </div>
           <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto p-1.5">
             {collection.length === 0 ? (

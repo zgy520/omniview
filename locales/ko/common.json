@@ -1968,7 +1968,13 @@
     "batch_err_invalid_regex": "정규식 오류",
     "batch_err_invalid_name": "잘못된 이름",
     "batch_err_duplicate": "중복됨",
-    "batch_err_exists": "이미 존재함"
+    "batch_err_exists": "이미 존재함",
+    "index_memory": "인덱스 ~{size}",
+    "truncated_badge": "일부 생략",
+    "truncated_detail": "{examined, number}개 검사됨 · 약 {memory}",
+    "collection_compare": "2개 비교",
+    "collection_to_canvas": "모두 캔버스로 보내기",
+    "collection_canvas_added": "{count, number}개 항목을 캔버스로 보냈습니다"
   },
   "editor": {
     "clipboard_failed": "클립보드에 접근할 수 없습니다. 원문은 그대로 유지됩니다.",

@@ -1589,6 +1589,18 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-explorer-deepening"></a>
+## P2-89 · 资源管理器索引内存透明度、`Space` 解耦快速预览与临时集合批量协同
+
+对应[自测记录](phase2-roadmap.md#phase2-explorer-deepening)（已完成定向自动化验证与 AI 隔离 Windows Release 真机模拟验收，未打标签、未发布）。
+
+- [x] **目录索引内存统计与截断透明度**：打开包含多文件及子目录的测试目录，验证状态栏显示当前目录快照预估内存（`explorer-index-stats`，实测 `索引 ~331 B`），大目录截断状态下同步展示截断徽标与继续扫描明细横幅。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p289.qa`）
+- [x] **`Space` 解耦快速预览**：点击工具栏关闭持久预览窗格（`aria-pressed="false"`），验证点击文件行保持关闭；聚焦列表文件按 `Space` 独立打开放大快速预览，按 `Esc` 关闭后持久预览开关仍保持关闭状态且无横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p289.qa`）
+- [x] **临时集合批量协同（发送画布 + 跨目录对比）**：跨父目录与 `nested/` 子目录右键收集 `left-compare.txt` 与 `right-compare.txt` 至临时集合，打开集合浮层验证「全部添加到画布」与「对比 2 项」按钮可用；点击「对比 2 项」直接进入两跨目录文件的只读文本 Diff 视图，零横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p289.qa`）
+
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p289.qa`，WebView2 `Edg/159.0.4402.78`，3/3 通过，按用户明确授权签收）：
+- 冷启动可交互耗时 **290 ms**（`< 300 ms` 达标），3 张真机截图（`p289-space-quicklook.png`、`p289-collection-actions.png`、`p289-collection-compare.png`）视觉排版清晰且全流程 `scrollWidth <= innerWidth + 1`；NSIS 安装包 **10.34 MB**、组合 LZMA **10.03 MB**（`check_fitness.py` 通过）。
+
 <a id="phase2-canvas-deepening-perf"></a>
 ## P2-88 · 画布阶段拆分、低缩放 LOD、选区导出与摘录智能排布
 

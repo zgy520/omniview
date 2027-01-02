@@ -1968,7 +1968,13 @@
     "batch_err_invalid_regex": "Regex invalide",
     "batch_err_invalid_name": "Nom invalide",
     "batch_err_duplicate": "Doublon",
-    "batch_err_exists": "Existe déjà"
+    "batch_err_exists": "Existe déjà",
+    "index_memory": "Index ~{size}",
+    "truncated_badge": "Tronqué",
+    "truncated_detail": "{examined, number} examinés · ~{memory}",
+    "collection_compare": "Comparer 2 éléments",
+    "collection_to_canvas": "Tout envoyer au canevas",
+    "collection_canvas_added": "{count, number} éléments envoyés au canevas"
   },
   "editor": {
     "clipboard_failed": "Accès au presse-papiers impossible. Le texte reste intact.",

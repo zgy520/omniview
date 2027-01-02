@@ -34,6 +34,7 @@ export interface UseExplorerShortcutsOptions {
   filterInputRef: RefObject<HTMLInputElement | null>;
   addressOpenRef: MutableRefObject<boolean>;
   previewZoomedRef: MutableRefObject<boolean>;
+  quickLookOpenRef?: MutableRefObject<boolean>;
   previewHiddenRef: MutableRefObject<boolean>;
   previewItemRef: MutableRefObject<ExplorerItem | null>;
   previewTimerRef: { readonly current: unknown };
@@ -71,6 +72,8 @@ export interface UseExplorerShortcutsOptions {
   pasteLocation: () => Promise<void>;
   selectColumnItem: (columnUri: string, item: ExplorerItem, colIndex: number) => void;
   togglePreviewHidden: () => void;
+  onSpacePreview?: (item: ExplorerItem | null) => void;
+  onCloseQuickLook?: () => void;
   copyOrCutSelected: (mode: 'cut' | 'copy', primary?: ExplorerItem) => Promise<void>;
   pasteInto: (destDirUri: string) => Promise<void>;
   openRenameForItem: (item: ExplorerItem) => Promise<void>;
@@ -93,6 +96,7 @@ export function useExplorerShortcuts({
   filterInputRef,
   addressOpenRef,
   previewZoomedRef,
+  quickLookOpenRef,
   previewHiddenRef,
   previewItemRef,
   previewTimerRef,
@@ -130,6 +134,8 @@ export function useExplorerShortcuts({
   pasteLocation,
   selectColumnItem,
   togglePreviewHidden,
+  onSpacePreview,
+  onCloseQuickLook,
   copyOrCutSelected,
   pasteInto,
   openRenameForItem,
@@ -165,6 +171,11 @@ export function useExplorerShortcuts({
         target.getAttribute('role') === 'listbox' && !inPreview;
       if (e.key === 'Escape') {
         if (addressOpenRef.current) { setAddressOpen(false); focusSurface(); return true; }
+        if (quickLookOpenRef?.current) {
+          onCloseQuickLook?.();
+          focusSurface();
+          return true;
+        }
         if (previewZoomedRef.current) {
           setPreviewZoomed(false);
           focusSurface();
@@ -326,11 +337,17 @@ export function useExplorerShortcuts({
         void jumpTo(e.key);
         return true;
       }
-      if (e.key === ' ' && !previewHiddenRef.current) {
+      if (e.key === ' ') {
         const item = pendingGridItem.current ?? previewItemRef.current ?? itemAt(focus);
-        if (item?.kind !== 'file') return true;
-        if (!previewItemRef.current || previewTimerRef.current !== null) schedulePreview(item, 0);
-        setPreviewZoomed((z) => !z);
+        if (onSpacePreview) {
+          onSpacePreview(item);
+          return true;
+        }
+        if (!previewHiddenRef.current) {
+          if (item?.kind !== 'file') return true;
+          if (!previewItemRef.current || previewTimerRef.current !== null) schedulePreview(item, 0);
+          setPreviewZoomed((z) => !z);
+        }
         return true;
       }
       switch (e.key) {

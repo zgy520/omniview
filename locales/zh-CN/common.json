@@ -1968,7 +1968,13 @@
     "batch_err_invalid_regex": "正则无效",
     "batch_err_invalid_name": "名称非法",
     "batch_err_duplicate": "名称重复",
-    "batch_err_exists": "目标已存在"
+    "batch_err_exists": "目标已存在",
+    "index_memory": "索引 ~{size}",
+    "truncated_badge": "已截断",
+    "truncated_detail": "已检查 {examined, number} 项 · 内存 ~{memory}",
+    "collection_compare": "对比 2 项",
+    "collection_to_canvas": "全部添加到画布",
+    "collection_canvas_added": "已将 {count, number} 项添加到画布"
   },
   "editor": {
     "clipboard_failed": "无法访问剪贴板，原文已保留。",

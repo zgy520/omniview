@@ -1968,7 +1968,13 @@
     "batch_err_invalid_regex": "Invalid regex",
     "batch_err_invalid_name": "Invalid name",
     "batch_err_duplicate": "Duplicate",
-    "batch_err_exists": "Already exists"
+    "batch_err_exists": "Already exists",
+    "index_memory": "Index ~{size}",
+    "truncated_badge": "Truncated",
+    "truncated_detail": "Examined {examined, number} items · ~{memory}",
+    "collection_compare": "Compare 2 items",
+    "collection_to_canvas": "Send all to canvas",
+    "collection_canvas_added": "Sent {count, number} items to canvas"
   },
   "editor": {
     "clipboard_failed": "Could not access the clipboard. Your text is unchanged.",

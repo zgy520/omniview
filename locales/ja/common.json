@@ -1968,7 +1968,13 @@
     "batch_err_invalid_regex": "正規表現エラー",
     "batch_err_invalid_name": "無効な名前",
     "batch_err_duplicate": "重複",
-    "batch_err_exists": "既に存在"
+    "batch_err_exists": "既に存在",
+    "index_memory": "インデックス ~{size}",
+    "truncated_badge": "省略あり",
+    "truncated_detail": "{examined, number} 件検査済み · 約 {memory}",
+    "collection_compare": "2件を比較",
+    "collection_to_canvas": "すべてキャンバスへ追加",
+    "collection_canvas_added": "{count, number} 件をキャンバスへ追加しました"
   },
   "editor": {
     "clipboard_failed": "クリップボードにアクセスできません。元のテキストは保持されています。",

@@ -1968,7 +1968,13 @@
     "batch_err_invalid_regex": "無效正則",
     "batch_err_invalid_name": "名稱無效",
     "batch_err_duplicate": "名稱重複",
-    "batch_err_exists": "目標已存在"
+    "batch_err_exists": "目標已存在",
+    "index_memory": "索引 ~{size}",
+    "truncated_badge": "已截斷",
+    "truncated_detail": "已檢查 {examined, number} 項 · 記憶體 ~{memory}",
+    "collection_compare": "對比 2 項",
+    "collection_to_canvas": "全部新增至畫布",
+    "collection_canvas_added": "已將 {count, number} 項新增至畫布"
   },
   "editor": {
     "clipboard_failed": "無法存取剪貼簿，原文已保留。",
