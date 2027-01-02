@@ -203,6 +203,7 @@ const DIAG_CODE_TO_I18N_KEY: Record<string, string> = {
 };
 
 const DIAGNOSTICS_DEBOUNCE_MS = 350;
+const MAX_AUTO_DIAGNOSTICS_CHARS = 2 * 1024 * 1024;
 const MARKDOWN_PREVIEW_DEBOUNCE_MS = 200;
 /**
  * Diagnostics and preview hand over the whole text. The longer that takes, the longer the pause
@@ -1761,7 +1762,9 @@ export function LightweightTextEditor({
       window.clearTimeout(diagTimerRef.current);
       diagTimerRef.current = null;
     }
-    if (!configKind) {
+    const docChars = cmRef.current?.state.doc.length ?? initialContent.length;
+    if (!configKind || docChars > MAX_AUTO_DIAGNOSTICS_CHARS) {
+      diagReqRef.current += 1;
       setDiagnostics((current) => current.length ? [] : current);
       setDiagnosticsOpen(false);
       return;
@@ -1769,6 +1772,7 @@ export function LightweightTextEditor({
     const reqId = ++diagReqRef.current;
     diagTimerRef.current = window.setTimeout(() => {
       diagTimerRef.current = null;
+      if ((cmRef.current?.state.doc.length ?? 0) > MAX_AUTO_DIAGNOSTICS_CHARS) return;
       void editorClient
         .validateConfig({ kind: configKind, content: currentContent() })
         .then((res) => {
@@ -1776,14 +1780,14 @@ export function LightweightTextEditor({
           setDiagnostics(res.diagnostics);
         })
         .catch(() => {});
-    }, quietTime(DIAGNOSTICS_DEBOUNCE_MS, cmRef.current?.state.doc.length ?? 0));
+    }, quietTime(DIAGNOSTICS_DEBOUNCE_MS, docChars));
     return () => {
       if (diagTimerRef.current !== null) {
         window.clearTimeout(diagTimerRef.current);
         diagTimerRef.current = null;
       }
     };
-  }, [configKind, currentContent, docTick, draftId]);
+  }, [configKind, currentContent, docTick, draftId, initialContent.length]);
 
   const diagnosticText = useCallback(
     ({ code, message }: EditorDiagnostic) =>

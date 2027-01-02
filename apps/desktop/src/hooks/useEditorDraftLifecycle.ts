@@ -551,14 +551,20 @@ export function useEditorDraftLifecycle({
             : tb,
         ),
       }));
-      // Promote a saved Ctrl+N draft (negative doc_id) into a real engine document
-      // so Markdown relative images, File menu disk actions, and session restore work seamlessly.
-      if (tabItem.doc_id < 0 && nextUri.startsWith('file:')) {
-        const oldDocId = tabItem.doc_id;
+      // Promote a saved Ctrl+N draft (negative doc_id) or rebind a Save As target
+      // (different file URI) onto a real engine document so relative images, File menu
+      // disk actions, session restore, and external-change watching track the saved file.
+      const oldDocId = tabItem.doc_id;
+      const prevTabUri = tabItem.uri;
+      if ((oldDocId < 0 || !sameNormalizedDocUri(prevTabUri, nextUri)) && nextUri.startsWith('file:')) {
         void engineClient
           .docOpen(nextUri)
           .then((opened) => {
-            if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId)) {
+            const cached = getEditorSessionCache(draftId);
+            if (
+              !useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId) ||
+              (cached && cached.uri !== nextUri)
+            ) {
               void engineClient.docClose(opened.doc_id).catch(() => {});
               return;
             }
@@ -575,17 +581,28 @@ export function useEditorDraftLifecycle({
             const nextViewId =
               useAppStore.getState().viewBindings[opened.doc_id]?.viewId ?? `doc-${opened.doc_id}`;
             rebindEditorSessionDoc(draftId, opened.doc_id, nextViewId);
+            updateEditorSessionCache(draftId, {
+              diskUnwatched: false,
+              ignoredDiskChange: undefined,
+            });
+            const nextSessions = { ...editingSessionsRef.current };
+            delete nextSessions[oldDocId];
+            nextSessions[opened.doc_id] = {
+              ...curEdit,
+              uri: opened.uri,
+              title: opened.metadata.title,
+              size_bytes: opened.metadata.size_bytes ?? sizeBytes,
+            };
+            editingSessionsRef.current = nextSessions;
             setEditingSessions((prev) => {
               const next = { ...prev };
               delete next[oldDocId];
-              next[opened.doc_id] = {
-                ...curEdit,
-                uri: opened.uri,
-                title: opened.metadata.title,
-                size_bytes: opened.metadata.size_bytes ?? sizeBytes,
-              };
+              next[opened.doc_id] = nextSessions[opened.doc_id];
               return next;
             });
+            if (oldDocId > 0 && opened.doc_id !== oldDocId) {
+              void engineClient.docClose(oldDocId).catch(() => {});
+            }
           })
           .catch(() => {});
       }

@@ -7,6 +7,7 @@ import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '..
 import { registerCanvasBlock } from '../components/canvas/blockRegistry';
 import { TableBlock } from '../components/canvas/blocks/TableBlock';
 import { CanvasViewportStage } from '../components/canvas/CanvasViewportStage';
+import { edgeIntersectsRect } from '../components/canvas/canvasGeometry';
 import { SpatialGridIndex } from '../components/canvas/spatialIndex';
 import { notesClient } from '../services/notesClient';
 import { systemClient } from '../services/systemClient';
@@ -419,5 +420,76 @@ describe('P2-09 canvas performance, culling & open export', () => {
     const notice = await screen.findByTestId('canvas-notice-error');
     expect(notice).toHaveTextContent('Exported 1 page(s)');
     expect(notice).toHaveTextContent('Missing images or attachments: 2');
+  });
+
+  it('culls offscreen SVG edges while keeping curves that cross the viewport', async () => {
+    const mkBlock = (id: string, x: number, y: number): CanvasBlockDto => ({
+      id,
+      page_id: 'pg-edge-cull',
+      block_type: 'text',
+      x,
+      y,
+      w: 100,
+      h: 60,
+      z_index: 1,
+      payload_json: '{"text":"x"}',
+      attachment_ids: [],
+      source_uri: null,
+      anchor_json: null,
+      source_missing: false,
+      fallback_text: null,
+      schema_version: 1,
+      updated_at: 1,
+    });
+    const viewport = { x: 0, y: 0, w: 400, h: 400 };
+    // Straight horizontal line far below the viewport.
+    expect(
+      edgeIntersectsRect(
+        mkBlock('a', 0, 900),
+        mkBlock('b', 300, 900),
+        { from_port: 'right', to_port: 'left', style_json: '{"curve":"straight"}', label: null },
+        viewport,
+      ),
+    ).toBe(false);
+    // Endpoints both outside left/right of viewport, yet the straight segment crosses it.
+    expect(
+      edgeIntersectsRect(
+        mkBlock('a', -500, 150),
+        mkBlock('b', 900, 150),
+        { from_port: 'right', to_port: 'left', style_json: '{"curve":"straight"}', label: null },
+        viewport,
+      ),
+    ).toBe(true);
+    // Bezier curve whose endpoints are right of viewport-left? Both above/left, bottom ports bulge into y>=0.
+    expect(
+      edgeIntersectsRect(
+        mkBlock('a', 50, -140),
+        mkBlock('b', 250, -140),
+        { from_port: 'bottom', to_port: 'bottom', style_json: '{"curve":"bezier"}', label: null },
+        viewport,
+      ),
+    ).toBe(true);
+    // Step connector turning across viewport.
+    expect(
+      edgeIntersectsRect(
+        mkBlock('a', -200, 100),
+        mkBlock('b', 700, 200),
+        { from_port: 'right', to_port: 'left', style_json: '{"curve":"step"}', label: null },
+        viewport,
+      ),
+    ).toBe(true);
+
+    const snap = buildStressSnapshot(1000, 400);
+    const { container } = await renderWithI18n(
+      <CanvasViewportStage
+        viewId="view-edge-cull"
+        pageSnapshot={{ ...snap, viewport: { x: 0, y: 0, zoom: 1 } }}
+        sidebarOpen={false}
+        onToggleSidebar={() => {}}
+      />,
+    );
+    const mountedEdges = container.querySelectorAll('[data-testid="canvas-edge-path"]').length;
+    expect(mountedEdges).toBeGreaterThan(0);
+    expect(mountedEdges).toBeLessThan(120);
   });
 });

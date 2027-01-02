@@ -1589,15 +1589,39 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-editor-canvas-perf-052"></a>
+## P2-79 · 轻量编辑器与无限画布体验及性能深化
+
+对应[自测记录](phase2-roadmap.md#phase2-editor-canvas-perf-052)（未打标签、未发布，待用户签收）。
+
+- [ ] **大文件分片全部替换与单步撤销**：打开 6 MB 以上多匹配文本进入编辑，`Ctrl+H` 执行全部替换，确认界面可响应、所有匹配均被替换，且按一次 `Ctrl+Z` 可完整恢复原文。
+- [ ] **另存为后继续检测外部修改**：打开已有文件进入编辑并另存为新文件，从外部修改新文件后切回 OmniView，应立即弹出磁盘已修改提示且撤销栈保留。
+- [ ] **超大配置文件无自动诊断卡顿**：打开超过 2 MiB 的 JSON 文件进入编辑并输入停顿 3 秒以上，确认无明显卡顿且不触发后台自动诊断角标（手动 JSON 格式化入口保持不变）。
+- [ ] **大规模画布连线视口裁剪**：打开含数百至上千块及数百条连线的画布页面，拖拽平移与缩放流畅，连线在进入/离开视口时正常显现且无跨视口贝塞尔曲线截断，导出 PNG/打印仍包含全部连线。
+
+**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p279.qa`，WebView2 159.0.4402.78，不代替以上勾选）：
+- `p279-large-replace-all` 通过：6.29 MB 文件替换耗时 `1,673 ms`，单步 `Ctrl+Z` 全量恢复；最终原子 `view.dispatch` 提交帧间隔实测 `maxRafGapMs: 1,017 ms`。
+- `p279-save-as-disk-watch` 通过：真实 `#32770` 另存为对话框写入新文件后，外部改写并于窗口恢复时立即显示 `editor-disk-notice[data-change-kind="modified"]`。
+- `p279-large-json-diagnostics` 通过：2.41 MB JSON 编辑停顿 3.2 s，`maxRafGapMs: 36 ms`，无诊断角标。
+- `p279-canvas-culling` 通过：1,000 块 / 400 连线页初始挂载 `28` 条 SVG 连线、平移后更新为 `67` 条，左键单击连线后块数保持 `54 → 54`。
+- 安装包体积：`OmniView_0.5.0_x64-setup.exe` **10.31 MB**，组合 LZMA **10.00 MB**（`check_fitness.py` 通过）。
+
 <a id="phase2-stability-051"></a>
 ## P2-78 · 稳态、恢复浮层、改名补偿与性能诊断
 
-对应[自测记录](phase2-roadmap.md#phase2-stability-051)（未发布、待集中验收）。
+对应[自测记录](phase2-roadmap.md#phase2-stability-051)（已推送 `master`，未打标签、未发布，待用户签收）。
 
 - [ ] **恢复草稿浮层不挤动界面**：构造未保存草稿并异常退出后重启，等待约 1.5 秒出现 `editor-recovery-banner`。它应出现在窗口右下角状态栏上方（若同时有更新提示则上下堆叠不重叠），主工作区、侧栏与工具栏按钮位置不发生跳动。展开多条草稿后仍可正常点击恢复、丢弃和全部操作。
 - [ ] **编辑器跳转快捷键**：进入轻量编辑后焦点位于工具栏或编辑区外层时按 `Ctrl+G`、`Ctrl+F`、`Ctrl+H`，应分别打开跳转行号、查找和替换框；在查找/跳转框内按 `Ctrl+G` 等不互相干扰。
 - [ ] **大日志拖住滚动条提示常驻**：打开 20 万行以上日志，左键按住滚动条滑块拖到中段并停住超过 1 秒（不松手），行号提示气泡应持续显示；松手约 0.7 秒后自动消失。
 - [ ] **画布连线与标签单击**：单击连线路径或居中文字标签应直接选中连线（显示两端连接点），不会在点击处新建空白文本框。
+
+**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p279.qa`，WebView2 159.0.4402.78，不代替以上勾选）：
+- `p278-idle-memory` 通过（`392 ms`）：空载 5 s 工作集 `31.14 MiB`、私有 `8.94 MiB`。
+- `p278-recovery-verify` 通过（`270 ms`）：`shell-floating-notices` 为 `fixed`，`<main>` 顶部 `72 → 72` 零位移，丢弃按钮正常清除浮层。
+- `p278-editor-shortcuts` 通过（`271 ms`）：工具栏焦点下 `Ctrl+G`/`F`/`H` 均正常聚焦对应输入框。
+- `p278-log-scroll-drag` 通过（`253 ms`）：按住 1.2 s 持续可见，松手后（`mouseup: 1`）1.2 s/2.2 s 均已隐藏。
+- `p279-canvas-culling` 同步覆盖：左键单击连线后块数保持 `54 → 54`。
 
 <a id="phase2-release-050"></a>
 ## P2-77 · v0.5.0 发布准备

@@ -67,6 +67,7 @@ import {
   clampZoom,
   DEFAULT_TEXT_SPAWN_WIDTH,
   edgeEqual,
+  edgeWorldBounds,
   findNonOverlappingPosition,
   FRAME_INNER_PAD,
   makeId,
@@ -74,6 +75,7 @@ import {
   placeTextBoxWithoutOverlap,
   portPoint,
   pushBlocksDownOnGrowth,
+  rectsOverlap,
   resolveEdgeDropTarget,
   SNAP_GRID,
   SNAP_THRESHOLD,
@@ -2006,19 +2008,23 @@ export function CanvasViewportStage({
 
   // Mount what is in view and a margin around it: one screen from 100% up. Zoomed out, the
   // margin shrinks along with the page, since a full screen would hold hundreds of blocks.
-  const visibleBlocks = useMemo(() => {
-    if (capturing) return [...indexedBlocks].sort((a, b) => stackOrder(a) - stackOrder(b));
+  const visibleWorldRect = useMemo(() => {
     const padX = stageSize.w / Math.max(1, viewport.zoom);
     const padY = stageSize.h / Math.max(1, viewport.zoom);
     const worldX = -viewport.x / viewport.zoom;
     const worldY = -viewport.y / viewport.zoom;
-    // Selection is model state. Keep active editor DOM (caret/IME) and playing media alive offscreen.
-    const visible = spatialRef.current.visibleBlocks({
+    return {
       x: worldX - padX,
       y: worldY - padY,
       w: stageSize.w / viewport.zoom + padX * 2,
       h: stageSize.h / viewport.zoom + padY * 2,
-    }, editingBlockId);
+    };
+  }, [stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+
+  const visibleBlocks = useMemo(() => {
+    if (capturing) return [...indexedBlocks].sort((a, b) => stackOrder(a) - stackOrder(b));
+    // Selection is model state. Keep active editor DOM (caret/IME) and playing media alive offscreen.
+    const visible = spatialRef.current.visibleBlocks(visibleWorldRect, editingBlockId);
     if (playingMediaIds.size === 0) return visible;
     const seen = new Set(visible.map((b) => b.id));
     let added = false;
@@ -2031,9 +2037,20 @@ export function CanvasViewportStage({
       }
     }
     return added ? visible.sort((a, b) => spatialRef.current.compare(a, b)) : visible;
-  }, [capturing, indexedBlocks, editingBlockId, playingMediaIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+  }, [capturing, indexedBlocks, editingBlockId, playingMediaIds, visibleWorldRect]);
 
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
+  // Precompute conservative world-space bounds only when blocks or edges change (never on pan/zoom).
+  const edgeBoundsEntries = useMemo(() => {
+    const out: Array<{ edge: CanvasEdgeDto; bounds: ReturnType<typeof edgeWorldBounds> }> = [];
+    for (const edge of edges) {
+      const from = blockMap.get(edge.from_block_id);
+      const to = blockMap.get(edge.to_block_id);
+      if (!from || !to) continue;
+      out.push({ edge, bounds: edgeWorldBounds(from, to, edge) });
+    }
+    return out;
+  }, [blockMap, edges]);
   const connectedBlockIds = useMemo(() => {
     const ids = new Set<string>();
     for (const ed of edges) {
@@ -2087,6 +2104,31 @@ export function CanvasViewportStage({
     searchMatches.length > 0 ? searchMatches[searchIndex % searchMatches.length] ?? null : null;
   const activeSearchBlockId = activeSearchMatch?.kind === 'block' ? activeSearchMatch.id : null;
   const activeSearchEdgeId = activeSearchMatch?.kind === 'edge' ? activeSearchMatch.id : null;
+  const visibleEdges = useMemo(() => {
+    if (capturing) return edges;
+    const reconnectingId = edgePreview?.reconnectEdgeId ?? null;
+    const activeHitEdgeId = searchOpen ? activeSearchEdgeId : null;
+    return edgeBoundsEntries
+      .filter(
+        ({ edge, bounds }) =>
+          edge.id === selectedEdgeId ||
+          edge.id === reconnectingId ||
+          edge.id === editingEdgeLabelId ||
+          edge.id === activeHitEdgeId ||
+          rectsOverlap(bounds, visibleWorldRect),
+      )
+      .map((entry) => entry.edge);
+  }, [
+    activeSearchEdgeId,
+    capturing,
+    edgeBoundsEntries,
+    edgePreview?.reconnectEdgeId,
+    editingEdgeLabelId,
+    edges,
+    searchOpen,
+    selectedEdgeId,
+    visibleWorldRect,
+  ]);
   const selectEdge = useCallback((edgeId: string) => {
     discardEphemeralBlockIfEmptyRef.current();
     setEditingBlockId(null);
@@ -5556,7 +5598,7 @@ export function CanvasViewportStage({
         >
           <CanvasEdgeLayer
             pageId={pageId}
-            edges={edges}
+            edges={visibleEdges}
             blockMap={blockMap}
             selectedEdgeId={selectedEdgeId}
             reconnectingEdgeId={edgePreview?.reconnectEdgeId ?? null}

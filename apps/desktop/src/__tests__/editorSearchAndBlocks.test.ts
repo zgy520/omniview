@@ -240,6 +240,49 @@ describe('the search panel', () => {
     expect(at()).toBe(30);
     expect(getSearchQuery(view.state).search).toBe('NEEDLE');
   });
+
+  it('replaces all matches across slices, supports regexp groups & escapes, and undoes in one step', () => {
+    const { view, press } = open('ab1 ab2 zz', { search: '(a)(b)(\\d)', regexp: true, replace: '$2$1$&$$$3\\t' });
+    press('editor-replace-all-btn');
+    expect(view.state.doc.toString()).toBe('baab1$1\t baab2$2\t zz');
+    undo(view);
+    expect(view.state.doc.toString()).toBe('ab1 ab2 zz');
+
+    // Multi-slice replace across a large document yields between slices and still undoes atomically.
+    vi.useFakeTimers();
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 5));
+    const large = `${'hit '.repeat(40)}end\n`.repeat(20);
+    const largePanel = open(large, { search: 'hit', replace: 'ok' });
+    largePanel.press('editor-replace-all-btn');
+    expect(largePanel.view.state.doc.toString()).toBe(large);
+    vi.runAllTimers();
+    const replaced = largePanel.view.state.doc.toString();
+    expect(replaced.includes('hit')).toBe(false);
+    expect(replaced.startsWith('ok ok ')).toBe(true);
+    undo(largePanel.view);
+    expect(largePanel.view.state.doc.toString()).toBe(large);
+  });
+
+  it('cancels a sliced replace all when the document changes or the panel closes', () => {
+    vi.useFakeTimers();
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 5));
+    const large = `${'foo '.repeat(40)}end\n`.repeat(20);
+
+    const first = open(large, { search: 'foo', replace: 'bar' });
+    first.press('editor-replace-all-btn');
+    first.view.dispatch({ changes: { from: 0, insert: '!' } });
+    vi.runAllTimers();
+    expect(first.view.state.doc.sliceString(0, 5)).toBe('!foo ');
+    expect(first.view.state.doc.toString().includes('bar')).toBe(false);
+
+    const second = open(large, { search: 'foo', replace: 'baz' });
+    second.press('editor-replace-all-btn');
+    second.press('editor-search-close-btn');
+    vi.runAllTimers();
+    expect(second.view.state.doc.toString()).toBe(large);
+  });
 });
 
 describe('tables and fences after an edit', () => {

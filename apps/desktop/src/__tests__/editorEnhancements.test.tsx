@@ -233,6 +233,30 @@ describe('P2-05 editor enhancements', () => {
     await waitFor(() => expect(view.state.doc.toString()).toBe('[1,2]//fresh'));
   });
 
+  it('skips automatic config diagnostics for documents above 2 MiB', async () => {
+    vi.useFakeTimers();
+    try {
+      const huge = `{"k":"${'x'.repeat(2 * 1024 * 1024 + 64)}"}`;
+      await renderWithI18n(
+        <LightweightTextEditor
+          viewId="v-huge-json"
+          draftId="draft-huge-json"
+          initialUri="file:///D:/work/huge.json"
+          initialTitle="huge.json"
+          initialContent={huge}
+          initialEncoding="utf8"
+          initialLineEnding="lf"
+        />,
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(editorClient.validateConfig).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('toggles Markdown split preview and handles image paste for saved vs untitled docs', async () => {
     vi.mocked(editorClient.renderMarkdownPreview).mockResolvedValue({
       html: '<h1 data-source-line="1">Preview Heading</h1><p data-source-line="3">Hello <strong>OmniView</strong></p>',

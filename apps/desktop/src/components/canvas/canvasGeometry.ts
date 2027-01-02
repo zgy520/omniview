@@ -1,5 +1,12 @@
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
-import { isBlockLocked, isLineShape, parseShapePayload, strokeWidthToPx, type EdgeCurveKind } from './blockSchemas';
+import {
+  isBlockLocked,
+  isLineShape,
+  parseEdgeStyle,
+  parseShapePayload,
+  strokeWidthToPx,
+  type EdgeCurveKind,
+} from './blockSchemas';
 import { isFrame, rectContains } from './canvasFrames';
 import type { WorldRect } from './spatialIndex';
 
@@ -673,4 +680,57 @@ export function buildEdgePath(
     midY: midY + ((n1.dy + n2.dy) * dist * 3) / 8,
     d: `M ${p1.x} ${p1.y} C ${p1.x + n1.dx * dist} ${p1.y + n1.dy * dist}, ${p2.x + n2.dx * dist} ${p2.y + n2.dy * dist}, ${p2.x} ${p2.y}`,
   };
+}
+
+/**
+ * Conservative world-space bounding box of a connector (endpoints, bezier control-point
+ * convex hull or step corners, plus padding for arrowheads, stroke hit area, and label).
+ */
+export function edgeWorldBounds(
+  from: CanvasBlockDto,
+  to: CanvasBlockDto,
+  edge: Pick<CanvasEdgeDto, 'from_port' | 'to_port' | 'style_json' | 'label'>,
+): WorldRect {
+  const p1 = portPoint(from, edge.from_port);
+  const p2 = portPoint(to, edge.to_port);
+  const curve = parseEdgeStyle(edge.style_json).curve ?? 'bezier';
+  let minX = Math.min(p1.x, p2.x);
+  let maxX = Math.max(p1.x, p2.x);
+  let minY = Math.min(p1.y, p2.y);
+  let maxY = Math.max(p1.y, p2.y);
+  const include = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  if (curve === 'step') {
+    for (const pt of stepPoints(p1, p2, portNormal(edge.from_port), portNormal(edge.to_port))) {
+      include(pt.x, pt.y);
+    }
+  } else if (curve === 'bezier') {
+    const dist = Math.max(40, Math.min(180, Math.hypot(p2.x - p1.x, p2.y - p1.y) * 0.4));
+    const n1 = portNormal(edge.from_port);
+    const n2 = portNormal(edge.to_port);
+    include(p1.x + n1.dx * dist, p1.y + n1.dy * dist);
+    include(p2.x + n2.dx * dist, p2.y + n2.dy * dist);
+  }
+  const hasLabel = Boolean(edge.label && edge.label.length > 0);
+  const padX = hasLabel ? Math.max(48, edge.label!.length * 7) : 32;
+  const padY = hasLabel ? 36 : 32;
+  return {
+    x: minX - padX,
+    y: minY - padY,
+    w: maxX - minX + padX * 2,
+    h: maxY - minY + padY * 2,
+  };
+}
+
+export function edgeIntersectsRect(
+  from: CanvasBlockDto,
+  to: CanvasBlockDto,
+  edge: Pick<CanvasEdgeDto, 'from_port' | 'to_port' | 'style_json' | 'label'>,
+  rect: WorldRect,
+): boolean {
+  return rectsOverlap(edgeWorldBounds(from, to, edge), rect);
 }

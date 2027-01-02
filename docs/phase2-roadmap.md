@@ -18,13 +18,42 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
-- [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已实施并自测通过，本地提交未推送/未发布，待 Windows 人工 QA。
+- [轻量编辑器与无限画布体验及性能深化](#phase2-editor-canvas-perf-052)（`P2-79`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
+- [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已提交并推送 `master`（未打标签、未发布），已补齐 AI 隔离 Windows Release 真机 WebView2 复验，待用户签收。
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
 
-<a id="phase2-stability-051"></a>
-### P2-78 · 稳态、恢复浮层、改名补偿与性能诊断（2027-01-02，自测通过，待 Windows 人工 QA）
+<a id="phase2-editor-canvas-perf-052"></a>
+### P2-79 · 轻量编辑器与无限画布体验及性能深化（2027-01-02，自测与 AI 真机复验通过，待用户签收）
 
-按用户选择推进 v0.5.0 之后的第 1 包稳态与性能问题（**不发布、不打标签、不推送**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，[人工复验](manual-qa.md#phase2-stability-051)。
+承接 `P2-78` 推进 v0.5.0 后第 2 包核心性能优化与一致性修复（**不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，[人工复验](manual-qa.md#phase2-editor-canvas-perf-052)。
+
+| 切片 | 问题与修复 | 涉及层 |
+| --- | --- | --- |
+| 1 · 分片可取消全部替换 | `editorSearchPanel.ts` 的 `replaceEvery` 不再调用同步 `replaceAll(view)`，改用既有 `scanInSlices` 分片收集 `ChangeSpec[]`（保留正则分组 `$1`/`$&`/`$$`、`unquoteSearch` 转义、选区作用域与精确匹配校验），文档/查询变更或面板关闭时自动取消，收集完成后单次 `view.dispatch` 原子提交，支持单步 `Ctrl+Z` 全量撤销。 | `editorSearchPanel.ts` |
+| 2 · 另存为后继续监听外部修改 | `handleSavedEditUri` 在 `oldDocId < 0` 或保存至新 `file:` URI 时，调用 `engineClient.docOpen(nextUri)` + `replaceTab` + `rebindEditorSessionDoc`（保留 `key={editingSession.draft_id}` 不重置编辑器与撤销栈），校验缓存 URI 防并发二次另存为竞态，成功后清除 `diskUnwatched` 与旧 `ignoredDiskChange` 并关闭旧 `oldDocId`。 | `useEditorDraftLifecycle.ts` |
+| 3 · 大型配置文件自动诊断上限 | `LightweightTextEditor.tsx` 新增 `MAX_AUTO_DIAGNOSTICS_CHARS = 2 * 1024 * 1024`，超过 2 MiB 的 JSON/YAML/XML/TOML/INI 跳过后台自动 `validateConfig` IPC 序列化（避免数 MB 停顿诊断卡顿），同时保留手动 JSON 格式化与普通文件完整诊断。 | `LightweightTextEditor.tsx` |
+| 4 · 画布 SVG 连线视口裁剪 | `canvasGeometry.ts` 新增 `edgeWorldBounds`（覆盖直线、折线 `stepPoints` 与贝塞尔控制点凸包，含箭头/命中区与文字标签外扩）与 `edgeIntersectsRect`；`CanvasViewportStage.tsx` 在仅随 `[edges, blockMap]` 变更时预计算边界，按 `visibleWorldRect` 裁剪传给 `CanvasEdgeLayer`（保留选中、重连、编辑标签、当前搜索命中边及导出/打印 `capturing` 全量渲染）。 | `canvasGeometry.ts`、`CanvasViewportStage.tsx` |
+
+- **ADR-010** 01/04/05/07/10/11/15/16：切片替换与诊断上限归编辑器内部，文档句柄重绑归工作区生命周期，连线边界与裁剪归画布几何/舞台层；纯查看路径零额外开销，无新增依赖/迁移/IPC/词条。
+- **自测结果**：
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 及 `omniview-wiring`/`omniview-desktop` `--features ipc-contract`：全部通过（0 警告）。
+  - `cargo test --offline --locked --workspace -j 2 --quiet`：0 失败、27 默认忽略。
+  - `pnpm.cmd typecheck`、双端 IPC 生成校验（8+4 文件）、`python tests/scripts/check_architecture.py`（0 违规）、Python `test_*.py`（40/40）：全部通过。
+  - Vitest（`--maxWorkers=3 --minWorkers=1`）：**187 文件 1,957/1,957 通过**（含新增 5 条覆盖分片替换/取消/单步撤销、另存为重绑、>2 MiB 诊断跳过、SVG 连线视口裁剪与跨视口贝塞尔曲线保留，以及 `layoutGuard.test.tsx`）。
+  - 定向 E2E（12/12 通过）：`log-scroll-drag`、`phase2-editor-outside-change`、`phase2-editor-large-find`（`largeFind: 83.4 ms`）、`phase2-editor-overwrite-target`、`phase2-editor-recovery-background`、`phase2-editor-recovery-frame`、`phase2-notes-canvas`、`phase2-synergy-and-ux-regressions`、`phase2-canvas-selection-zoom`、`phase2-canvas-details`、`phase2-canvas-frames-and-shapes`、`phase2-canvas-connectors`（`navigationToInteractive` P50 `163.4 ms` / P95 `247.2 ms`）。
+- **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p279`、标识 `com.omniview.p279.qa`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop` 或他处 `com.omniview.p237.qa`）：
+  - **体积门禁**：`check_fitness.py` 通过——Release EXE 22.72 MB（LZMA 7.09 MB）、PDFium 7.50 MB（LZMA 2.91 MB）、组合 LZMA **10.00 MB**、NSIS 安装包 `OmniView_0.5.0_x64-setup.exe` **10.31 MB**（低于 12 MB 预警与 15 MB 红线）。
+  - `p279-large-replace-all`（268 ms）：6,292,594 B 文件全部替换完成耗时 **1,673 ms**，单步 `Ctrl+Z` 全量恢复；扫描期间不阻塞，最终原子 `view.dispatch` 提交阶段实测 `maxRafGapMs: 1,017 ms`（属 CodeMirror 单事务批量应用开销，如实记录）。
+  - `p279-save-as-disk-watch`（258 ms）：驱动真实 Win32 `#32770` 另存为对话框保存至新文件后，外部改写并在窗口最小化/恢复时立即触发 `editor-disk-notice[data-change-kind="modified"]`。
+  - `p279-large-json-diagnostics`（255 ms）：2,411,732 B 单行 JSON 编辑并停顿 3.2 s，**`maxRafGapMs: 36 ms`**、无诊断角标与停顿卡顿。
+  - `p279-canvas-culling`（265 ms）：隔离库预置 1,000 块 / 400 连线页，初始仅挂载 **28** 条 SVG 连线，平移后更新为 **67** 条（`changedSet: true`），左键单击连线后块数保持 `54 → 54`。
+  - 独立构建中间产物清理：已核对无占用并移除 `target/review-p279/release/{build,incremental,omniview_desktop.pdb}`，保留 EXE、`resources/pdfium.dll`、`locales/` 与 NSIS 安装包。
+- **剩余风险**：未做人工目视与真实微软拼音/触控板验收；超大规模 `Replace All` 在扫描阶段已分片不阻塞，但最终单步可撤销的 `view.dispatch` 仍会在 6 MB+ 全量替换时产生约 1 s 的单事务应用帧间隔；待用户集中签收后再决定是否发版。
+
+<a id="phase2-stability-051"></a>
+### P2-78 · 稳态、恢复浮层、改名补偿与性能诊断（2027-01-02，自测与 AI 真机复验通过，待用户签收）
+
+按用户选择推进 v0.5.0 之后的第 1 包稳态与性能问题（已推送 `master`：`05bc58d2`、`9a4eefd7`，**不发布、不打标签**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，[人工复验](manual-qa.md#phase2-stability-051)。
 
 | 切片 | 问题与结论 / 修复 | 涉及层 |
 | --- | --- | --- |
@@ -41,7 +70,13 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
   - `pnpm.cmd --dir apps/desktop test --maxWorkers=3 --minWorkers=1 --silent --reporter=dot`：双端 IPC 8+4 文件通过，**187 文件 1,952/1,952 通过**。
   - 并发压测 `notesCanvas.test.tsx` + 3 个重型画布/布局文件（`--maxWorkers=4`）：**5/5 轮（每轮 166/166）通过**。
   - 重复 E2E 稳态回归：`phase2-editor-recovery-background` **10/10**、`phase2-synergy-and-ux-regressions` **5/5**、`log-scroll-drag` **5/5**、`phase2-canvas-details` **10/10**、`phase2-editor-recovery-frame` **2/2**（含 `<main>` 零位移断言）。
-- **未运行项与剩余风险**：未重建 NSIS 安装包（仅改现有代码、零新依赖，安装包体积理论基本不变但未实测）；未做 Windows WebView2 真机目视核对悬浮恢复卡片与更新提示同时堆叠时的遮挡观感、真实微软拼音输入法及触控板手势；`desktop_startup_bench.mjs` 的 `key_errors: 5` 与 P2-76 偶发 66–72 MB 峰值未在本机复现，仍待后续真实桌面观察。
+- **AI Windows Release 真机 WebView2 复验**（2027-01-02，随 `P2-79` 隔离构建 `com.omniview.p279.qa` 实测）：
+  - `p278-idle-memory`（392 ms）：空载 5 s 主进程工作集 **31.14 MiB**（私有 **8.94 MiB**），远低于 70 MB 红线。
+  - `p278-recovery-verify`（270 ms）：`shell-floating-notices` 为 `position: fixed`，`editor-recovery-banner` 位于其内且 `<main>` 顶部坐标零位移（`72 → 72`），丢弃按钮正常清除浮层。
+  - `p278-editor-shortcuts`（271 ms）：焦点在工具栏按钮时 `Ctrl+G`、`Ctrl+F`、`Ctrl+H` 分别正确聚焦行号跳转、查找与替换输入框。
+  - `p278-log-scroll-drag`（253 ms）：20 万行日志按住纵向滚动条拖住 1.2 s 期间 `scroll-drag-target` 持续可见，`mouseup`（计数 1）后 1.2 s 与 2.2 s 均已隐藏。
+  - `p279-canvas-culling` 同步覆盖：左键单击连线路径后块数保持 `54 → 54`。
+- **未运行项与剩余风险**：未做人工目视核对悬浮恢复卡片与更新提示同时堆叠时的遮挡观感、真实微软拼音输入法及触控板手势；`desktop_startup_bench.mjs` 的 `key_errors: 5` 与 P2-76 偶发 66–72 MB 峰值未在本机复现，仍待后续真实桌面观察。
 
 <a id="phase2-release-050"></a>
 ### P2-77 · v0.5.0 发布准备（2027-01-01，自测通过，用户授权发布）

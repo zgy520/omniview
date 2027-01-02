@@ -12,7 +12,6 @@ import {
   closeSearchPanel,
   getSearchQuery,
   openSearchPanel,
-  replaceAll,
   search,
   searchPanelOpen,
   setSearchQuery,
@@ -280,6 +279,7 @@ export function createEditorSearchExtension(
     let count: MatchCount | null = null;
     let stopCounting = () => {};
     let stopSeeking = () => {};
+    let stopReplacing = () => {};
     let recountTimer = 0;
 
     const showCount = () => {
@@ -586,7 +586,47 @@ export function createEditorSearchExtension(
     });
 
     const replaceEvery = () => {
-      if (knownMatches()?.length !== 0) replaceAll(view);
+      const { state } = view;
+      const query = getSearchQuery(state);
+      if (!query.valid || state.readOnly || knownMatches()?.length === 0) return;
+      stopReplacing();
+      stopSeeking();
+      const changes: { from: number; to: number; insert: string }[] = [];
+      let aborted = false;
+      const stillValid = () => {
+        const cur = getSearchQuery(view.state);
+        return (
+          view.state.doc === state.doc &&
+          !view.state.readOnly &&
+          sameSearch(cur, query) &&
+          cur.replace === query.replace
+        );
+      };
+      stopReplacing = scanInSlices(
+        searchMatches(state, query),
+        (match) => {
+          if (!stillValid()) {
+            aborted = true;
+            return true;
+          }
+          if (!match.precise) return false;
+          changes.push({
+            from: match.from,
+            to: match.to,
+            insert: replacementText(query, match),
+          });
+          return false;
+        },
+        () => {
+          stopReplacing = () => {};
+          if (aborted || changes.length === 0 || !stillValid()) return;
+          view.dispatch({
+            changes,
+            effects: EditorView.announce.of(state.phrase('replaced $ matches', changes.length)),
+            userEvent: 'input.replace.all',
+          });
+        },
+      );
     };
 
     replaceInput.addEventListener('keydown', (e) => {
@@ -661,12 +701,14 @@ export function createEditorSearchExtension(
           tr.effects.some((e) => e.is(setSearchQuery) || e.is(setSearchScopeEffect)),
         );
         if (update.docChanged || update.selectionSet || queryChanged) {
+          if (update.docChanged || queryChanged) stopReplacing();
           refreshFromState(update.state);
         }
       },
       destroy() {
         stopCounting();
         stopSeeking();
+        stopReplacing();
         window.clearTimeout(recountTimer);
         if (panelSteps.get(view) === step) panelSteps.delete(view);
         if (view.state.field(searchScopeField, false)) {
