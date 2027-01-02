@@ -1592,15 +1592,17 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 <a id="phase2-print-capability"></a>
 ## P2-83 · CAP-02 跨格式打印能力独立化（按 `viewId` 路由）
 
-对应[自测记录](phase2-roadmap.md#phase2-print-capability)（未打标签、未发布，待用户签收）。
+对应[自测记录](phase2-roadmap.md#phase2-print-capability)（已提交 `98257376`，未打标签、未发布；用户授权 AI 按人为操作模拟完成验收）。
 
-- [ ] **文本与 Office 打印统一入口**：从文档栏打印按钮、`文件 → 打印`、正文右键 `打印` 与命令面板 `Ctrl+K` 分别唤起 TXT 打印弹窗（并验证快捷键速查表含 `Ctrl+P`），以及 XLSX/PPTX 打印弹窗均正常打开与 `Escape` 关闭。
-- [ ] **同文件双开分屏打印隔离**：将 PDF 分屏双开为 `#1` / `#2`，两侧文档栏均独立显示打印按钮，打印状态（如禁用态）按 `viewId` 隔离不互相影响。
+- [x] **文本与 Office 打印统一入口**：从文档栏打印按钮、`文件 → 打印`、正文右键 `打印` 与命令面板 `Ctrl+K` 分别唤起 TXT 打印弹窗（并验证快捷键速查表含 `Ctrl+P`），以及 XLSX/PPTX 打印弹窗均正常打开与 `Escape` 关闭。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p283.qa`）
+- [x] **同文件双开分屏打印隔离**：将 PDF 与 TXT 分别分屏双开为 `#1` / `#2`，两侧文档栏均独立显示可用打印按钮，打印状态与弹窗唤起按 `viewId` 隔离互不影响。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p283.qa`）
 
-**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p283.qa`，WebView2 `Edg/159.0.4402.78`，不代替以上勾选）：
-- `p283-text-print-entries`（308 ms）通过：`docbar-print-btn`、`file-menu-print-btn`、`ctx-print`、命令面板 `Ctrl+K` 全部 4 个入口均打开 `text-print-modal` 并可 `Escape` 关闭；快捷键速查表含 `Ctrl+P`。
-- `p283-office-print`（287 ms）与 `p283-pptx-print`（296 ms）通过：XLSX 与 PPTX 打印弹窗均正常打开与关闭。
-- `p283-pdf-dual-print-entries`（281 ms）通过：PDF 分屏双开后 `#1` / `#2` 均独立渲染 `docbar-print-btn`。
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p283.qa`，WebView2 `Edg/159.0.4402.78`，5/5 通过，按用户明确授权签收）：
+- `p283-text-print-entries`（287 ms）通过：`docbar-print-btn`、`file-menu-print-btn`、`ctx-print`、命令面板 `Ctrl+K` 全部 4 个入口均打开 `text-print-modal` 并可 `Escape` 关闭；快捷键速查表含 `Ctrl+P`。
+- `p283-office-print`（282 ms）与 `p283-pptx-print`（300 ms）通过：XLSX 与 PPTX 打印弹窗均正常打开与关闭。
+- `p283-pdf-dual-print-entries`（261 ms）通过：PDF 分屏双开后 `#1` / `#2` 均独立渲染彼此独立的可用 `docbar-print-btn`（`distinct: true`、`primaryDisabled: false`、`secondaryDisabled: false`）。
+- `p283-txt-dual-print-isolation`（281 ms）通过：TXT 分屏双开后 `#1` / `#2` 均独立渲染 `docbar-print-btn`（`distinct: true`），分别点击主/副分屏打印按钮均可独立打开 `text-print-modal` 并由 `Escape` 关闭。
+- 4 张截图（`p283-text-print-modal`、`p283-xlsx-print-modal`、`p283-pdf-dual-print`、`p283-txt-dual-print`）人工核对排版清晰且无外层横向溢出。
 - 截图核对：`p283-text-print-modal.png`、`p283-xlsx-print-modal.png`、`p283-pdf-dual-print.png` 视觉排版正常。
 - 安装包体积：`OmniView_0.5.0_x64-setup.exe` **10.32 MB**，组合 LZMA **10.02 MB**（`check_fitness.py` 通过）。
 
