@@ -54,6 +54,10 @@ import {
   registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
+import {
+  notifyFindCapabilityChanged,
+  registerFindCapability,
+} from '../viewers/findCapability';
 import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
 import {
   registerViewerCommandProvider,
@@ -1812,13 +1816,25 @@ export function TextViewer({
   useCtrlWheelZoom(scrollRef, logToolbar ? handleLogWheelZoom : undefined,
     [tab.doc_id, logToolbar, handleLogWheelZoom, switchingEncoding, diffTarget]);
 
-  // Register unified system-level Viewport Fit, Zoom, Find & Print actions
+  // Register unified Find capability (CAP-01) & Viewport Fit, Zoom, Print actions
+  const textViewId = useAppStore(
+    (s) => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`,
+  );
+  const searchOpenRef = useRef(searchFilter.searchOpen);
+  searchOpenRef.current = searchFilter.searchOpen;
+
+  useEffect(() => {
+    notifyFindCapabilityChanged();
+  }, [searchFilter.searchOpen]);
+
   const shellCtrlRef = useRef({
     setMdWidthMode: richViews.setMdWidthMode,
     mdWidthMode: richViews.mdWidthMode,
     wrap,
     adjustFontSize,
     resetFontSize,
+    openFind: () => {},
+    closeFind: () => {},
     toggleFind: () => {},
     openProperties: () => {},
     openPrint: () => {},
@@ -1829,6 +1845,15 @@ export function TextViewer({
     wrap,
     adjustFontSize,
     resetFontSize,
+    openFind: () => {
+      searchFilter.setSearchOpen(true);
+      window.setTimeout(() => {
+        const input = searchFilter.searchInputRef.current;
+        input?.focus();
+        input?.select();
+      }, 0);
+    },
+    closeFind: () => searchFilter.closeSearchBarAndReset(),
     toggleFind: () => {
       if (searchFilter.searchOpen) {
         searchFilter.closeSearchBarAndReset();
@@ -1844,6 +1869,16 @@ export function TextViewer({
     openProperties: () => setPropertiesOpen(true),
     openPrint: openTextPrintModal,
   };
+
+  useLayoutEffect(() => {
+    return registerFindCapability(textViewId, {
+      open: () => shellCtrlRef.current.openFind(),
+      close: () => shellCtrlRef.current.closeFind(),
+      toggle: () => shellCtrlRef.current.toggleFind(),
+      step: (delta) => handleF3StepRef.current(delta),
+      isOpen: () => searchOpenRef.current,
+    });
+  }, [textViewId]);
 
   const isMarkdownDoc = Boolean(info?.is_markdown);
   useEffect(() => {
@@ -1875,7 +1910,6 @@ export function TextViewer({
       zoomOut: () => shellCtrlRef.current.adjustFontSize(-1),
       resetZoom: () => shellCtrlRef.current.resetFontSize(),
       getZoomLabel: () => `${Math.round((fontSizeRef.current / DEFAULT_FONT_SIZE) * 100)}%`,
-      toggleFind: () => shellCtrlRef.current.toggleFind(),
       openProperties: () => shellCtrlRef.current.openProperties(),
       propertiesLabelKey: 'menu.document_properties',
       documentActionsInMenu: logToolbar,

@@ -100,6 +100,7 @@ export function ShortcutCheatsheetModal({
       ],
     },
   ];
+  const findCap = viewId ? findCapability(viewId) : undefined;
   {
     const isEditorKind = activeViewerKind === 'editor_draft' || activeViewerKind === 'editor';
     const isCanvasKind = activeViewerKind === 'canvas_page';
@@ -112,16 +113,10 @@ export function ShortcutCheatsheetModal({
         if (keys) entries.push({ keys, labelKey });
       }
     }
-    const findCap = viewId ? findCapability(viewId) : undefined;
-    if (findCap) {
+    if (findCap && !isEditorKind && !isCanvasKind) {
       for (const cmd of commandsForFindCapability(findCap)) {
         entries.push({ keys: cmd.shortcut, labelKey: cmd.label });
       }
-    } else if (controller?.toggleFind && !isEditorKind && !isCanvasKind) {
-      entries.push(
-        { keys: 'Ctrl+F', labelKey: 'menu.find' },
-        { keys: 'F3 / Shift+F3', labelKey: 'shortcuts.action_find_step' },
-      );
     }
     if (controller?.zoomIn && controller.zoomOut && !isCanvasKind) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
     if (controller?.resetZoom && !isCanvasKind) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
@@ -261,7 +256,7 @@ export function ShortcutCheatsheetModal({
         ...(controller?.print ? [{ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' }] : []),
       ],
     });
-  } else if (activeViewerKind === 'office' && controller?.toggleFind) {
+  } else if (activeViewerKind === 'office' && Boolean(findCap || controller)) {
     groups.push({
       id: 'viewer-office',
       titleKey: 'shortcuts.group_office',

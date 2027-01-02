@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CanvasResizeHandles } from '../components/canvas/CanvasResizeHandles';
 import { CommandPalette } from '../components/CommandPalette';
 import { ShortcutCheatsheetModal } from '../components/ShortcutCheatsheetModal';
 import { ViewerDocumentBar } from '../components/ViewerDocumentBar';
@@ -11,7 +12,12 @@ import { useDocumentFind } from '../features/find/useDocumentFind';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
-import { findCapability, type FindCapability } from '../viewers/findCapability';
+import {
+  findCapability,
+  notifyFindCapabilityChanged,
+  registerFindCapability,
+  type FindCapability,
+} from '../viewers/findCapability';
 
 function makeTab(docId: number, uri: string, title: string): DocOpenResponse {
   return {
@@ -280,5 +286,51 @@ describe('CAP-01 FindCapability & FindSession', () => {
       expect(findCapability(viewId)).toBeUndefined();
       expect(screen.queryByTestId('docbar-find-btn')).toBeNull();
     });
+  });
+
+  it('updates docbar-find-btn aria-expanded when find state changes and expands lone west/east text resize grips', async () => {
+    const i18n = await initI18nWithManifest(defaultManifest, undefined, 'en');
+    let openState = false;
+    const unregister = registerFindCapability('document:777', {
+      open: () => {
+        openState = true;
+        notifyFindCapabilityChanged();
+      },
+      close: () => {
+        openState = false;
+        notifyFindCapabilityChanged();
+      },
+      toggle: () => {
+        openState = !openState;
+        notifyFindCapabilityChanged();
+      },
+      isOpen: () => openState,
+    });
+    try {
+      render(
+        <I18nextProvider i18n={i18n}>
+          <ViewerDocumentBar docId={777} />
+        </I18nextProvider>,
+      );
+      const btn = screen.getByTestId('docbar-find-btn');
+      expect(btn).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(btn);
+      expect(btn).toHaveAttribute('aria-expanded', 'true');
+      act(() => {
+        openState = false;
+        notifyFindCapabilityChanged();
+      });
+      expect(btn).toHaveAttribute('aria-expanded', 'false');
+    } finally {
+      unregister();
+    }
+
+    const { rerender } = render(<CanvasResizeHandles handles={['w']} onStart={() => {}} />);
+    expect(screen.getByTestId('canvas-resize-w').className).toContain('inset-y-0.5');
+    rerender(
+      <CanvasResizeHandles handles={['n', 'e', 's', 'w', 'ne', 'sw', 'nw']} onStart={() => {}} />,
+    );
+    expect(screen.getByTestId('canvas-resize-w').className).toContain('inset-y-3');
+    expect(screen.getByTestId('canvas-resize-e').className).toContain('inset-y-3');
   });
 });

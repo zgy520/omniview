@@ -1,5 +1,5 @@
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import {
@@ -17,6 +17,11 @@ import {
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { useAppStore } from '../../store/appStore';
+import {
+  notifyFindCapabilityChanged,
+  registerFindCapability,
+} from '../../viewers/findCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -1024,23 +1029,42 @@ export function SpreadsheetCanvasView({
     };
   }, [docId, cancelActiveSearch]);
 
-  // Register Find & Zoom actions for the shell common menu bar
-  const shellCtrlRef = useRef({
-    toggleFind: () => {},
-  });
-  shellCtrlRef.current = {
-    toggleFind: () => {
-      setSearchOpen((prev) => {
-        const next = !prev;
-        if (next) {
-          window.setTimeout(() => searchInputRef.current?.focus(), 0);
-        } else {
-          cancelActiveSearch();
-        }
-        return next;
-      });
-    },
-  };
+  // Register Find capability (CAP-01) & Zoom actions for the shell common menu bar
+  const sheetViewId = useAppStore(
+    (s) => s.viewBindings[docId]?.viewId ?? `document:${docId}`,
+  );
+  const searchOpenRef = useRef(searchOpen);
+  searchOpenRef.current = searchOpen;
+
+  useEffect(() => {
+    notifyFindCapabilityChanged();
+  }, [searchOpen]);
+
+  useLayoutEffect(() => {
+    return registerFindCapability(sheetViewId, {
+      open: () => {
+        setSearchOpen(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+      },
+      close: () => {
+        setSearchOpen(false);
+        cancelActiveSearch();
+      },
+      toggle: () => {
+        setSearchOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            window.setTimeout(() => searchInputRef.current?.focus(), 0);
+          } else {
+            cancelActiveSearch();
+          }
+          return next;
+        });
+      },
+      step: (delta) => f3StepRef.current(delta),
+      isOpen: () => searchOpenRef.current,
+    });
+  }, [sheetViewId, cancelActiveSearch]);
 
   useEffect(() => {
     return registerViewportFitController(docId, {
@@ -1048,7 +1072,6 @@ export function SpreadsheetCanvasView({
       zoomOut: () => applySheetZoom(zoomRef.current - SHEET_ZOOM_STEP, false),
       resetZoom: () => applySheetZoom(1, false),
       getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
-      toggleFind: () => shellCtrlRef.current.toggleFind(),
       print: () => setSheetPrintOpen(true),
       ...(onOpenProperties
         ? {

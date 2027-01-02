@@ -1,13 +1,18 @@
-import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import type { TFunction } from 'i18next';
 import type { CanvasBlockDto, CanvasViewport } from '../../generated/core';
 import { contributeViewerCommands } from '../../utils/commandRegistry';
 import { registerDocumentKeyHandler } from '../../utils/shortcut';
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import {
+  notifyFindCapabilityChanged,
+  registerFindCapability,
+} from '../../viewers/findCapability';
 import type { PaperStyle } from './CanvasToolbar';
 
 export interface UseCanvasCommandsOptions {
   docId?: number;
+  viewId: string;
   viewportRef: MutableRefObject<CanvasViewport>;
   blocksRef: MutableRefObject<CanvasBlockDto[]>;
   searchInputRef: MutableRefObject<HTMLInputElement | null>;
@@ -46,6 +51,7 @@ export interface UseCanvasCommandsOptions {
  */
 export function useCanvasCommands({
   docId,
+  viewId,
   viewportRef,
   blocksRef,
   searchInputRef,
@@ -77,6 +83,36 @@ export function useCanvasCommands({
   setSelectedEdgeId,
   setPaperStyle,
 }: UseCanvasCommandsOptions): void {
+  const searchStateRef = useRef({ searchOpen, searchMatchesLength, searchIndex, focusSearchMatch });
+  searchStateRef.current = { searchOpen, searchMatchesLength, searchIndex, focusSearchMatch };
+
+  useEffect(() => {
+    notifyFindCapabilityChanged();
+  }, [searchOpen]);
+
+  useLayoutEffect(() => {
+    const openFind = () => {
+      setSearchOpen(true);
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus({ preventScroll: true });
+        searchInputRef.current?.select();
+      });
+    };
+    return registerFindCapability(viewId, {
+      open: openFind,
+      close: () => setSearchOpen(false),
+      toggle: () => {
+        if (searchStateRef.current.searchOpen) setSearchOpen(false);
+        else openFind();
+      },
+      step: (delta) => {
+        const s = searchStateRef.current;
+        if (s.searchMatchesLength > 0) s.focusSearchMatch(s.searchIndex + delta);
+      },
+      isOpen: () => searchStateRef.current.searchOpen,
+    });
+  }, [viewId, searchInputRef, setSearchOpen]);
+
   useEffect(() => {
     if (docId === undefined) return;
     const openFind = () => {
@@ -93,7 +129,6 @@ export function useCanvasCommands({
       zoomOut: () => zoomAt(viewportRef.current.zoom / 1.2),
       resetZoom: () => zoomAt(1),
       getZoomLabel: () => `${Math.round(viewportRef.current.zoom * 100)}%`,
-      toggleFind: openFind,
       print: () => void handlePrint(),
     });
     const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {

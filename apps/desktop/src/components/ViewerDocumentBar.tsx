@@ -87,7 +87,8 @@ export function ViewerDocumentBar({
   void zoomTick;
   const ctrl = docId !== undefined ? getViewportFitController(docId) : null;
   const findCap = findCapability(viewId);
-  const onFind = findCap ? () => findCap.toggle() : ctrl?.toggleFind;
+  const onFind = findCap ? () => findCap.toggle() : undefined;
+  const findOpen = Boolean(findCap?.isOpen?.());
 
   const hasFind = Boolean(onFind);
   // Capability remains registered even when this viewer prefers the app menus.
@@ -169,6 +170,7 @@ export function ViewerDocumentBar({
             type="button"
             data-testid="docbar-find-btn"
             aria-label={t('menu.find')}
+            aria-expanded={findOpen}
             onClick={() => onFind?.()}
             className="ov-btn-ghost ov-md-tool shrink-0"
           >

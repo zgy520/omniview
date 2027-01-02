@@ -11,7 +11,10 @@ import { transformRectForRotation, type PdfRotation } from './pdfGeometry';
 import { engineClient } from '../../services/engineClient';
 import { useDocumentFind } from '../../features/find/useDocumentFind';
 import type { FindRunContext } from '../../features/find/findSession';
-import type { FindCapability } from '../../viewers/findCapability';
+import {
+  notifyFindCapabilityChanged,
+  type FindCapability,
+} from '../../viewers/findCapability';
 import type { PdfSearchMatch, PdfSearchProgress } from '../../types/pdf';
 
 export interface UsePdfSearchParams {
@@ -97,6 +100,10 @@ export function usePdfSearch({
   if (searchQuery.trim()) {
     lastNonEmptyQueryRef.current = searchQuery.trim();
   }
+
+  useEffect(() => {
+    notifyFindCapabilityChanged();
+  }, [searchOpen]);
 
   useEffect(() => {
     activeSearchIdRef.current = 0;

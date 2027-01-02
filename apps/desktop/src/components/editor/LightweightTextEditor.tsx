@@ -43,6 +43,7 @@ import {
 } from '@codemirror/search';
 import { getEditorPrefs, usePhase2Prefs } from '../../services/phase2Prefs';
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { registerFindCapability } from '../../viewers/findCapability';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { appErrorI18nKey, normalizeAppError } from '../../utils/appError';
 import { readClipboard } from '../../utils/clipboardText';
@@ -1377,6 +1378,29 @@ export function LightweightTextEditor({
     [clearRecoveryTimer, onReloadedSession, t, viewId],
   );
 
+  const editorViewId = useAppStore((s) =>
+    docId !== undefined ? (s.viewBindings[docId]?.viewId ?? viewId) : viewId,
+  );
+  useLayoutEffect(() => {
+    return registerFindCapability(editorViewId, {
+      open: () => {
+        if (cmRef.current) openSearchPanel(cmRef.current);
+      },
+      close: () => {
+        if (cmRef.current && searchPanelOpen(cmRef.current.state)) {
+          closeSearchPanel(cmRef.current);
+        }
+      },
+      toggle: () => {
+        const view = cmRef.current;
+        if (!view) return;
+        if (searchPanelOpen(view.state)) closeSearchPanel(view);
+        else openSearchPanel(view);
+      },
+      isOpen: () => Boolean(cmRef.current && searchPanelOpen(cmRef.current.state)),
+    });
+  }, [editorViewId]);
+
   useEffect(() => {
     if (docId === undefined) return;
     return registerViewportFitController(docId, {
@@ -1384,9 +1408,6 @@ export function LightweightTextEditor({
       zoomOut: () => setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1)),
       resetZoom: () => setFontSize(getEditorPrefs().fontSize),
       getZoomLabel: () => `${Math.round((fontSize / getEditorPrefs().fontSize) * 100)}%`,
-      toggleFind: () => {
-        if (cmRef.current) openSearchPanel(cmRef.current);
-      },
       print: handlePrint,
     });
   }, [docId, fontSize, handlePrint]);

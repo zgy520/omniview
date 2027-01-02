@@ -405,7 +405,7 @@ function CommandPaletteDialog({
       const activeViewId =
         useAppStore.getState().viewBindings[activeDocId]?.viewId ?? `document:${activeDocId}`;
       const findCap = findCapability(activeViewId);
-      const onFind = findCap ? () => findCap.toggle() : ctrl?.toggleFind;
+      const onFind = findCap ? () => findCap.toggle() : undefined;
       if (onFind) {
         out.push({
           id: 'viewer-find',

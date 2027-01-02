@@ -1,5 +1,5 @@
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
@@ -16,6 +16,10 @@ import {
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
+import {
+  notifyFindCapabilityChanged,
+  registerFindCapability,
+} from '../../viewers/findCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -537,24 +541,45 @@ export function DocxReaderView({
     });
   }, [searchOpen]);
 
+  const docxViewId = useAppStore(
+    (s) => s.viewBindings[docId]?.viewId ?? `document:${docId}`,
+  );
+  const searchOpenRef = useRef(searchOpen);
+  searchOpenRef.current = searchOpen;
+
+  useEffect(() => {
+    notifyFindCapabilityChanged();
+  }, [searchOpen]);
+
   const shellCtrlRef = useRef({
     onSetWidthMode,
     docxWidthMode,
     onZoomChange,
-    toggleFind: () => {},
   });
   shellCtrlRef.current = {
     onSetWidthMode,
     docxWidthMode,
     onZoomChange,
-    toggleFind: () => {
-      setSearchOpen((prev) => {
-        const next = !prev;
-        if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
-        return next;
-      });
-    },
   };
+
+  useLayoutEffect(() => {
+    return registerFindCapability(docxViewId, {
+      open: () => {
+        setSearchOpen(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+      },
+      close: () => setSearchOpen(false),
+      toggle: () => {
+        setSearchOpen((prev) => {
+          const next = !prev;
+          if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+          return next;
+        });
+      },
+      step: (delta) => f3StepRef.current(delta),
+      isOpen: () => searchOpenRef.current,
+    });
+  }, [docxViewId]);
 
   useEffect(() => {
     return registerViewportFitController(docId, {
@@ -587,7 +612,6 @@ export function DocxReaderView({
         shellCtrlRef.current.onZoomChange(1);
       },
       getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
-      toggleFind: () => shellCtrlRef.current.toggleFind(),
       ...(onOpenProperties
         ? {
             openProperties: onOpenProperties,

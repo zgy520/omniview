@@ -19,20 +19,32 @@ export interface CanvasResizeHandlesProps {
 
 /** Invisible grips along the border of a selected block. The cursor shows what they do. */
 export function CanvasResizeHandles({ handles, onStart }: CanvasResizeHandlesProps) {
-  return handles.map((handle) => (
-    <div
-      key={handle}
-      role="presentation"
-      data-testid={`canvas-resize-${handle}`}
-      style={{
-        scale: handle === 'n' || handle === 's'
-          ? '1 var(--canvas-grip-scale, 1)'
-          : handle === 'e' || handle === 'w'
-            ? 'var(--canvas-grip-scale, 1) 1'
-            : 'var(--canvas-grip-scale, 1)',
-      }}
-      onMouseDown={(ev) => onStart(ev, handle)}
-      className={`pointer-events-auto absolute ${HANDLE_CLASS[handle]}`}
-    />
-  ));
+  const loneWest = !handles.includes('nw') && !handles.includes('sw');
+  const loneEast = !handles.includes('ne') && !handles.includes('se');
+  return handles.map((handle) => {
+    // On single-line text blocks without corner handles, span the full vertical
+    // edge so the grip clears the centered 16px connector port dot.
+    const posClass =
+      handle === 'w' && loneWest
+        ? 'inset-y-0.5 -left-1.5 w-2 cursor-ew-resize'
+        : handle === 'e' && loneEast
+          ? 'inset-y-0.5 -right-1.5 w-2 cursor-ew-resize'
+          : HANDLE_CLASS[handle];
+    return (
+      <div
+        key={handle}
+        role="presentation"
+        data-testid={`canvas-resize-${handle}`}
+        style={{
+          scale: handle === 'n' || handle === 's'
+            ? '1 var(--canvas-grip-scale, 1)'
+            : handle === 'e' || handle === 'w'
+              ? 'var(--canvas-grip-scale, 1) 1'
+              : 'var(--canvas-grip-scale, 1)',
+        }}
+        onMouseDown={(ev) => onStart(ev, handle)}
+        className={`pointer-events-auto absolute ${posClass}`}
+      />
+    );
+  });
 }

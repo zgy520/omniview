@@ -91,7 +91,7 @@ export function ShellFileContextMenu({
       ? (useAppStore.getState().viewBindings[targetDocId]?.viewId ?? `document:${targetDocId}`)
       : null;
   const findCap = body ? findCapability(targetViewId) : undefined;
-  const onFind = findCap ? () => findCap.toggle() : ctrl?.toggleFind;
+  const onFind = findCap ? () => findCap.toggle() : undefined;
   const focusedObject = menu.viewerItems.some(action => action.objectOnly);
   const commands = body && !focusedObject ? collectViewerCommands(targetDocId) : [];
   const zoom = [

@@ -418,7 +418,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
       expect(within(officeSpecific).queryByTestId('office-open-default-btn')).not.toBeInTheDocument();
       expect(within(officeBar).getByTestId('docbar-find-btn')).toBeInTheDocument();
       const ctrl = getViewportFitController(902);
-      expect(ctrl?.toggleFind).toBeTypeOf('function');
+      expect(findCapability('document:902')?.toggle).toBeTypeOf('function');
       if (kind === 'docx') {
         expect(within(officeSpecific).queryByTestId('docx-zoom-trigger')).not.toBeInTheDocument();
         expect(officeStatus.textContent).not.toContain('%');

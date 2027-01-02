@@ -1,5 +1,5 @@
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
@@ -13,6 +13,10 @@ import {
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
+import {
+  notifyFindCapabilityChanged,
+  registerFindCapability,
+} from '../../viewers/findCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -301,18 +305,34 @@ export function PptxStageView({
   }, [presenting]);
 
   const isDefaultZoom = Math.abs(zoomFactor - 1) < 0.01;
-  const shellCtrlRef = useRef({
-    toggleFind: () => {},
-  });
-  shellCtrlRef.current = {
-    toggleFind: () => {
-      setSearchOpen((prev) => {
-        const next = !prev;
-        if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
-        return next;
-      });
-    },
-  };
+  const pptxViewId = useAppStore(
+    (s) => s.viewBindings[docId]?.viewId ?? `document:${docId}`,
+  );
+  const searchOpenRef = useRef(searchOpen);
+  searchOpenRef.current = searchOpen;
+
+  useEffect(() => {
+    notifyFindCapabilityChanged();
+  }, [searchOpen]);
+
+  useLayoutEffect(() => {
+    return registerFindCapability(pptxViewId, {
+      open: () => {
+        setSearchOpen(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+      },
+      close: () => setSearchOpen(false),
+      toggle: () => {
+        setSearchOpen((prev) => {
+          const next = !prev;
+          if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+          return next;
+        });
+      },
+      step: (delta) => f3StepRef.current(delta),
+      isOpen: () => searchOpenRef.current,
+    });
+  }, [pptxViewId]);
 
   useEffect(() => {
     const fitSlide = () => setZoomFactor(1);
@@ -330,7 +350,6 @@ export function PptxStageView({
       },
       resetZoom: fitSlide,
       getZoomLabel: () => `${Math.round(zoomFactorRef.current * 100)}%`,
-      toggleFind: () => shellCtrlRef.current.toggleFind(),
       print: () => setHandoutPrintOpen(true),
       ...(onOpenProperties
         ? {

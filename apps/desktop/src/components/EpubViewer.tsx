@@ -7,7 +7,10 @@ import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import { addBookmarkCommand } from '../viewers/bookmarkCapability';
-import type { FindCapability } from '../viewers/findCapability';
+import {
+  notifyFindCapabilityChanged,
+  type FindCapability,
+} from '../viewers/findCapability';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import {
@@ -191,6 +194,10 @@ export function EpubViewer({
   const epubViewId = useAppStore(
     (s) => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`,
   );
+  useEffect(() => {
+    notifyFindCapabilityChanged();
+  }, [search.searchOpen]);
+
   const findCapRef = useRef<FindCapability>({
     open: () => {},
     toggle: () => {},

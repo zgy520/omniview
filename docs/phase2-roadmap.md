@@ -18,11 +18,34 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
+- [CAP-01 全格式查找收口与 2 处真机体验修复](#phase2-find-cap-closeout)（`P2-82`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
 - [大文件模块化拆分](#phase2-large-file-decomposition)（`P2-81`）已提交（`3620de45`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，未打标签、未发布）。
 - [CAP-01 跨格式查找能力样板](#phase2-find-capability-pilot)（`P2-80`）已提交（`cb9eefb1`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（未打标签、未发布）。
 - [轻量编辑器与无限画布体验及性能深化](#phase2-editor-canvas-perf-052)（`P2-79`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
 - [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已提交并推送 `master`（未打标签、未发布），已补齐 AI 隔离 Windows Release 真机 WebView2 复验，待用户签收。
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
+
+<a id="phase2-find-cap-closeout"></a>
+### P2-82 · CAP-01 全格式查找收口与 2 处真机体验修复（2027-01-02，自测与 AI 真机复验通过，待用户签收）
+
+按已批准选项 A 完成 `CAP-01` 跨格式查找彻底收口并修复 `P2-80`/`P2-81` 真机复验中发现的 2 处交互细节（**不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，[人工复验](manual-qa.md#phase2-find-cap-closeout)。
+
+| 切片 | 问题与修复 | 涉及层 |
+| --- | --- | --- |
+| 1 · `CAP-01` 注册表彻底收口 | `findCapability.ts` 新增 `notifyFindCapabilityChanged()`；迁入最后 6 个仍走兜底路径的视图/模块（`TextViewer.tsx`、`DocxReaderView.tsx`、`PptxStageView.tsx`、`SpreadsheetCanvasView.tsx`、`LightweightTextEditor.tsx`、`useCanvasCommands.ts`），并在 PDF/EPUB/Text/Office/Canvas 状态切换时通知订阅者。彻底移除 `ViewportFitController.toggleFind` 与 `ViewerDocumentBar`/`CommandPalette`/`ShellFileContextMenu`/`ShortcutCheatsheetModal` 全部兼容分支。 | `viewers/findCapability.ts`、`viewportFitRegistry.ts`、外壳 4 入口、6 视图 |
+| 2 · 放大镜悬停气泡不遮挡搜索条 | `ViewerDocumentBar.tsx` 的 `docbar-find-btn` 透传 `aria-expanded={Boolean(findCap?.isOpen?.())}`，复用既有 CSS `:not([aria-expanded="true"])::after` 规则，搜索条展开时自动隐藏悬停气泡，不再盖住 EPUB/PDF/Office 输入框左侧。 | `ViewerDocumentBar.tsx` |
+| 3 · 单行文本框左侧缩放热区去重叠 | `CanvasResizeHandles.tsx` 对不含角手柄的独立 `w`/`e` 边手柄（即 `TEXT_RESIZE_HANDLES = ['w']`）由 `inset-y-3` 扩至 `inset-y-0.5`，使 37–44 px 单行文本框左侧抓手高达 31–40 px，上下避开居中 16 px 连接端口；保留中心端口拉线能力，多手柄方框保持 `inset-y-3`。 | `CanvasResizeHandles.tsx` |
+
+- **ADR-010** 01/04/07/10/11/15：查找能力 100% 由 `CAP-01` 单源驱动，状态归视图 `viewId`，纯查看路径零额外开销；画布手柄修复严格限定于纯表现组件内。
+- **自测结果**：
+  - `Select-String` 确认 `viewportFitRegistry.ts`、`useCanvasCommands.ts`、外壳 4 入口、`office/*` 与 `LightweightTextEditor.tsx` 中 `toggleFind` 零残留。
+  - `python tests/scripts/check_architecture.py`（0 违规）、Python `test_*.py`（40/40）、`cargo fmt --all -- --check`、3 组 `cargo clippy -- -D warnings`（含 `ipc-contract`）、`cargo test --offline --locked --workspace -j 2 --quiet`（0 失败）：全部通过。
+  - `pnpm.cmd typecheck`（0 错误）、双端 IPC 生成校验（8+4 文件）、Vitest（`--maxWorkers=3 --minWorkers=1`）：**188 文件 1,961/1,961 通过**（含更新 `commandPalette.test.tsx`/`shellFeatures.test.tsx`/`viewerToolbarS3.test.tsx` 及 `findCapability.test.tsx` 新增 `aria-expanded` 与 `CanvasResizeHandles` 断言）。
+  - 定向 E2E（20/20 通过）：`context-menu-targets`、`context-menu-formats`、`shell-navigation`、`split-sheet-tools`、`same-file-independent`、`unicode-find`、`json-deep-search`、`epub-fold-search`、`pdf-page-search`、`epub-navigation`、`docx-outline`、`slide-presentation`、`phase2-editor-lifecycle`、`phase2-notes-canvas`、`phase2-canvas-resize-grips`、`phase2-canvas-selection-zoom`、`phase2-canvas-details`、`phase2-canvas-frames-and-shapes`、`phase2-text-port-resize`、`phase2-canvas-connectors`（`navigationToInteractive` P50 `165.7 ms` / P95 `255.8 ms`）。
+- **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p282`、标识 `com.omniview.p282.qa`，WebView2 `Edg/159.0.4402.78`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop` 或 `com.omniview.p237.qa`）：
+  - **体积与分块**：`check_fitness.py` 通过——Release EXE `22.73 MB`（LZMA `7.10 MB`）、PDFium `7.50 MB`（LZMA `2.91 MB`）、组合 LZMA **`10.01 MB`**、NSIS `OmniView_0.5.0_x64-setup.exe` **`10.32 MB`**；Vite 懒加载保持独立（`App` 360.6 KB、`NotesCanvasWorkspace` 311.8 KB、`LightweightTextEditor` 150.7 KB、`OfficeViewer` 110.4 KB）。
+  - **清理**：确认无 `review-p282` 进程后，仅删除 `target/review-p282/release/{build,incremental,omniview_desktop.pdb}`，保留 `omniview-desktop.exe`、`resources/pdfium.dll`、`locales/` 与 `bundle/nsis/OmniView_0.5.0_x64-setup.exe`。
+  - **真机用例**（6/6 通过）：`p282-docbar-pdf`（296 ms）、`p282-docbar-epub`（278 ms）、`p282-docbar-text`（268 ms）、`p282-office-docx`（254 ms）、`p282-office-xlsx`（297 ms）均验证 `docbar-find-btn` 开启时 `aria-expanded="true"` 且 `::after` 悬停气泡为 `none`、`Escape` 后复位为 `"false"`；`p282-canvas-west-resize`（270 ms）验证 `37 px` 单行文本框左侧 `canvas-resize-w`（高 `31 px`）上沿拖宽 `+93 px` 且 `0` 条连线误生成，而居中左侧端口仍正常拉出连线（`1` 条）。（脚本末尾日志行 `qa.report` 未导出不影响 6/6 用例与 `report.json` 通过结果。）
 
 <a id="phase2-large-file-decomposition"></a>
 ### P2-81 · 大文件模块化拆分（零行为变更）（2027-01-02，已提交 `3620de45`，AI 授权模拟人工验收通过）

@@ -11,7 +11,6 @@ export interface ViewportFitController {
   zoomOut?: () => void;
   resetZoom?: () => void;
   getZoomLabel?: () => string;
-  toggleFind?: () => void;
   print?: () => void;
   isPrinting?: () => boolean;
   openProperties?: () => void;

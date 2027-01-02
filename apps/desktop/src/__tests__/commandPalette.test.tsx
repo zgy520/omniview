@@ -9,6 +9,7 @@ import { DocxReaderView } from '../components/office/DocxReaderView';
 import { SpreadsheetCanvasView } from '../components/office/SpreadsheetCanvasView';
 import { engineClient } from '../services/engineClient';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { registerFindCapability } from '../viewers/findCapability';
 
 describe('CommandPalette and SettingsModal components', () => {
   it('filters commands and switches theme via keyboard in CommandPalette', async () => {
@@ -160,8 +161,12 @@ describe('CommandPalette and SettingsModal components', () => {
       },
     ]);
     const unregisterCmds = registerViewerCommandProvider(42, providerSpy);
+    const unregisterFind = registerFindCapability('document:42', {
+      open: onToggleFind,
+      toggle: onToggleFind,
+      close: vi.fn(),
+    });
     const unregisterCtrl = registerViewportFitController(42, {
-      toggleFind: onToggleFind,
       zoomIn: vi.fn(),
     });
 
@@ -239,6 +244,7 @@ describe('CommandPalette and SettingsModal components', () => {
       expect(onToggleZenMode).toHaveBeenCalledTimes(1);
     } finally {
       unregisterCmds();
+      unregisterFind();
       unregisterCtrl();
     }
   });

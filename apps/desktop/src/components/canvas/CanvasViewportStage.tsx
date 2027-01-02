@@ -3191,6 +3191,7 @@ export function CanvasViewportStage({
 
   useCanvasCommands({
     docId,
+    viewId,
     viewportRef,
     blocksRef,
     searchInputRef,

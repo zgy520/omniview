@@ -6,6 +6,7 @@ import { ShortcutCheatsheetModal } from '../components/ShortcutCheatsheetModal';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { createDormantTabPlaceholder, useAppStore } from '../store/appStore';
+import { registerFindCapability } from '../viewers/findCapability';
 
 const state = useAppStore.getState;
 const docs = [1, 2, 3, 4].map((id) => ({
@@ -167,14 +168,24 @@ it('offers help from the palette and keyboard without intercepting a typed quest
 
 it('shows only the current document’s shortcuts: a sheet has Copy but no presentation, printing or zoom', async () => {
   const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-  render(<I18nextProvider i18n={i18n}><ShortcutCheatsheetModal open onClose={() => {}}
-    activeViewerKind="office" format="xlsx" controller={{ toggleFind: vi.fn() }} snapshotShortcut="Ctrl+Alt+A" />
-  </I18nextProvider>);
-  expect(screen.getByTestId('shortcuts-group-global')).toHaveTextContent('Ctrl+Alt+A');
-  expect(screen.getByTestId('shortcuts-group-viewer-office')).toHaveTextContent('Ctrl+C');
-  expect(screen.queryByText('F5')).not.toBeInTheDocument();
-  const common = screen.getByTestId('shortcuts-group-document');
-  expect(common).toHaveTextContent('Ctrl+F');
-  expect(common).not.toHaveTextContent('Ctrl+P');
-  expect(common).not.toHaveTextContent('Ctrl+0');
+  const unregisterFind = registerFindCapability('sheet-test-view', {
+    open: vi.fn(),
+    toggle: vi.fn(),
+    close: vi.fn(),
+    step: vi.fn(),
+  });
+  try {
+    render(<I18nextProvider i18n={i18n}><ShortcutCheatsheetModal open onClose={() => {}}
+      activeViewerKind="office" format="xlsx" viewId="sheet-test-view" controller={{}} snapshotShortcut="Ctrl+Alt+A" />
+    </I18nextProvider>);
+    expect(screen.getByTestId('shortcuts-group-global')).toHaveTextContent('Ctrl+Alt+A');
+    expect(screen.getByTestId('shortcuts-group-viewer-office')).toHaveTextContent('Ctrl+C');
+    expect(screen.queryByText('F5')).not.toBeInTheDocument();
+    const common = screen.getByTestId('shortcuts-group-document');
+    expect(common).toHaveTextContent('Ctrl+F');
+    expect(common).not.toHaveTextContent('Ctrl+P');
+    expect(common).not.toHaveTextContent('Ctrl+0');
+  } finally {
+    unregisterFind();
+  }
 });

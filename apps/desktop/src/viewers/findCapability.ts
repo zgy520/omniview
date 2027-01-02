@@ -2,7 +2,7 @@
  * View-scoped document Find capability registry (CAP-01, ADR-021 pattern).
  *
  * A registration belongs to a live reading surface (`viewId`), never to a file
- * extension. Unmigrated viewers fall back to `ViewportFitController.toggleFind`.
+ * extension. All find-capable viewers register here directly.
  */
 export interface FindCapability {
   open(): void;
@@ -47,6 +47,11 @@ export function subscribeFindCapability(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** Notifies shell subscribers (e.g. `docbar-find-btn` `aria-expanded`) when `isOpen()` changes. */
+export function notifyFindCapabilityChanged(): void {
+  notify();
 }
 
 export const findCommands = {
