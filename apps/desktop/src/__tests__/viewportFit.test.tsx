@@ -10,7 +10,7 @@ import { engineClient } from '../services/engineClient';
 import { mockImageSiblings } from './support/imageSiblings';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { propertiesCapability } from '../viewers/propertiesCapability';
 import { printCapability } from '../viewers/printCapability';
 import {
   invokeZoomFitAction,
@@ -134,11 +134,11 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
       expect(invokeZoomFitAction('document:301', 'fit_width')).toBe(true);
     });
     const imgZoom = zoomFitCapability('document:301');
-    const imgCtrl = getViewportFitController(301);
+    const imgProps = propertiesCapability('document:301');
     expect(imgZoom?.getActiveMode?.()).toBe('fit_width');
     expect(imgZoom?.zoomIn).toBeTypeOf('function');
     expect(printCapability('document:301')?.print).toBeTypeOf('function');
-    expect(imgCtrl?.openProperties).toBeTypeOf('function');
+    expect(imgProps?.openProperties).toBeTypeOf('function');
 
     document.body.removeChild(slot);
   });

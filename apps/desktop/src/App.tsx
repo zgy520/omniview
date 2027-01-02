@@ -84,7 +84,7 @@ import {
 } from './utils/shortcut';
 import { parseStoredAnchor, publishViewerJump, textPosition } from './utils/viewerJumpBus';
 import { contentDiffers } from './utils/contentDiffers';
-import { getViewportFitController } from './utils/viewportFitRegistry';
+import { propertiesCapability } from './viewers/propertiesCapability';
 import { parseWindowLaunchContext, setLocalWindowId } from './utils/windowHandoff';
 import {
   createCanvasViewTab,
@@ -381,7 +381,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   }, [menus.closeAllMenus, menus.setFileContextMenu]);
 
   const {
-    activeFitCtrl,
+    activePropertiesCap,
     activeZoomFitCap,
     handleViewportFitAction,
     shellToast,
@@ -950,7 +950,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           folderLabel={folderLabel}
           hasPreviousLocation={hasPreviousLocation}
           isHomeForeground={foreground === null}
-          activeFitCtrl={activeFitCtrl}
+          activePropertiesCap={activePropertiesCap}
           activeZoomFitCap={activeZoomFitCap}
           alwaysOnTop={alwaysOnTop}
           themePreference={themePreference}
@@ -1456,7 +1456,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                 : 'document'
               : undefined
           }
-          controller={shortcutsOpen ? getViewportFitController(focusedDocId) : null}
+          propertiesCap={
+            shortcutsOpen && focusedDocId != null
+              ? (propertiesCapability(
+                  useAppStore.getState().viewBindings[focusedDocId]?.viewId ?? `document:${focusedDocId}`,
+                ) ?? null)
+              : null
+          }
           snapshotShortcut={snapshotShortcut}
           shortcutOverrides={shortcutOverrides}
         />

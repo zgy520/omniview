@@ -14,7 +14,7 @@ import { resolveTextAdaptiveCapabilities } from '../components/text/utils/textDo
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import type { DocOpenResponse } from '../types/engine';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { propertiesCapability } from '../viewers/propertiesCapability';
 import { findCapability } from '../viewers/findCapability';
 import { printCapability } from '../viewers/printCapability';
 import { zoomFitCapability } from '../viewers/zoomFitCapability';
@@ -346,10 +346,10 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(within(imgSpecific).queryByTestId('image-print-btn')).not.toBeInTheDocument();
     expect(within(imgSpecific).queryByTestId('image-zen-btn')).not.toBeInTheDocument();
     const imgZoom = zoomFitCapability('document:901');
-    const imgCtrl = getViewportFitController(901);
+    const imgProps = propertiesCapability('document:901');
     expect(imgZoom?.zoomIn).toBeTypeOf('function');
     expect(printCapability('document:901')?.print).toBeTypeOf('function');
-    expect(imgCtrl?.openProperties).toBeTypeOf('function');
+    expect(imgProps?.openProperties).toBeTypeOf('function');
     assertSingleSourceTooltips(imgSpecific);
     imgRender.unmount();
     document.body.removeChild(imgStatus);
@@ -512,11 +512,11 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(within(epubStatus).getByTestId('epub-prev-page-btn')).toBeInTheDocument();
     expect(within(epubStatus).getByTestId('epub-next-page-btn')).toBeInTheDocument();
     const epubZoom = zoomFitCapability('document:903');
-    const epubCtrl = getViewportFitController(903);
+    const epubProps = propertiesCapability('document:903');
     expect(epubZoom?.zoomIn).toBeTypeOf('function');
     expect(findCapability('document:903')?.toggle).toBeTypeOf('function');
     expect(printCapability('document:903')?.print).toBeTypeOf('function');
-    expect(epubCtrl?.openProperties).toBeTypeOf('function');
+    expect(epubProps?.openProperties).toBeTypeOf('function');
     assertSingleSourceTooltips(epubSpecific);
     epubRender.unmount();
     document.body.removeChild(epubStatus);

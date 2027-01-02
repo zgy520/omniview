@@ -18,6 +18,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
+- [CAP-04 文内导航历史与 CAP-07 属性入口收口](#phase2-navigation-properties-capability)（`P2-87`）已实施并完成自测与 AI 隔离 Windows Release 真机人工模拟验收（彻底退役 `viewportFitRegistry.ts`，2/2 通过，未打标签、未发布）。
 - [图片与 PDF 查看器模块化拆分](#phase2-image-pdf-decomposition)（`P2-86`）已提交（`8940692f`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，2/2 通过，未打标签、未发布）。
 - [CAP-03 跨格式缩放与适配能力独立化](#phase2-zoom-fit-capability)（`P2-85`）已提交（`898b9c93`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（2/2 通过，未打标签、未发布）。
 - [资源管理器与文本查看器模块化拆分](#phase2-explorer-text-decomposition)（`P2-84`）已提交（`422f3e47`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，3/3 通过，未打标签、未发布）。
@@ -28,6 +29,25 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [轻量编辑器与无限画布体验及性能深化](#phase2-editor-canvas-perf-052)（`P2-79`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
 - [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已提交并推送 `master`（未打标签、未发布），已补齐 AI 隔离 Windows Release 真机 WebView2 复验，待用户签收。
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
+
+<a id="phase2-navigation-properties-capability"></a>
+### P2-87 · CAP-04 文内导航历史与 CAP-07 属性入口收口（彻底退役 `viewportFitRegistry`）（2027-01-02，AI 授权模拟人工验收通过）
+
+按已批准统一方案（`CAP-04 + CAP-07`）抽离 `InDocHistoryEngine` / `useInDocHistory` 共享文内跳转栈与 `navigationCapability`（按 `viewId` 路由），迁入 PDF、EPUB 与 Markdown 查看器并在命令面板/快捷键速查表统一接入；同步抽离 `propertiesCapability`（按 `viewId` 路由）迁入全部 7 个查看器及外壳消费端，彻底删除历史遗留 [viewportFitRegistry.ts](apps/desktop/src/utils/viewportFitRegistry.ts)（**不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，[人工复验](manual-qa.md#phase2-navigation-properties-capability)。
+
+- **关键结构**：
+  - 新增 `features/navigation/inDocHistory.ts`（`InDocHistoryEngine`、`useInDocHistory`，统一去重、对称回退/前进栈与上限裁剪；修复 `useInDocHistory` 返回值记忆化以避免 PDF 滚动热路径触发快捷键重绑）。
+  - 新增 `viewers/navigationCapability.ts`（`NavigationCapability`、`registerNavigationCapability`、`navigationCapability`、`subscribeNavigationCapability`、`notifyNavigationCapabilityChanged`、`navigationCommands`、`commandsForNavigationCapability`），接入 `usePdfNavigation.ts` / `PdfViewer.tsx`、`useEpubNavigationHistory.ts` / `EpubViewer.tsx` 与 `MarkdownViewerPane.tsx` / `TextRichViewStage.tsx` / `TextViewer.tsx`。
+  - 新增 `viewers/propertiesCapability.ts`（`PropertiesCapability`、`registerPropertiesCapability`、`propertiesCapability`、`subscribePropertiesCapability`、`notifyPropertiesCapabilityChanged`），迁入 `ImageViewer.tsx`、`PdfViewer.tsx`、`EpubViewer.tsx`、`useTextShellBindings.ts`、`DocxReaderView.tsx`、`PptxStageView.tsx`、`SpreadsheetCanvasView.tsx` 与外壳 7 处调用（`App.tsx`、`useShellViewportAndToasts.ts`、`ViewerDocumentBar.tsx`、`ShellTopMenubar.tsx`、`ShellTitleBar.tsx`、`CommandPalette.tsx`、`FileContextMenuActions.tsx`、`ShortcutCheatsheetModal.tsx`），删除 `utils/viewportFitRegistry.ts` 并更新 4 项既有测试、新增 [navigationCapability.test.tsx](apps/desktop/src/__tests__/navigationCapability.test.tsx)。
+- **ADR-010** 01/04/07/10/11/15：文内跳转栈与属性能力严格按 `viewId` 归属活跃阅读面，与 Explorer 目录历史完全正交；同文件双开分屏历史栈零串扰；未声明能力的视图零额外开销。
+- **自测结果**：
+  - `python tests/scripts/check_architecture.py`（0 违规）、Python `test_*.py`（40/40）、`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（0 失败）：全部通过。
+  - `pnpm.cmd typecheck`（0 错误）、`pnpm.cmd ipc:check`（8+4 文件）、Vitest（`--maxWorkers=3 --minWorkers=1`）：**191 文件 1,968/1,968 通过**。
+  - 定向 E2E（16/16 通过）：`context-menu-targets`、`context-menu-formats`、`top-menu-navigation`、`shell-navigation`、`split-sheet-tools`、`split-status-owner`、`same-file-independent`、`markdown-f2`、`markdown-bookmarks`、`markdown-deep`、`print-scope`、`epub-bookmark-panes`、`pdf-bookmark-surfaces`、`epub-toc`、`pdf-page-search`、`epub-navigation`（`navigationToInteractive` P50 `245.5 ms` / P95 `456.3 ms`）。
+- **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p287`、标识 `com.omniview.p287.qa`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop` 或 `com.omniview.p237.qa`）：
+  - **体积与分块**：`check_fitness.py` 通过——Release EXE `22.74 MB`（LZMA `7.12 MB`）、PDFium `7.50 MB`（LZMA `2.91 MB`）、组合 LZMA **`10.02 MB`**、NSIS `OmniView_0.5.0_x64-setup.exe` **`10.33 MB`**；Vite 懒加载保持独立（`App` `362.73 KB`、`TextViewer` `440.79 KB`、`NotesCanvasWorkspace` `311.86 KB`、`EpubViewer` `249.02 KB`、`ExplorerView` `213.83 KB`、`PdfViewer` `167.45 KB`、`LightweightTextEditor` `150.75 KB`、`OfficeViewer` `110.74 KB`）。
+  - **授权模拟人工验收**（`manual-qa.md` 2 项已勾选 `[x]`，2/2 通过）：PDF 双开分屏仅操作 `#2`（目录跳至第 4 页、悬浮胶囊后退第 1 页、`Ctrl+K` 命令面板 `Alt+→` 前进回第 4 页、`#1` 无历史胶囊且不动、`docbar-properties-btn` 打开文档属性）、EPUB（目录跳 Chapter 2、`epub-nav-back` 返回 Chapter 1、`Ctrl+K` `Alt+→` 回到 Chapter 2、顶部菜单打开书籍属性）、Markdown（目录跳底部 `scrollTop: 6042.4` → `Alt+Left` 回顶 `24` → `Ctrl+K` `Alt+→` 回到 `6042.4`）与 `Ctrl+/` 速查表同源去重（`Alt+← / Alt+→` 归 `文档通用` 且不重复）；3 张截图核对清晰且零横向溢出。
+  - **清理**：已清理 `target/review-p287/release/{build,incremental,omniview_desktop.pdb}`，保留 `omniview-desktop.exe`、`resources/pdfium.dll`、`locales/` 与 `bundle/nsis/OmniView_0.5.0_x64-setup.exe`。
 
 <a id="phase2-image-pdf-decomposition"></a>
 ### P2-86 · 图片与 PDF 查看器模块化拆分（零行为变更）（2027-01-02，已提交 `8940692f`，AI 授权模拟人工验收通过）

@@ -14,6 +14,7 @@ const MarkdownViewerPane = deferPanel(() => import('./MarkdownViewerPane').then(
 
 export interface TextRichViewStageProps {
   viewMode: TextViewMode;
+  viewId?: string;
   docId: number;
   fileSize: number;
   fontSize: number;
@@ -98,6 +99,7 @@ export function TextRichViewStage(props: TextRichViewStageProps) {
 
 function renderRichView({
   viewMode,
+  viewId,
   docId,
   fileSize,
   fontSize,
@@ -146,6 +148,7 @@ function renderRichView({
       return (
         <MarkdownViewerPane
           docId={docId}
+          viewId={viewId}
           html={markdownHtml}
           contentRevision={markdownRevision}
           fontSize={fontSize}

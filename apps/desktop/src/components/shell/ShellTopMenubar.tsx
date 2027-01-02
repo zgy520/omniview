@@ -20,8 +20,11 @@ import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { THEME_SWATCHES } from '../../utils/themeSwatches';
-import { getViewportFitController, type ViewportFitController } from '../../utils/viewportFitRegistry';
 import { printCapability } from '../../viewers/printCapability';
+import {
+  propertiesCapability,
+  type PropertiesCapability,
+} from '../../viewers/propertiesCapability';
 import {
   emitZoomFeedback,
   zoomFitCapability as getZoomFitCapability,
@@ -53,7 +56,7 @@ export interface ShellTopMenubarProps {
   recentFiles: RecentFileSummary[];
   activeTab: DocOpenResponse | null;
   directoryActive?: boolean;
-  documentMenuController?: ViewportFitController;
+  propertiesCap?: PropertiesCapability;
   zoomFitCap?: ZoomFitCapability;
   onViewportFit: (action: ViewportFitAction) => void;
   onCloseActiveTab?: () => void;
@@ -102,7 +105,7 @@ export function ShellTopMenubar({
   recentFiles,
   activeTab,
   directoryActive,
-  documentMenuController,
+  propertiesCap,
   zoomFitCap,
   onViewportFit,
   onCloseActiveTab,
@@ -136,7 +139,6 @@ export function ShellTopMenubar({
   );
   const printCap = printCapability(activeViewId);
   const reloadable = activeTab !== null && resolveViewCapabilities(activeTab).hasDiskFile;
-  const ctrl = documentMenuController;
   const showZoom = zoomFitCap?.zoomIn || zoomFitCap?.zoomOut || zoomFitCap?.resetZoom;
   const resetLabel = zoomFitCap?.resetZoom === zoomFitCap?.fitPage ? 'viewport_fit.fit_page' : 'menu.zoom_reset';
   const activeMode = viewMenuOpen ? zoomFitCap?.getActiveMode?.() : undefined;
@@ -156,10 +158,10 @@ export function ShellTopMenubar({
     // Resolve again on invocation: a pane may have changed its presentation
     // policy or unmounted since the menu opened.
     if (action === 'openProperties') {
-      const controller = getViewportFitController(activeTab?.doc_id ?? null);
-      if (!controller?.openProperties) return;
+      const cap = propertiesCapability(activeViewId);
+      if (!cap?.openProperties) return;
       setTopMenu(null);
-      controller.openProperties();
+      cap.openProperties();
       return;
     }
     const cap = getZoomFitCapability(activeViewId);
@@ -455,7 +457,7 @@ export function ShellTopMenubar({
               </button>
             )}
 
-            {(reloadable || Boolean(printCap) || Boolean(ctrl?.openProperties)) && <div className="ov-menu-separator" />}
+            {(reloadable || Boolean(printCap) || Boolean(propertiesCap?.openProperties)) && <div className="ov-menu-separator" />}
             {reloadable && activeTab && (
               <button
                 type="button"
@@ -480,10 +482,10 @@ export function ShellTopMenubar({
                 <kbd className="ov-kbd">Ctrl+P</kbd>
               </button>
             )}
-            {documentMenuController?.openProperties && (
+            {propertiesCap?.openProperties && (
               <button type="button" role="menuitem" data-testid="file-menu-properties-btn"
                 className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('openProperties')}>
-                <span className="min-w-0">{t(documentMenuController.propertiesLabelKey ?? 'menu.document_properties')}</span>
+                <span className="min-w-0">{t(propertiesCap.propertiesLabelKey ?? 'menu.document_properties')}</span>
                 <kbd className="ov-kbd">{getEffectiveShortcut('properties', shortcutOverrides)}</kbd>
               </button>
             )}

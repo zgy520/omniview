@@ -11,9 +11,13 @@ import {
   notifyFindCapabilityChanged,
   type FindCapability,
 } from '../viewers/findCapability';
+import {
+  notifyNavigationCapabilityChanged,
+  registerNavigationCapability,
+} from '../viewers/navigationCapability';
 import { registerPrintCapability } from '../viewers/printCapability';
+import { registerPropertiesCapability } from '../viewers/propertiesCapability';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
-import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 import {
   registerViewerCommandProvider,
@@ -473,13 +477,40 @@ export function EpubViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [epubViewId, isFixedLayout, hasChapter, isFxlFit, isFxlActual, i18n.language, t]);
 
+  const navCapRef = useRef({
+    canGoBack: false,
+    canGoForward: false,
+    goBack: () => {},
+    goForward: () => {},
+  });
+  navCapRef.current = {
+    canGoBack: nav.history.canGoBack,
+    canGoForward: nav.history.canGoForward,
+    goBack: nav.handleGoBack,
+    goForward: nav.handleGoForward,
+  };
+
   useEffect(() => {
+    notifyNavigationCapabilityChanged();
+  }, [nav.history.canGoBack, nav.history.canGoForward]);
+
+  useLayoutEffect(() => {
+    if (!hasChapter) return;
+    return registerNavigationCapability(epubViewId, {
+      canGoBack: () => navCapRef.current.canGoBack,
+      canGoForward: () => navCapRef.current.canGoForward,
+      goBack: () => navCapRef.current.goBack(),
+      goForward: () => navCapRef.current.goForward(),
+    });
+  }, [epubViewId, hasChapter]);
+
+  useLayoutEffect(() => {
     if (!hasBook) return;
-    return registerViewportFitController(tab.doc_id, {
+    return registerPropertiesCapability(epubViewId, {
       openProperties: () => shellCtrlRef.current.openProperties(),
       propertiesLabelKey: 'epub_viewer.properties_title',
     });
-  }, [tab.doc_id, hasBook]);
+  }, [epubViewId, hasBook]);
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {

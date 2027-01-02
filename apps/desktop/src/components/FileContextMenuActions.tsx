@@ -1,9 +1,9 @@
 import { createContext, useContext } from 'react';
 import { formatResourceUriLocation } from '../utils/resourceUri';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { propertiesCapability } from '../viewers/propertiesCapability';
 import { isNonFileViewUri } from '../viewers/viewRegistry';
 import { useTranslation } from 'react-i18next';
-import { displayViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
+import { displayViewOrder, useAppStore, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { getEffectiveShortcut, type CustomShortcutActionId, type ShortcutOverrides } from '../utils/customShortcuts';
 import {
   IconCopy,
@@ -62,6 +62,7 @@ export interface ViewerFileContextActions {
   onOpenWithDefaultApp?: () => void;
   onCopyPath?: () => void;
   docId?: number;
+  viewId?: string;
 }
 
 export const FileFavorites = createContext<{
@@ -89,6 +90,7 @@ export function copyFileName(uri: string) {
 export function FileContextMenuActions({
   resourceUri,
   docId,
+  viewId,
   onReload,
   onRevealInFolder,
   onOpenWithDefaultApp,
@@ -101,7 +103,12 @@ export function FileContextMenuActions({
 
   const favorites = useContext(FileFavorites);
   if (resourceUri && isNonFileViewUri(resourceUri)) return null;
-  const ctrl = getViewportFitController(docId ?? null);
+  const resolvedViewId =
+    viewId ??
+    (docId !== undefined
+      ? (useAppStore.getState().viewBindings[docId]?.viewId ?? `document:${docId}`)
+      : undefined);
+  const propsCap = propertiesCapability(resolvedViewId);
   const overrides = shortcutOverrides ?? favorites?.shortcuts ?? {};
 
   function item(id: CustomShortcutActionId, testId: string | undefined, label: string,
@@ -133,8 +140,8 @@ export function FileContextMenuActions({
         item('toggle_favorite', 'ctx-toggle-favorite',
           t(favorites.uris.has(resourceUri) ? 'home.favorite_remove' : 'home.favorite_add'),
           IconStar, () => favorites.toggle(resourceUri))}
-      {ctrl?.openProperties && item('properties', 'ctx-properties',
-        t(ctrl.propertiesLabelKey ?? 'menu.document_properties'), IconInfo, ctrl.openProperties)}
+      {propsCap?.openProperties && item('properties', 'ctx-properties',
+        t(propsCap.propertiesLabelKey ?? 'menu.document_properties'), IconInfo, propsCap.openProperties)}
     </>
   );
 }

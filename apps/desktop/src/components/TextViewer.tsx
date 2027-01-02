@@ -2325,6 +2325,7 @@ export function TextViewer({
         ) : isRichStageActive ? (
           <TextRichViewStage
             viewMode={viewMode}
+            viewId={textViewId}
             docId={tab.doc_id}
             fileSize={info?.file_size ?? tab.metadata.size_bytes ?? 0}
             fontSize={fontSize}

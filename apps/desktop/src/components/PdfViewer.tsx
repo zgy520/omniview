@@ -74,7 +74,11 @@ import {
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
-import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import {
+  notifyNavigationCapabilityChanged,
+  registerNavigationCapability,
+} from '../viewers/navigationCapability';
+import { registerPropertiesCapability } from '../viewers/propertiesCapability';
 import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 import {
   registerViewerCommandProvider,
@@ -1469,12 +1473,38 @@ export function PdfViewer({
     });
   }, [pdfViewId, fitMode]);
 
+  const navCapRef = useRef({
+    canGoBack: false,
+    canGoForward: false,
+    goBack: () => {},
+    goForward: () => {},
+  });
+  navCapRef.current = {
+    canGoBack: nav.canGoBack,
+    canGoForward: nav.canGoForward,
+    goBack: nav.goBack,
+    goForward: nav.goForward,
+  };
+
   useEffect(() => {
-    return registerViewportFitController(tab.doc_id, {
+    notifyNavigationCapabilityChanged();
+  }, [nav.canGoBack, nav.canGoForward]);
+
+  useLayoutEffect(() => {
+    return registerNavigationCapability(pdfViewId, {
+      canGoBack: () => navCapRef.current.canGoBack,
+      canGoForward: () => navCapRef.current.canGoForward,
+      goBack: () => navCapRef.current.goBack(),
+      goForward: () => navCapRef.current.goForward(),
+    });
+  }, [pdfViewId]);
+
+  useLayoutEffect(() => {
+    return registerPropertiesCapability(pdfViewId, {
       openProperties: () => fitHandlersRef.current.openProperties(),
       propertiesLabelKey: 'pdf_viewer.properties_title',
     });
-  }, [tab.doc_id]);
+  }, [pdfViewId]);
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {

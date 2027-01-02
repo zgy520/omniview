@@ -83,6 +83,11 @@ import {
   type CodeHighlighter,
   type PendingCodeBlock,
 } from './utils/codeHighlight';
+import {
+  notifyNavigationCapabilityChanged,
+  registerNavigationCapability,
+} from '../../viewers/navigationCapability';
+import { InDocHistoryEngine } from '../../features/navigation/inDocHistory';
 import { searchReader, type ReaderSearchHits } from './utils/readerSearch';
 import { scrollAndSettle, scrollTopFor, type ScrollBlock } from './utils/settleScroll';
 
@@ -144,6 +149,7 @@ interface ArticleIndex {
 
 interface MarkdownViewerPaneProps {
   docId: number;
+  viewId?: string;
   html: string;
   /**
    * Content revision signal (external edit / encoding switch), forwarded to the
@@ -189,6 +195,7 @@ interface MarkdownViewerPaneProps {
 
 export function MarkdownViewerPane({
   docId,
+  viewId,
   html,
   contentRevision = 0,
   fontSize,
@@ -377,10 +384,18 @@ export function MarkdownViewerPane({
   const onRevealUriRef = useRef(onRevealUri);
   onRevealUriRef.current = onRevealUri;
   // In-document jump history for Alt+Left / Alt+Right and the mouse back / forward buttons.
-  const historyRef = useRef<{ back: MarkdownReaderAnchor[]; forward: MarkdownReaderAnchor[] }>({
-    back: [],
-    forward: [],
-  });
+  const historyRef = useRef<InDocHistoryEngine<MarkdownReaderAnchor> | null>(null);
+  if (!historyRef.current) {
+    historyRef.current = new InDocHistoryEngine<MarkdownReaderAnchor>({
+      maxEntries: MAX_JUMP_HISTORY,
+      equals: sameReaderAnchor,
+    });
+  }
+  const prevDocIdRef = useRef(docId);
+  if (prevDocIdRef.current !== docId) {
+    prevDocIdRef.current = docId;
+    historyRef.current.clear();
+  }
   const [hoverHref, setHoverHref] = useState<string | null>(null);
   // Follows a link as a click would; set up with the article's link handling.
   const followLinkRef = useRef<(href: string) => void>(() => {});
@@ -420,10 +435,9 @@ export function MarkdownViewerPane({
   const rememberPosition = useCallback(() => {
     const here = measureAnchor();
     if (!here) return;
-    const history = historyRef.current;
-    history.back.push(here);
-    if (history.back.length > MAX_JUMP_HISTORY) history.back.shift();
-    history.forward = [];
+    if (historyRef.current!.pushLocation(here)) {
+      notifyNavigationCapabilityChanged();
+    }
   }, [measureAnchor]);
 
   /**
@@ -462,24 +476,16 @@ export function MarkdownViewerPane({
       if (chunkedModeRef.current) {
         const nav = chunkNavRef.current;
         if (!nav) return false;
-        const history = historyRef.current;
-        const [from, to] =
-          direction < 0 ? [history.back, history.forward] : [history.forward, history.back];
-        const destination = from.pop();
+        const destination = historyRef.current!.step(direction, () => nav.measureAnchor());
         if (!destination) return false;
-        const here = nav.measureAnchor();
-        if (here) to.push(here);
+        notifyNavigationCapabilityChanged();
         return nav.navigateTo({ kind: 'anchor', anchor: destination });
       }
       const scroller = scrollRef.current;
       if (!scroller || !getArticleIndex()) return false;
-      const history = historyRef.current;
-      const [from, to] =
-        direction < 0 ? [history.back, history.forward] : [history.forward, history.back];
-      const destination = from.pop();
+      const destination = historyRef.current!.step(direction, measureAnchor);
       if (!destination) return false;
-      const here = measureAnchor();
-      if (here) to.push(here);
+      notifyNavigationCapabilityChanged();
       jumpTo(() => {
         const index = getArticleIndex();
         return index
@@ -493,6 +499,22 @@ export function MarkdownViewerPane({
     },
     [getArticleIndex, jumpTo, measureAnchor],
   );
+  const stepHistoryRef = useRef(stepHistory);
+  stepHistoryRef.current = stepHistory;
+  const navViewId = viewId ?? `document:${docId}`;
+
+  useLayoutEffect(() => {
+    return registerNavigationCapability(navViewId, {
+      canGoBack: () => historyRef.current?.canGoBack ?? false,
+      canGoForward: () => historyRef.current?.canGoForward ?? false,
+      goBack: () => {
+        void stepHistoryRef.current(-1);
+      },
+      goForward: () => {
+        void stepHistoryRef.current(1);
+      },
+    });
+  }, [navViewId]);
 
   /** Reading progress bar, written directly: it changes on every scrolled frame. */
   const setProgress = useCallback((pct: number) => {

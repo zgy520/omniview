@@ -3,9 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/appStore';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import {
-  getViewportFitController,
-  subscribeViewportFitRegistry,
-} from '../utils/viewportFitRegistry';
+  propertiesCapability,
+  subscribePropertiesCapability,
+} from '../viewers/propertiesCapability';
 import {
   findCapability,
   subscribeFindCapability,
@@ -64,13 +64,13 @@ export function ViewerDocumentBar({
   useLayoutEffect(() => {
     if (docId === undefined && !viewId) return;
     const bump = () => setRegistryVersion((v) => v + 1);
-    const unsubFit = subscribeViewportFitRegistry(bump);
+    const unsubProps = subscribePropertiesCapability(bump);
     const unsubZoomFit = subscribeZoomFitCapability(bump);
     const unsubFind = subscribeFindCapability(bump);
     const unsubPrint = subscribePrintCapability(bump);
     bump();
     return () => {
-      unsubFit();
+      unsubProps();
       unsubZoomFit();
       unsubFind();
       unsubPrint();
@@ -97,7 +97,7 @@ export function ViewerDocumentBar({
 
   void registryVersion;
   void zoomTick;
-  const ctrl = docId !== undefined ? getViewportFitController(docId) : null;
+  const propsCap = propertiesCapability(viewId);
   const zoomFitCap = zoomFitCapability(viewId);
   const findCap = findCapability(viewId);
   const printCap = printCapability(viewId);
@@ -111,7 +111,7 @@ export function ViewerDocumentBar({
   const hasFit =
     !inMenu && Boolean(zoomFitCap?.fitWidth || zoomFitCap?.fitPage || zoomFitCap?.actualSize);
   const hasPrint = !inMenu && Boolean(printCap);
-  const hasProperties = !inMenu && Boolean(ctrl?.openProperties);
+  const hasProperties = !inMenu && Boolean(propsCap?.openProperties);
   const hasCommonTools = hasFind || hasZoom || hasFit || hasPrint || hasProperties;
 
   const activeFitMode: ViewportFitAction | 'custom' = zoomFitCap?.getActiveMode?.() ?? 'custom';
@@ -284,8 +284,8 @@ export function ViewerDocumentBar({
           <button
             type="button"
             data-testid="docbar-properties-btn"
-            aria-label={t(ctrl?.propertiesLabelKey ?? 'menu.document_properties')}
-            onClick={() => ctrl?.openProperties?.()}
+            aria-label={t(propsCap?.propertiesLabelKey ?? 'menu.document_properties')}
+            onClick={() => propsCap?.openProperties?.()}
             className="ov-btn-ghost ov-md-tool shrink-0"
           >
             <IconInfo size={13} />

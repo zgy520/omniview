@@ -15,7 +15,7 @@ import {
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
-import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { registerPropertiesCapability } from '../../viewers/propertiesCapability';
 import { emitZoomFeedback, registerZoomFitCapability } from '../../viewers/zoomFitCapability';
 import {
   notifyFindCapabilityChanged,
@@ -626,13 +626,13 @@ export function DocxReaderView({
     });
   }, [docxViewId, docxWidthMode]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!onOpenProperties) return;
-    return registerViewportFitController(docId, {
+    return registerPropertiesCapability(docxViewId, {
       openProperties: onOpenProperties,
       propertiesLabelKey: 'menu.document_properties',
     });
-  }, [docId, onOpenProperties]);
+  }, [docxViewId, onOpenProperties]);
 
   const docxCmdRef = useRef({
     outlineOpen,

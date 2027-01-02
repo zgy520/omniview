@@ -1589,6 +1589,19 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-navigation-properties-capability"></a>
+## P2-87 · CAP-04 文内导航历史与 CAP-07 属性入口收口（彻底退役 `viewportFitRegistry`）
+
+对应[自测记录](phase2-roadmap.md#phase2-navigation-properties-capability)（已全量自动化验证并完成 AI 隔离 Windows Release 真机模拟验收，未打标签、未发布）。
+
+- [x] **PDF / EPUB / Markdown 文内后退前进与分屏隔离**：分别在 PDF 双开分屏（仅操作 `#2`）、EPUB（目录跳转章节）与 Markdown（目录跳转章节）验证站内跳出与 `Alt+←` / 后退按钮、`Ctrl+K` 命令面板「前进（`Alt+→`）」对称返回与双开历史栈互不串扰，以及 `Ctrl+/` 速查表中 `Alt+← / Alt+→` 同源展示且不重复。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p287.qa`）
+- [x] **统一文档属性入口（`propertiesCapability`）**：分别通过工具栏文档属性按钮（PDF 分屏 `#2`）及顶部菜单 `文件 → 文档属性`（EPUB 等）验证按活跃 `viewId` 正确唤起对应属性弹窗且无旧 `viewportFitRegistry` 残留，全流程零横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p287.qa`）
+
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p287.qa`，WebView2 真机运行，2/2 通过，按用户明确授权签收）：
+- **PDF 双开分屏历史隔离与属性**通过：在 `action_outline_annot.pdf` 双开分屏中 `#2` 点击目录跳至 `第 4 / 4 页`，`#1` 无跳转胶囊保持不变；`#2` 点击 `pdf-nav-pill-back` 返回 `第 1 / 4 页`，随后通过 `Ctrl+K` 命令面板执行 `Alt+→` 前进回到 `第 4 / 4 页`；点击 `docbar-properties-btn` 正常展开 `pdf-properties-modal`。
+- **EPUB 与 Markdown 历史统一路由**通过：`standard.epub` 点击目录跳至 `Chapter 2: Performance` → `epub-nav-back` 返回 `Chapter 1: Architecture` → 命令面板 `Alt+→` 返回 `Chapter 2: Performance` → 菜单栏 `文件 → 书籍属性` 打开 `epub-properties-modal`；`long_outline.md` 点击目录 `Destination Bottom` 滚至 `6042.4 px` → `Alt+ArrowLeft` 退回 `24 px` → 命令面板 `Alt+→` 回到 `6042.4 px`；`Ctrl+/` 速查表 `shortcuts-group-document` 统一列出 `Alt+← / Alt+→` 且 `viewer-pdf`/`viewer-epub`/`viewer-text` 无重复条目。
+- **截图与体积核对**：`p287-pdf-split-nav-props.png`、`p287-epub-nav-props.png`、`p287-md-cheatsheet.png` 视觉清晰且均无外层横向溢出（`scrollWidth <= innerWidth + 1`）；NSIS 安装包 **10.33 MB**、组合 LZMA **10.02 MB**（`check_fitness.py` 通过）。
+
 <a id="phase2-image-pdf-decomposition"></a>
 ## P2-86 · 图片与 PDF 查看器模块化拆分（零行为变更）
 

@@ -3,13 +3,13 @@ import { engineClient } from '../services/engineClient';
 import { subscribeNotesToast } from '../services/notesBridge';
 import { useAppStore } from '../store/appStore';
 import {
-  getViewportFitController,
-  subscribeViewportFitRegistry,
-} from '../utils/viewportFitRegistry';
-import {
   printCapability,
   subscribePrintCapability,
 } from '../viewers/printCapability';
+import {
+  propertiesCapability,
+  subscribePropertiesCapability,
+} from '../viewers/propertiesCapability';
 import {
   invokeZoomFitAction,
   subscribeZoomFeedback,
@@ -87,8 +87,8 @@ export function useShellViewportAndToasts({
       scheduled = false;
       if (cancelled) return;
       const docId = focusedDocIdRef.current;
-      const ctrl = getViewportFitController(docId);
       const viewId = focusedViewIdRef.current;
+      const propsCap = propertiesCapability(viewId);
       const zoomFit = zoomFitCapability(viewId);
       const printCap = printCapability(viewId);
       const signature = [
@@ -101,7 +101,8 @@ export function useShellViewportAndToasts({
         Boolean(zoomFit?.zoomIn),
         Boolean(zoomFit?.zoomOut),
         Boolean(zoomFit?.resetZoom),
-        Boolean(ctrl?.openProperties),
+        Boolean(propsCap?.openProperties),
+        propsCap?.propertiesLabelKey ?? '',
         Boolean(printCap),
         Boolean(printCap?.isPrinting?.()),
       ].join('|');
@@ -115,12 +116,12 @@ export function useShellViewportAndToasts({
       queueMicrotask(check);
     };
     check();
-    const unsubscribeFit = subscribeViewportFitRegistry(schedule);
+    const unsubscribeProps = subscribePropertiesCapability(schedule);
     const unsubscribeZoomFit = subscribeZoomFitCapability(schedule);
     const unsubscribePrint = subscribePrintCapability(schedule);
     return () => {
       cancelled = true;
-      unsubscribeFit();
+      unsubscribeProps();
       unsubscribeZoomFit();
       unsubscribePrint();
     };
@@ -154,10 +155,10 @@ export function useShellViewportAndToasts({
     [focusedViewId, setViewMenuOpen],
   );
 
-  const activeFitCtrl = useMemo(() => {
+  const activePropertiesCap = useMemo(() => {
     void fitRegistryVersion;
-    return getViewportFitController(focusedDocId);
-  }, [focusedDocId, fitRegistryVersion]);
+    return propertiesCapability(focusedViewId) ?? null;
+  }, [focusedViewId, fitRegistryVersion]);
 
   const activeZoomFitCap = useMemo(() => {
     void fitRegistryVersion;
@@ -191,7 +192,7 @@ export function useShellViewportAndToasts({
   }, [snapshotTriggerSeq]);
 
   return {
-    activeFitCtrl,
+    activePropertiesCap,
     activeZoomFitCap,
     handleViewportFitAction,
     shellToast,

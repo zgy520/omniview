@@ -3,10 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { useModalFocusTrap } from '../utils/focusTrap';
 import { FILE_SHORTCUTS, getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
-import type { ViewportFitController } from '../utils/viewportFitRegistry';
 import { bookmarkCapability, commandsForBookmarkCapability } from '../viewers/bookmarkCapability';
 import { commandsForFindCapability, findCapability } from '../viewers/findCapability';
+import { navigationCapability } from '../viewers/navigationCapability';
 import { printCapability } from '../viewers/printCapability';
+import { propertiesCapability, type PropertiesCapability } from '../viewers/propertiesCapability';
 import { zoomFitCapability } from '../viewers/zoomFitCapability';
 
 interface ShortcutEntry {
@@ -29,7 +30,7 @@ interface ShortcutCheatsheetModalProps {
   viewId?: string;
   fileActions?: 'preview' | 'document';
   format?: string;
-  controller?: ViewportFitController | null;
+  propertiesCap?: PropertiesCapability | null;
   snapshotShortcut: string;
   shortcutOverrides?: ShortcutOverrides;
 }
@@ -46,7 +47,7 @@ export function ShortcutCheatsheetModal({
   viewId,
   fileActions,
   format,
-  controller,
+  propertiesCap,
   snapshotShortcut,
   shortcutOverrides = {},
 }: ShortcutCheatsheetModalProps) {
@@ -103,8 +104,10 @@ export function ShortcutCheatsheetModal({
     },
   ];
   const findCap = viewId ? findCapability(viewId) : undefined;
+  const navCap = viewId ? navigationCapability(viewId) : undefined;
   const printCap = viewId ? printCapability(viewId) : undefined;
   const zoomFitCap = viewId ? zoomFitCapability(viewId) : undefined;
+  const resolvedPropsCap = propertiesCap ?? (viewId ? propertiesCapability(viewId) : undefined);
   {
     const isEditorKind = activeViewerKind === 'editor_draft' || activeViewerKind === 'editor';
     const isCanvasKind = activeViewerKind === 'canvas_page';
@@ -122,10 +125,13 @@ export function ShortcutCheatsheetModal({
         entries.push({ keys: cmd.shortcut, labelKey: cmd.label });
       }
     }
+    if (navCap && !isEditorKind && !isCanvasKind) {
+      entries.push({ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' });
+    }
     if (zoomFitCap?.zoomIn && zoomFitCap.zoomOut && !isCanvasKind) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
     if (zoomFitCap?.resetZoom && !isCanvasKind) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
     if (printCap && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
-    if (controller?.openProperties) entries.push({ keys: getEffectiveShortcut('properties', shortcutOverrides), labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
+    if (resolvedPropsCap?.openProperties) entries.push({ keys: getEffectiveShortcut('properties', shortcutOverrides), labelKey: resolvedPropsCap.propertiesLabelKey ?? 'menu.document_properties' });
     if (entries.length) groups.push({
       id: 'document',
       titleKey: 'shortcuts.group_document',
@@ -208,7 +214,6 @@ export function ShortcutCheatsheetModal({
       entries: [
         { keys: 'Ctrl+B', labelKey: 'pdf_viewer.toc_open' },
         { keys: 'Ctrl+G', labelKey: 'pdf_viewer.goto_page_title' },
-        { keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' },
         { keys: '[ / ]', labelKey: 'shortcuts.action_rotate' },
         { keys: 'V / H', labelKey: 'shortcuts.action_pdf_tools' },
         { keys: 'O', labelKey: 'pdf_viewer.overview' },
@@ -241,7 +246,6 @@ export function ShortcutCheatsheetModal({
       highlight: true,
       entries: [
         { keys: 'Space / Shift+Space', labelKey: 'shortcuts.action_page_turn' },
-        { keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' },
         { keys: 'Home / End', labelKey: 'shortcuts.action_chapter_edges' },
         { keys: 'Ctrl+Home / Ctrl+End', labelKey: 'shortcuts.action_book_edges' },
       ],
@@ -257,10 +261,9 @@ export function ShortcutCheatsheetModal({
         { keys: 'Alt+L', labelKey: 'shortcuts.action_text_results_drawer' },
         { keys: 'Alt+Z', labelKey: 'text_viewer.print_wrap' },
         { keys: 'Alt+H', labelKey: 'text_viewer.histogram_toggle' },
-        ...(printCap ? [{ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' }] : []),
       ],
     });
-  } else if (activeViewerKind === 'office' && Boolean(findCap || controller)) {
+  } else if (activeViewerKind === 'office' && Boolean(findCap || resolvedPropsCap)) {
     groups.push({
       id: 'viewer-office',
       titleKey: 'shortcuts.group_office',

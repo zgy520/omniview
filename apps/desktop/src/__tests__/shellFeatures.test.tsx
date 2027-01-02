@@ -176,7 +176,7 @@ it('shows only the current document’s shortcuts: a sheet has Copy but no prese
   });
   try {
     render(<I18nextProvider i18n={i18n}><ShortcutCheatsheetModal open onClose={() => {}}
-      activeViewerKind="office" format="xlsx" viewId="sheet-test-view" controller={{}} snapshotShortcut="Ctrl+Alt+A" />
+      activeViewerKind="office" format="xlsx" viewId="sheet-test-view" propertiesCap={null} snapshotShortcut="Ctrl+Alt+A" />
     </I18nextProvider>);
     expect(screen.getByTestId('shortcuts-group-global')).toHaveTextContent('Ctrl+Alt+A');
     expect(screen.getByTestId('shortcuts-group-viewer-office')).toHaveTextContent('Ctrl+C');

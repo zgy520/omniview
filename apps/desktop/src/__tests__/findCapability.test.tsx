@@ -256,7 +256,7 @@ describe('CAP-01 FindCapability & FindSession', () => {
           onClose={() => {}}
           activeViewerKind="synthetic_custom"
           viewId={viewId}
-          controller={null}
+          propertiesCap={null}
           snapshotShortcut="Ctrl+Alt+S"
         />
       </I18nextProvider>,

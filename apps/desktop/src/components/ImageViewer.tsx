@@ -71,7 +71,7 @@ import {
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
-import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { registerPropertiesCapability } from '../viewers/propertiesCapability';
 import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 import type {
   DocOpenResponse,
@@ -1258,12 +1258,12 @@ export function ImageViewer({
     });
   }, [imageViewId, fitKind, t]);
 
-  useEffect(() => {
-    return registerViewportFitController(tab.doc_id, {
+  useLayoutEffect(() => {
+    return registerPropertiesCapability(imageViewId, {
       openProperties: () => shellCtrlRef.current.toggleInfo(),
       propertiesLabelKey: 'image_viewer.info_toggle',
     });
-  }, [tab.doc_id]);
+  }, [imageViewId]);
 
   const rotateBy = useCallback(
     (deltaDeg: number) => {

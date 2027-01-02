@@ -16,7 +16,7 @@ import {
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
-import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { registerPropertiesCapability } from '../../viewers/propertiesCapability';
 import { emitZoomFeedback, registerZoomFitCapability } from '../../viewers/zoomFitCapability';
 import { useAppStore } from '../../store/appStore';
 import {
@@ -1083,13 +1083,13 @@ export function SpreadsheetCanvasView({
     });
   }, [sheetViewId, applySheetZoom]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!onOpenProperties) return;
-    return registerViewportFitController(docId, {
+    return registerPropertiesCapability(sheetViewId, {
       openProperties: onOpenProperties,
       propertiesLabelKey: 'menu.document_properties',
     });
-  }, [docId, onOpenProperties]);
+  }, [sheetViewId, onOpenProperties]);
 
   const isCellNonEmpty = useCallback((r: number, c: number): boolean | null => {
     const chunk = chunkCacheRef.current.getChunk(

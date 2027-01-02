@@ -16,6 +16,7 @@ import {
 } from './pdfGeometry';
 import { findSpreadRowIndex } from './pdfReadingHelpers';
 import { engineClient } from '../../services/engineClient';
+import { useInDocHistory } from '../../features/navigation/inDocHistory';
 import type { PdfContentBox, PdfDocumentInfo } from '../../types/pdf';
 
 const PAGE_GAP_PX = 16;
@@ -81,10 +82,12 @@ export function usePdfNavigation({
   viewportBox,
   setViewportBox,
 }: UsePdfNavigationParams) {
-  const [navHistory, setNavHistory] = useState<{
-    entries: NavHistorySpot[];
-    cursor: number;
-  }>({ entries: [], cursor: -1 });
+  const navHistory = useInDocHistory<NavHistorySpot>({
+    maxEntries: MAX_NAV_HISTORY,
+    equals: (a, b) => a.pageIndex === b.pageIndex && Math.abs(a.normY - b.normY) < 0.03,
+  });
+  const navClearRef = useRef(navHistory.clear);
+  navClearRef.current = navHistory.clear;
   const [landingFlash, setLandingFlash] = useState<{ pageIndex: number; normY: number } | null>(
     null,
   );
@@ -128,7 +131,7 @@ export function usePdfNavigation({
   }, []);
 
   useEffect(() => {
-    setNavHistory({ entries: [], cursor: -1 });
+    navClearRef.current();
     setLandingFlash(null);
     setLinkPeek(null);
     clearPeekTimers();
@@ -300,38 +303,17 @@ export function usePdfNavigation({
         return;
       }
 
-      setNavHistory((prev) => {
-        const base = prev.cursor >= 0 ? prev.entries.slice(0, prev.cursor + 1) : [];
-        const nextEntries = [...base];
-        const last = nextEntries[nextEntries.length - 1];
-        if (
-          !last ||
-          last.pageIndex !== curSpot.pageIndex ||
-          Math.abs(last.normY - curSpot.normY) >= 0.03
-        ) {
-          nextEntries.push(curSpot);
-        }
-        nextEntries.push(destSpot);
-        const trimmed =
-          nextEntries.length > MAX_NAV_HISTORY
-            ? nextEntries.slice(nextEntries.length - MAX_NAV_HISTORY)
-            : nextEntries;
-        return { entries: trimmed, cursor: trimmed.length - 1 };
-      });
+      navHistory.pushLocation(curSpot);
     },
-    [info, captureCurrentSpot, jumpToPageDirect, triggerLandingFlash],
+    [info, captureCurrentSpot, jumpToPageDirect, triggerLandingFlash, navHistory],
   );
 
-  const canGoBack = navHistory.cursor > 0;
-  const canGoForward =
-    navHistory.cursor >= 0 && navHistory.cursor + 1 < navHistory.entries.length;
+  const canGoBack = navHistory.canGoBack;
+  const canGoForward = navHistory.canGoForward;
 
   const goBack = useCallback(() => {
-    if (navHistory.cursor <= 0) return;
-    const nextCursor = navHistory.cursor - 1;
-    const spot = navHistory.entries[nextCursor];
+    const spot = navHistory.popBack(captureSpotRef.current());
     if (!spot) return;
-    setNavHistory((prev) => ({ ...prev, cursor: nextCursor }));
     jumpToPageDirect(spot.pageIndex, spot.normY > 0.005 ? spot.normY : undefined, {
       alignTop: spot.alignTop ?? true,
       alreadyRotated: spot.alreadyRotated ?? true,
@@ -339,11 +321,8 @@ export function usePdfNavigation({
   }, [navHistory, jumpToPageDirect]);
 
   const goForward = useCallback(() => {
-    if (navHistory.cursor < 0 || navHistory.cursor + 1 >= navHistory.entries.length) return;
-    const nextCursor = navHistory.cursor + 1;
-    const spot = navHistory.entries[nextCursor];
+    const spot = navHistory.popForward(captureSpotRef.current());
     if (!spot) return;
-    setNavHistory((prev) => ({ ...prev, cursor: nextCursor }));
     jumpToPageDirect(spot.pageIndex, spot.normY > 0.005 ? spot.normY : undefined, {
       alignTop: spot.alignTop ?? true,
       alreadyRotated: spot.alreadyRotated ?? true,

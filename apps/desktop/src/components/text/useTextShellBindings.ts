@@ -35,7 +35,7 @@ import {
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
-import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { registerPropertiesCapability } from '../../viewers/propertiesCapability';
 import { emitZoomFeedback, registerZoomFitCapability } from '../../viewers/zoomFitCapability';
 import { bookmarkCommands, bookmarkShortcut } from '../../viewers/bookmarkCapability';
 import {
@@ -309,12 +309,12 @@ export function useTextShellBindings({
     });
   }, [textViewId, viewMode, mdWidthMode, wrap, isMarkdownDoc, logToolbar, progress, setWrap, fontSizeRef, defaultFontSize]);
 
-  useEffect(() => {
-    return registerViewportFitController(tab.doc_id, {
+  useLayoutEffect(() => {
+    return registerPropertiesCapability(textViewId, {
       openProperties: () => shellCtrlRef.current.openProperties(),
       propertiesLabelKey: 'menu.document_properties',
     });
-  }, [tab.doc_id]);
+  }, [textViewId]);
 
   // Listen to background sparse index completion and streaming search hits
   useEffect(() => {

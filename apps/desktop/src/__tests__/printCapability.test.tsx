@@ -185,7 +185,7 @@ describe('CAP-02 printCapability', () => {
             onClose={() => {}}
             activeViewerKind="pdf"
             viewId={viewId}
-            controller={null}
+            propertiesCap={null}
             snapshotShortcut="Ctrl+Alt+S"
           />
         </I18nextProvider>,

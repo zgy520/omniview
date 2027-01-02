@@ -20,9 +20,10 @@ import {
   subscribeLoadedFiles,
   type LoadedFileEntry,
 } from './explorer/loadedFiles';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { findCapability } from '../viewers/findCapability';
+import { navigationCapability } from '../viewers/navigationCapability';
 import { printCapability } from '../viewers/printCapability';
+import { propertiesCapability } from '../viewers/propertiesCapability';
 import { zoomFitCapability, type ViewportFitAction } from '../viewers/zoomFitCapability';
 
 /** One character would match nearly every card. */
@@ -400,10 +401,11 @@ function CommandPaletteDialog({
     out.push(...dedupedOut);
     if (activeDocId !== null) {
       const viewerGroup = t('palette.group_viewer');
-      const ctrl = getViewportFitController(activeDocId);
       const activeViewId =
         useAppStore.getState().viewBindings[activeDocId]?.viewId ?? `document:${activeDocId}`;
+      const propsCap = propertiesCapability(activeViewId);
       const zoomFitCap = zoomFitCapability(activeViewId);
+      const navCap = navigationCapability(activeViewId);
       const findCap = findCapability(activeViewId);
       const onFind = findCap ? () => findCap.toggle() : undefined;
       if (onFind) {
@@ -483,14 +485,34 @@ function CommandPaletteDialog({
           },
         });
       }
-      if (ctrl?.openProperties) {
+      if (navCap?.canGoBack()) {
+        out.push({
+          id: 'viewer-nav-back',
+          group: viewerGroup,
+          label: t('pdf_viewer.nav_back_short'),
+          shortcut: 'Alt+←',
+          keywords: 'navigation back history return previous',
+          run: () => navCap.goBack(),
+        });
+      }
+      if (navCap?.canGoForward()) {
+        out.push({
+          id: 'viewer-nav-forward',
+          group: viewerGroup,
+          label: t('pdf_viewer.nav_forward_short'),
+          shortcut: 'Alt+→',
+          keywords: 'navigation forward history next',
+          run: () => navCap.goForward(),
+        });
+      }
+      if (propsCap?.openProperties) {
         out.push({
           id: 'viewer-properties',
           group: viewerGroup,
-          label: t(ctrl.propertiesLabelKey ?? 'menu.document_properties'),
+          label: t(propsCap.propertiesLabelKey ?? 'menu.document_properties'),
           shortcut: getEffectiveShortcut('properties', shortcutOverrides),
           keywords: 'properties info metadata',
-          run: ctrl.openProperties,
+          run: propsCap.openProperties,
         });
       }
       for (const cmd of collectViewerCommands(activeDocId)) {

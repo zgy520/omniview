@@ -8,7 +8,7 @@ import { collectViewerCommands, registerViewerCommandProvider } from '../utils/c
 import { DocxReaderView } from '../components/office/DocxReaderView';
 import { SpreadsheetCanvasView } from '../components/office/SpreadsheetCanvasView';
 import { engineClient } from '../services/engineClient';
-import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { registerPropertiesCapability } from '../viewers/propertiesCapability';
 import { registerFindCapability } from '../viewers/findCapability';
 import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 
@@ -81,7 +81,7 @@ describe('CommandPalette and SettingsModal components', () => {
   it('FILE-03: exposes the focused document properties command', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const onOpenProperties = vi.fn();
-    const unregister = registerViewportFitController(43, {
+    const unregister = registerPropertiesCapability('document:43', {
       openProperties: onOpenProperties,
     });
     try {
