@@ -126,6 +126,26 @@ fn next_slot_position(existing: &[CanvasBlockDto]) -> (f64, f64, i64) {
     (80.0, y, max_z + 1)
 }
 
+const MAX_ORIGIN_ENTRIES: usize = 2048;
+const MAX_PENDING_URI_MUTATIONS: usize = 256;
+
+#[derive(Debug, Clone)]
+enum PendingNotesUriMutation {
+    Relocate {
+        old_uri: String,
+        target_uri: String,
+        is_dir: bool,
+        hlc_ts: String,
+        now_ms: i64,
+    },
+    MarkMissing {
+        old_uri: String,
+        is_dir: bool,
+        hlc_ts: String,
+        now_ms: i64,
+    },
+}
+
 /// Pure headless free-form notes & infinite canvas service (ADR-025).
 /// Zero dependency on SQLite, VFS concrete implementations, viewers, or platform APIs.
 pub struct NotesService {
@@ -144,9 +164,10 @@ pub struct NotesService {
     /// Start timestamp of this service session; lazy GC only reaps abandoned rows older than this.
     session_started_at_ms: i64,
     session_gc_done: AtomicBool,
+    /// FIFO compensation queue for transient URI mutation DB failures.
+    pending_uri_mutations: Mutex<VecDeque<PendingNotesUriMutation>>,
+    uri_mutation_lock: Mutex<()>,
 }
-
-const MAX_ORIGIN_ENTRIES: usize = 2048;
 
 #[derive(Default)]
 struct OriginRegistry {
@@ -234,7 +255,94 @@ impl NotesService {
             origin_pages_by_att: Mutex::new(OriginRegistry::default()),
             session_started_at_ms: now_unix_ms(),
             session_gc_done: AtomicBool::new(false),
+            pending_uri_mutations: Mutex::new(VecDeque::new()),
+            uri_mutation_lock: Mutex::new(()),
         }
+    }
+
+    fn apply_uri_mutation(&self, item: &PendingNotesUriMutation) -> Result<Vec<String>, AppError> {
+        match item {
+            PendingNotesUriMutation::Relocate {
+                old_uri,
+                target_uri,
+                is_dir,
+                hlc_ts,
+                now_ms,
+            } => self.storage.relocate_uris(
+                &self.device_id,
+                old_uri,
+                target_uri,
+                *is_dir,
+                hlc_ts,
+                *now_ms,
+            ),
+            PendingNotesUriMutation::MarkMissing {
+                old_uri,
+                is_dir,
+                hlc_ts,
+                now_ms,
+            } => self
+                .storage
+                .mark_uri_missing(&self.device_id, old_uri, *is_dir, hlc_ts, *now_ms),
+        }
+    }
+
+    fn drain_pending_uri_mutations_locked(&self, out: &mut Vec<String>) {
+        loop {
+            let next = self
+                .pending_uri_mutations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pop_front();
+            let Some(item) = next else {
+                break;
+            };
+            match self.apply_uri_mutation(&item) {
+                Ok(pages) => {
+                    for page_id in pages {
+                        if !out.contains(&page_id) {
+                            out.push(page_id);
+                        }
+                    }
+                }
+                Err(_) => {
+                    self.pending_uri_mutations
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push_front(item);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn enqueue_uri_mutation(&self, item: PendingNotesUriMutation) {
+        let mut queue = self
+            .pending_uri_mutations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if queue.len() >= MAX_PENDING_URI_MUTATIONS {
+            queue.pop_front();
+        }
+        queue.push_back(item);
+    }
+
+    fn flush_pending_uri_mutations(&self) -> Vec<String> {
+        if self
+            .pending_uri_mutations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            return Vec::new();
+        }
+        let _guard = self
+            .uri_mutation_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut affected = Vec::new();
+        self.drain_pending_uri_mutations_locked(&mut affected);
+        affected
     }
 
     fn record_att_origin(&self, att_id: &str, page_id: &str) {
@@ -598,6 +706,7 @@ impl NotesPort for NotesService {
         &self,
         args: NotesSearchNotebookArgs,
     ) -> Result<Vec<NotesSearchHit>, AppError> {
+        let _ = self.flush_pending_uri_mutations();
         let query = args.query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
@@ -611,6 +720,7 @@ impl NotesPort for NotesService {
         &self,
         args: NotesListReferencesArgs,
     ) -> Result<Vec<NotesReference>, AppError> {
+        let _ = self.flush_pending_uri_mutations();
         let known = |value: Option<String>| value.filter(|s| !s.trim().is_empty());
         let args = NotesListReferencesArgs {
             uri: ResourceUri::parse(&args.uri)?.as_str().to_string(),
@@ -621,6 +731,7 @@ impl NotesPort for NotesService {
     }
 
     fn check_sources(&self, args: NotesCheckSourcesArgs) -> Result<u32, AppError> {
+        let _ = self.flush_pending_uri_mutations();
         let page = self.load_page(NotesLoadPageArgs {
             page_id: args.page_id,
         })?;
@@ -682,6 +793,7 @@ impl NotesPort for NotesService {
         &self,
         args: NotesRelinkSourceArgs,
     ) -> Result<(NotesRelinkResult, Vec<String>), AppError> {
+        let _ = self.flush_pending_uri_mutations();
         let old_uri = ResourceUri::parse(&args.old_uri)?;
         let block_id = match args.scope {
             NotesRelinkScope::All => None,
@@ -735,6 +847,7 @@ impl NotesPort for NotesService {
     }
 
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError> {
+        let _ = self.flush_pending_uri_mutations();
         let mut page = self.storage.load_page(&args.page_id, &self.device_id)?;
         page.blocks.iter_mut().for_each(doc_ref::upgrade_doc_ref);
         // Older versions marked a block missing when only the imported original was deleted.
@@ -1070,36 +1183,57 @@ impl NotesPort for NotesService {
         target_uri: Option<&ResourceUri>,
         is_dir: bool,
     ) -> Vec<String> {
-        match kind {
+        let pending = match kind {
             omniview_core::ResourceMutationKind::Renamed
             | omniview_core::ResourceMutationKind::Moved => {
-                if let Some(target) = target_uri {
-                    return self
-                        .storage
-                        .relocate_uris(
-                            &self.device_id,
-                            old_uri.as_str(),
-                            target.as_str(),
-                            is_dir,
-                            &self.next_hlc(),
-                            now_unix_ms(),
-                        )
-                        .unwrap_or_default();
-                }
-                Vec::new()
-            }
-            omniview_core::ResourceMutationKind::Deleted => self
-                .storage
-                .mark_uri_missing(
-                    &self.device_id,
-                    old_uri.as_str(),
+                target_uri.map(|target| PendingNotesUriMutation::Relocate {
+                    old_uri: old_uri.as_str().to_string(),
+                    target_uri: target.as_str().to_string(),
                     is_dir,
-                    &self.next_hlc(),
-                    now_unix_ms(),
-                )
-                .unwrap_or_default(),
-            _ => Vec::new(),
+                    hlc_ts: self.next_hlc(),
+                    now_ms: now_unix_ms(),
+                })
+            }
+            omniview_core::ResourceMutationKind::Deleted => {
+                Some(PendingNotesUriMutation::MarkMissing {
+                    old_uri: old_uri.as_str().to_string(),
+                    is_dir,
+                    hlc_ts: self.next_hlc(),
+                    now_ms: now_unix_ms(),
+                })
+            }
+            _ => None,
+        };
+        let _guard = self
+            .uri_mutation_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut affected = Vec::new();
+        self.drain_pending_uri_mutations_locked(&mut affected);
+        if let Some(item) = pending {
+            let queue_empty = self
+                .pending_uri_mutations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
+            if queue_empty {
+                match self.apply_uri_mutation(&item) {
+                    Ok(pages) => {
+                        for page_id in pages {
+                            if !affected.contains(&page_id) {
+                                affected.push(page_id);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        self.enqueue_uri_mutation(item);
+                    }
+                }
+            } else {
+                self.enqueue_uri_mutation(item);
+            }
         }
+        affected
     }
 
     fn export_ovnote(&self, args: NotesExportOvnoteArgs) -> Result<NotesExportResult, AppError> {
@@ -1158,6 +1292,7 @@ mod tests {
         cas_files: HashMap<String, Vec<u8>>,
         cas_dirs: std::collections::HashSet<String>,
         cas_writes: usize,
+        fail_uri_mutation: bool,
     }
 
     #[derive(Default)]
@@ -1571,6 +1706,9 @@ mod tests {
                 omniview_core::relocate_uri_str(cur, old_uri, new_uri, is_dir)
             };
             let mut st = self.0.lock().unwrap();
+            if st.fail_uri_mutation {
+                return Err(AppError::internal("database is locked"));
+            }
             let mut pages = std::collections::BTreeSet::new();
             let mut touched_atts = std::collections::BTreeSet::new();
             for att in st.attachments.values_mut() {
@@ -1609,6 +1747,9 @@ mod tests {
             _now_ms: i64,
         ) -> Result<Vec<String>, AppError> {
             let mut st = self.0.lock().unwrap();
+            if st.fail_uri_mutation {
+                return Err(AppError::internal("database is locked"));
+            }
             let missing_atts: std::collections::BTreeSet<String> = st
                 .attachments
                 .values()
@@ -4466,5 +4607,135 @@ mod tests {
             .unwrap()
             .cas_files
             .contains_key(&orphan_uri));
+    }
+
+    #[test]
+    fn failed_uri_mutations_replay_in_fifo_order_and_stay_bounded() {
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/app").unwrap();
+        let svc = NotesService::new(
+            Arc::clone(&backend) as Arc<dyn NotesStoragePort>,
+            Arc::clone(&backend) as Arc<dyn NotesCasPort>,
+            app_data,
+            "dev-1".to_string(),
+            Arc::new(HlcClock::new("dev-1".to_string())),
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs { title: "NB".into() })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id,
+                title: "S".into(),
+            })
+            .unwrap();
+        let page = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id,
+                title: "P".into(),
+            })
+            .unwrap();
+        let uri_a = ResourceUri::parse("file:///D:/work/a.txt").unwrap();
+        let uri_b = ResourceUri::parse("file:///D:/work/b.txt").unwrap();
+        let uri_c = ResourceUri::parse("file:///D:/work/c.txt").unwrap();
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![CanvasBlockDto {
+                id: "blk-ref".into(),
+                page_id: page.id.clone(),
+                block_type: "file".into(),
+                x: 0.0,
+                y: 0.0,
+                w: 200.0,
+                h: 60.0,
+                z_index: 1,
+                payload_json: serde_json::json!({ "uri": uri_a.as_str(), "name": "a.txt" })
+                    .to_string(),
+                attachment_ids: vec![],
+                file_id: None,
+                canonical_key: None,
+                source_uri: Some(uri_a.as_str().to_string()),
+                anchor_json: None,
+                source_missing: false,
+                fallback_text: None,
+                schema_version: 1,
+                updated_at: 1,
+            }],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            expected_deletes: None,
+            source_view_id: None,
+        })
+        .unwrap();
+
+        backend.0.lock().unwrap().fail_uri_mutation = true;
+        assert!(svc
+            .on_resource_mutated(
+                omniview_core::ResourceMutationKind::Renamed,
+                &uri_a,
+                Some(&uri_b),
+                false,
+            )
+            .is_empty());
+        assert!(svc
+            .on_resource_mutated(
+                omniview_core::ResourceMutationKind::Renamed,
+                &uri_b,
+                Some(&uri_c),
+                false,
+            )
+            .is_empty());
+        assert_eq!(svc.pending_uri_mutations.lock().unwrap().len(), 2);
+
+        backend.0.lock().unwrap().fail_uri_mutation = false;
+        let loaded = svc
+            .load_page(NotesLoadPageArgs {
+                page_id: page.id.clone(),
+            })
+            .unwrap();
+        assert_eq!(loaded.blocks[0].source_uri.as_deref(), Some(uri_c.as_str()));
+        assert!(svc.pending_uri_mutations.lock().unwrap().is_empty());
+
+        // Subsequent deletion replays normally and marks source_missing.
+        backend.0.lock().unwrap().fail_uri_mutation = true;
+        assert!(svc
+            .on_resource_mutated(
+                omniview_core::ResourceMutationKind::Deleted,
+                &uri_c,
+                None,
+                false,
+            )
+            .is_empty());
+        backend.0.lock().unwrap().fail_uri_mutation = false;
+        let pages = svc.on_resource_mutated(
+            omniview_core::ResourceMutationKind::Created,
+            &uri_a,
+            None,
+            false,
+        );
+        assert_eq!(pages, vec![page.id.clone()]);
+        let loaded_after = svc
+            .load_page(NotesLoadPageArgs { page_id: page.id })
+            .unwrap();
+        assert!(loaded_after.blocks[0].source_missing);
+
+        // Queue stays bounded under sustained failure.
+        backend.0.lock().unwrap().fail_uri_mutation = true;
+        for i in 0..(MAX_PENDING_URI_MUTATIONS + 20) {
+            let from = ResourceUri::parse(&format!("file:///D:/work/n{i}.txt")).unwrap();
+            let to = ResourceUri::parse(&format!("file:///D:/work/m{i}.txt")).unwrap();
+            let _ = svc.on_resource_mutated(
+                omniview_core::ResourceMutationKind::Renamed,
+                &from,
+                Some(&to),
+                false,
+            );
+        }
+        assert_eq!(
+            svc.pending_uri_mutations.lock().unwrap().len(),
+            MAX_PENDING_URI_MUTATIONS
+        );
     }
 }

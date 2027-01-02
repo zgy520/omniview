@@ -189,6 +189,7 @@ impl OmniViewEngine {
     }
 
     pub fn doc_clear_recent(&self) -> Result<(), AppError> {
+        let _ = self.flush_pending_binding_relocations();
         let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
         let new_epoch = next(gate.recent_epoch)?;
         self.storage.clear_recent_files(self.host.device_id())?;

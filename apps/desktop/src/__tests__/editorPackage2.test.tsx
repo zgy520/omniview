@@ -455,4 +455,44 @@ describe('Package 2: O3 print, O4 mixed EOL & reopen encoding, O7 recovery list,
       expect(preserveToggle).toBeChecked();
     });
   });
+
+  it('floating recovery banner does not shift workspace content layout', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <div className="flex h-[500px] w-[760px] flex-col">
+          <main data-testid="test-main" className="min-h-0 flex-1" />
+        </div>
+      </I18nextProvider>,
+    );
+    const main = screen.getByTestId('test-main');
+    const topBefore = main.getBoundingClientRect().top;
+
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <div className="flex h-[500px] w-[760px] flex-col">
+          <main data-testid="test-main" className="min-h-0 flex-1" />
+          <div className="pointer-events-none fixed bottom-9 end-4 z-40 flex flex-col items-end gap-2">
+            <EditorRecoveryBanner
+              recoveries={[
+                {
+                  draft_id: 'd-float',
+                  title: 'draft.txt',
+                  updated_at_ms: 1735478400000,
+                  preview: 'Unsaved content',
+                },
+              ]}
+              busy={false}
+              locale="en"
+              onRestore={vi.fn()}
+              onDiscard={vi.fn()}
+            />
+          </div>
+        </div>
+      </I18nextProvider>,
+    );
+
+    expect(screen.getByTestId('editor-recovery-banner')).toBeInTheDocument();
+    expect(main.getBoundingClientRect().top).toBe(topBefore);
+  });
 });

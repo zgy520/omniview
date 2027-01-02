@@ -1069,28 +1069,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               />
             ))}
 
-        <EditorRecoveryBanner
-          recoveries={recoveries}
-          busy={recoveryBusy}
-          locale={locale}
-          onRestore={(item) => void handleNewDraft(item)}
-          onDiscard={(draftId) => void dismissRecovery(draftId)}
-          onRestoreAll={() => {
-            void (async () => {
-              for (const item of [...recoveries]) {
-                await handleNewDraft(item);
-              }
-            })();
-          }}
-          onDiscardAll={() => {
-            void (async () => {
-              for (const item of [...recoveries]) {
-                await dismissRecovery(item.draft_id);
-              }
-            })();
-          }}
-        />
-
         {/* Main Content Workspace */}
         <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <WorkspacePaneRenderer
@@ -1413,16 +1391,45 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           updateProps={updateProps}
         />
 
-        {showUpdateToast && availableUpdate && (
-          <UpdateToast
-            version={availableUpdate.version}
-            publishedAt={availableUpdate.publishedAt}
-            onDownload={() =>
-              handleDownloadUpdate(availableUpdate.releaseUrl, availableUpdate.version)
-            }
-            onLater={handleDismissUpdateToast}
-            onIgnore={() => handleIgnoreUpdateVersion(availableUpdate.version)}
-          />
+        {(recoveries.length > 0 || (showUpdateToast && availableUpdate)) && (
+          <div
+            data-testid="shell-floating-notices"
+            className="pointer-events-none fixed bottom-9 end-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2"
+          >
+            <EditorRecoveryBanner
+              recoveries={recoveries}
+              busy={recoveryBusy}
+              locale={locale}
+              onRestore={(item) => void handleNewDraft(item)}
+              onDiscard={(draftId) => void dismissRecovery(draftId)}
+              onRestoreAll={() => {
+                void (async () => {
+                  for (const item of [...recoveries]) {
+                    await handleNewDraft(item);
+                  }
+                })();
+              }}
+              onDiscardAll={() => {
+                void (async () => {
+                  for (const item of [...recoveries]) {
+                    await dismissRecovery(item.draft_id);
+                  }
+                })();
+              }}
+            />
+            {showUpdateToast && availableUpdate && (
+              <UpdateToast
+                stacked
+                version={availableUpdate.version}
+                publishedAt={availableUpdate.publishedAt}
+                onDownload={() =>
+                  handleDownloadUpdate(availableUpdate.releaseUrl, availableUpdate.version)
+                }
+                onLater={handleDismissUpdateToast}
+                onIgnore={() => handleIgnoreUpdateVersion(availableUpdate.version)}
+              />
+            )}
+          </div>
         )}
 
         <ShortcutCheatsheetModal

@@ -45,7 +45,7 @@ export function EditorRecoveryBanner({
     <div
       role="status"
       data-testid="editor-recovery-banner"
-      className="flex min-w-0 shrink-0 flex-col border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] text-xs text-[var(--ov-fg)]"
+      className="ov-popover pointer-events-auto flex w-[min(34rem,calc(100vw-2rem))] max-w-full min-w-0 shrink-0 flex-col rounded-xl text-xs text-[var(--ov-fg)]"
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -137,7 +137,7 @@ export function EditorRecoveryBanner({
       {expanded && recoveries.length > 1 && (
         <ul
           data-testid="editor-recovery-list"
-          className="max-h-40 min-w-0 overflow-auto divide-y divide-[var(--ov-border-subtle)] border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60"
+          className="max-h-40 min-w-0 overflow-auto rounded-b-xl divide-y divide-[var(--ov-border-subtle)] border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60"
         >
           {recoveries.map((item) => {
             const stamp = formatRecoveryTimestamp(item.updated_at_ms, locale);

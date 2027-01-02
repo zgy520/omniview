@@ -99,6 +99,9 @@ const CanvasEdge = memo(function CanvasEdge({
         stroke="transparent"
         strokeWidth={12}
         style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+        onMouseDown={(ev) => {
+          if (ev.button === 0) ev.stopPropagation();
+        }}
         onClick={(ev) => {
           ev.stopPropagation();
           onSelect(edge.id);
@@ -119,6 +122,9 @@ const CanvasEdge = memo(function CanvasEdge({
         markerStart={style.arrows === 'both' ? `url(#${arrowId})` : undefined}
         markerEnd={style.arrows === 'none' ? undefined : `url(#${arrowId})`}
         style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+        onMouseDown={(ev) => {
+          if (ev.button === 0) ev.stopPropagation();
+        }}
         onClick={(ev) => {
           ev.stopPropagation();
           onSelect(edge.id);
@@ -141,6 +147,9 @@ const CanvasEdge = memo(function CanvasEdge({
           strokeLinejoin="round"
           paintOrder="stroke"
           style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+          onMouseDown={(ev) => {
+            if (ev.button === 0) ev.stopPropagation();
+          }}
           onClick={(ev) => {
             ev.stopPropagation();
             onSelect(edge.id);

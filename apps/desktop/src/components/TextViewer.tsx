@@ -277,6 +277,7 @@ export function TextViewer({
   const smallWrapOverflowRef = useRef<boolean>(false);
   // LOG-23: scrollbar-drag target line hint, cleared shortly after settling.
   const [dragTargetLine, setDragTargetLine] = useState<number | null>(null);
+  const scrollbarPointerDownRef = useRef(false);
   const [showLineNumbers, setShowLineNumbers] = useState(true);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
   const [logFixedPrefix, setLogFixedPrefix] = useState<LogFixedPrefix>(() => parseLogFixedPrefix(savedView?.logFixedPrefix));
@@ -2544,15 +2545,26 @@ export function TextViewer({
     }
     setDragTargetLine(nextRow + 1);
     if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
-    dragHintTimerRef.current = window.setTimeout(() => setDragTargetLine(null), 700);
+    if (!scrollbarPointerDownRef.current) {
+      dragHintTimerRef.current = window.setTimeout(() => setDragTargetLine(null), 700);
+    }
   };
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const clearDrag = () => {
+      if (!scrollbarPointerDownRef.current) return;
+      scrollbarPointerDownRef.current = false;
+      if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
+      dragHintTimerRef.current = window.setTimeout(() => setDragTargetLine(null), 700);
+    };
+    window.addEventListener('mouseup', clearDrag);
+    window.addEventListener('blur', clearDrag);
+    return () => {
+      window.removeEventListener('mouseup', clearDrag);
+      window.removeEventListener('blur', clearDrag);
       scrollCoalescerRef.current?.cancel();
       if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   function handleScroll() {
     if (!initializedRef.current || !info || needsScrollSyncRef.current) return;
@@ -3672,6 +3684,18 @@ export function TextViewer({
               ref={scrollRef}
               tabIndex={-1}
               onScroll={handleScroll}
+              onMouseDown={(event) => {
+                if (event.button !== 0) return;
+                const el = event.currentTarget;
+                const trackWidth = el.offsetWidth - el.clientWidth;
+                if (trackWidth <= 0) return;
+                const rect = el.getBoundingClientRect();
+                const isRtl = getComputedStyle(el).direction === 'rtl';
+                const onVerticalTrack = isRtl
+                  ? event.clientX <= rect.left + trackWidth
+                  : event.clientX >= rect.left + el.clientWidth;
+                if (onVerticalTrack) scrollbarPointerDownRef.current = true;
+              }}
               onKeyDown={event => {
                 if (event.target !== event.currentTarget || viewMode !== 'source' ||
                     !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;

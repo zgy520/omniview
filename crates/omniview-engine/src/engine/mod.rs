@@ -678,6 +678,8 @@ impl EngineBuilder {
             history: Arc::new(Mutex::new(history::HistoryGate::default())),
             resource_probes: Arc::new(resource_status::ResourceProbeCoordinator::new()),
             collation: self.collation,
+            pending_binding_relocations: Mutex::new(VecDeque::new()),
+            binding_relocate_lock: Mutex::new(()),
             explorer: Mutex::new(explorer::ExplorerState::default()),
             explorer_io: explorer::ExplorerIoGate::new(),
             explorer_thumb_io: explorer::ExplorerIoGate::with_capacity(2, 32),
@@ -712,6 +714,8 @@ pub struct OmniViewEngine {
     history: Arc<Mutex<history::HistoryGate>>,
     resource_probes: Arc<resource_status::ResourceProbeCoordinator>,
     collation: Arc<CollationService>,
+    pending_binding_relocations: Mutex<VecDeque<fs_ops::PendingBindingRelocation>>,
+    binding_relocate_lock: Mutex<()>,
     explorer: Mutex<explorer::ExplorerState>,
     explorer_io: Arc<explorer::ExplorerIoGate>,
     /// Dedicated thumbnail bulkhead so grid image loads never starve directory scans.
@@ -904,6 +908,7 @@ impl OmniViewEngine {
         raw_uri: &str,
         history: ipc::OpenHistory,
     ) -> Result<DocOpenResponse, AppError> {
+        let _ = self.flush_pending_binding_relocations();
         if !(1..=(1_u64 << 53) - 1).contains(&history.recent_epoch) {
             return Err(AppError::internal("invalid_history_epoch"));
         }
@@ -1465,10 +1470,12 @@ impl OmniViewEngine {
     }
 
     pub fn doc_list_recent(&self, limit: usize) -> Result<Vec<RecentFileSummary>, AppError> {
+        let _ = self.flush_pending_binding_relocations();
         self.storage.list_recent_files(self.host.device_id(), limit)
     }
 
     pub fn doc_remove_recent(&self, raw_uri: &str) -> Result<(), AppError> {
+        let _ = self.flush_pending_binding_relocations();
         let uri = ResourceUri::parse(raw_uri)?;
         let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
         self.storage

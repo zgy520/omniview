@@ -1379,7 +1379,12 @@ export const phase2 = [
       // Discard the WebView and engine without going through File > Quit.
       await app.restart();
       await ui.ready();
+      const mainTopBefore = await ui.read("q('main')?.getBoundingClientRect().top");
       await ui.expect('the latest summary appears first', `text(id('editor-recovery-banner')).includes('damaged.txt')`, 8000);
+      const mainTopAfter = await ui.read("q('main')?.getBoundingClientRect().top");
+      if (mainTopBefore !== mainTopAfter) {
+        throw Error(`Recovery banner shifted main layout: ${mainTopBefore} -> ${mainTopAfter}`);
+      }
       if (app.calls.get('editor_create_draft')) throw Error('restored a draft before user selection');
       await ui.hit('editor-recovery-restore');
       await ui.expect('the next file can be restored after a damaged draft', `text(id('editor-recovery-banner')).includes('recover.txt') && !q('.cm-content')`);
@@ -2059,8 +2064,9 @@ export const phase2 = [
       await ui.open('p2-synergy/story.txt');
       await ui.expect('story.txt opened', `text(document.body).includes('Line 1: synergy body')`, 8000);
       await ui.ctrl('e');
-      await ui.expect('editor mounted', `visible(id('lightweight-text-editor'))`, 8000);
+      await ui.expect('editor mounted', `visible(id('lightweight-text-editor')) && visible(q('.cm-content'))`, 8000);
       await ui.ctrl('g');
+      await ui.wait(`visible(q('.cm-goto-line input')) && active() === q('.cm-goto-line input')`, 'goto input focused');
       await ui.type('40');
       await ui.key('Enter');
       await ui.expect('cursor moved to line 40', `q('[data-testid="app-statusbar"]')?.textContent?.includes('Ln 40,')`);
@@ -2096,6 +2102,7 @@ export const phase2 = [
       await ui.ctrl('s');
       await ui.expect('saved cleanly after background rename', `q('[data-testid="app-statusbar"]').textContent.includes('Saved')`, 5000);
       await ui.ctrl('g');
+      await ui.wait(`visible(q('.cm-goto-line input')) && active() === q('.cm-goto-line input')`, 'goto input focused');
       await ui.type('1');
       await ui.key('Enter');
       await ui.expect('cursor moved to line 1', `q('[data-testid="app-statusbar"]')?.textContent?.includes('Ln 1,')`);

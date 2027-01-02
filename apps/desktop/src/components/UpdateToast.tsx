@@ -5,6 +5,7 @@ import { formatReleaseDate } from '../utils/updateCheck';
 export interface UpdateToastProps {
   version: string;
   publishedAt: string | null;
+  stacked?: boolean;
   onDownload: () => void;
   onLater: () => void;
   onIgnore: () => void;
@@ -17,6 +18,7 @@ export interface UpdateToastProps {
 export function UpdateToast({
   version,
   publishedAt,
+  stacked = false,
   onDownload,
   onLater,
   onIgnore,
@@ -29,7 +31,9 @@ export function UpdateToast({
       role="status"
       aria-live="polite"
       data-testid="update-toast"
-      className="ov-popover fixed bottom-4 end-4 z-40 flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2.5 rounded-xl p-3.5 text-xs"
+      className={`ov-popover flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2.5 rounded-xl p-3.5 text-xs ${
+        stacked ? 'pointer-events-auto max-w-full' : 'fixed bottom-4 end-4 z-40'
+      }`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">

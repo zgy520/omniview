@@ -1195,6 +1195,9 @@ export const canvas = [
           style_json: '{"curve":"bezier"}', label: 'depends on', updated_at: 1 }],
       })})`);
       await ui.wait(count + ' === 2');
+      // Wait for ResizeObserver to update block.h in React state (reflected by the SVG edge start Y)
+      // before measuring/clicking the edge label.
+      await ui.wait(`(() => { const m = /^M\\s+[\\d.]+\\s+([\\d.]+)/.exec(id('canvas-edge-path')?.getAttribute('d') ?? ''); return !!m && Number(m[1]) < 120; })()`, 'seeded edge path settled');
       await ui.expect('the label lies on the curve', `(() => { const p = id('canvas-edge-path'), m = p.getPointAtLength(p.getTotalLength() / 2), t = q('[data-edge-id] text');
         return Math.hypot(m.x - t.getAttribute('x'), m.y - 6 - t.getAttribute('y')) < 3; })()`);
       await ui.click("q('[data-edge-id] text')");

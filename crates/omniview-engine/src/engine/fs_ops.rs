@@ -20,6 +20,16 @@ pub const MAX_ARCHIVE_ENTRIES: usize = 50_000;
 /// Maximum total uncompressed bytes allowed during ZIP compress/extract (2 GiB).
 pub const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
+/// Maximum pending binding relocations retained in memory during transient DB failures.
+const MAX_PENDING_BINDING_RELOCATIONS: usize = 256;
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingBindingRelocation {
+    from_uri: ResourceUri,
+    to_uri: ResourceUri,
+    is_dir: bool,
+    hlc_ts: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -417,14 +427,97 @@ impl OmniViewEngine {
         self.host.trash_delete(uris)
     }
 
+    fn drain_pending_binding_relocations_locked(&self) -> usize {
+        let mut drained = 0usize;
+        loop {
+            let next = self
+                .pending_binding_relocations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pop_front();
+            let Some(item) = next else {
+                break;
+            };
+            match self.storage.relocate_device_bindings(
+                self.host.device_id(),
+                &item.from_uri,
+                &item.to_uri,
+                item.is_dir,
+                &item.hlc_ts,
+            ) {
+                Ok(_) => drained += 1,
+                Err(err) => {
+                    self.pending_binding_relocations
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push_front(item);
+                    self.logger.log(
+                        LogLevel::Warn,
+                        "resource_binding_relocate_failed",
+                        Some(&err.code),
+                        None,
+                        None,
+                        None,
+                    );
+                    break;
+                }
+            }
+        }
+        drained
+    }
+
+    fn enqueue_binding_relocation(&self, item: PendingBindingRelocation) {
+        let mut queue = self
+            .pending_binding_relocations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if queue.len() >= MAX_PENDING_BINDING_RELOCATIONS {
+            queue.pop_front();
+            drop(queue);
+            self.logger.log(
+                LogLevel::Warn,
+                "resource_binding_relocate_queue_full",
+                None,
+                None,
+                None,
+                None,
+            );
+            self.pending_binding_relocations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push_back(item);
+            return;
+        }
+        queue.push_back(item);
+    }
+
+    /// Replays any queued rename/move binding updates in strict FIFO order.
+    /// Fast no-op when the queue is empty.
+    pub(super) fn flush_pending_binding_relocations(&self) -> usize {
+        if self
+            .pending_binding_relocations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            return 0;
+        }
+        let _guard = self
+            .binding_relocate_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.drain_pending_binding_relocations_locked()
+    }
+
     /// Records a completed in-app resource mutation (ADR-023):
     /// 1. Allocates a monotonic `op_id`.
-    /// 2. For `Renamed`/`Moved`, relocates device-local bindings inside storage.
+    /// 2. For `Renamed`/`Moved`, relocates device-local bindings inside storage (queuing
+    ///    transient failures for strict FIFO replay so rename chains `A -> B -> C` stay intact).
     /// 3. Publishes `DomainEvent::ResourceMutated` to `DomainEventBus`.
     /// 4. Emits `EngineEvent::ResourceMutated` to `EventSink`.
     ///
     /// The change on disk has already happened, so nothing here can fail it: a storage error is
-    /// logged, and open sessions, subscribers and the UI still learn the new address.
+    /// logged and queued, and open sessions, subscribers and the UI still learn the new address.
     pub fn record_resource_mutation(
         &self,
         kind: ResourceMutationKind,
@@ -440,24 +533,53 @@ impl OmniViewEngine {
         ) {
             if let Some(dest) = target_uri.as_ref() {
                 let hlc_ts = self.clock.now().to_canonical();
-                if let Err(err) = self.storage.relocate_device_bindings(
-                    self.host.device_id(),
-                    &uri,
-                    dest,
-                    is_dir,
-                    &hlc_ts,
-                ) {
-                    self.logger.log(
-                        LogLevel::Warn,
-                        "resource_binding_relocate_failed",
-                        Some(&err.code),
-                        None,
-                        None,
-                        None,
-                    );
+                {
+                    let _guard = self
+                        .binding_relocate_lock
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    self.drain_pending_binding_relocations_locked();
+                    let queue_empty = self
+                        .pending_binding_relocations
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .is_empty();
+                    if queue_empty {
+                        if let Err(err) = self.storage.relocate_device_bindings(
+                            self.host.device_id(),
+                            &uri,
+                            dest,
+                            is_dir,
+                            &hlc_ts,
+                        ) {
+                            self.logger.log(
+                                LogLevel::Warn,
+                                "resource_binding_relocate_failed",
+                                Some(&err.code),
+                                None,
+                                None,
+                                None,
+                            );
+                            self.enqueue_binding_relocation(PendingBindingRelocation {
+                                from_uri: uri.clone(),
+                                to_uri: dest.clone(),
+                                is_dir,
+                                hlc_ts,
+                            });
+                        }
+                    } else {
+                        self.enqueue_binding_relocation(PendingBindingRelocation {
+                            from_uri: uri.clone(),
+                            to_uri: dest.clone(),
+                            is_dir,
+                            hlc_ts,
+                        });
+                    }
                 }
                 self.rebind_open_sessions(&uri, dest, is_dir);
             }
+        } else {
+            let _ = self.flush_pending_binding_relocations();
         }
         self.event_bus.publish(&DomainEvent::ResourceMutated {
             op_id,
@@ -1706,6 +1828,81 @@ mod tests {
                 ..
             }
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_binding_relocations_replay_in_fifo_order_and_stay_bounded() {
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_engine_reloc_queue_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(crate::engine::kernel_tests_support::InMemoryStorage::new());
+        let uri_a = ResourceUri::parse("file:///D:/work/a.txt").unwrap();
+        let uri_b = ResourceUri::parse("file:///D:/work/b.txt").unwrap();
+        let uri_c = ResourceUri::parse("file:///D:/work/c.txt").unwrap();
+        storage.seed_recent("dev-fs-ops", &uri_a, "a.txt");
+
+        let engine =
+            OmniViewEngine::builder(Arc::new(TestHost::new(dir.clone())), Arc::new(NullSink))
+                .unwrap()
+                .with_storage(storage.clone())
+                .build();
+
+        // Fail both A -> B and B -> C transiently.
+        storage
+            .refuse_relocation
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = engine.record_resource_mutation(
+            ResourceMutationKind::Renamed,
+            uri_a.clone(),
+            Some(uri_b.clone()),
+            false,
+            false,
+        );
+        let _ = engine.record_resource_mutation(
+            ResourceMutationKind::Renamed,
+            uri_b.clone(),
+            Some(uri_c.clone()),
+            false,
+            false,
+        );
+        assert_eq!(storage.recent_uris(), vec![uri_a.as_str().to_string()]);
+        assert_eq!(engine.pending_binding_relocations.lock().unwrap().len(), 2);
+
+        // Once DB recovers, a subsequent read replays A -> B then B -> C in strict FIFO order.
+        storage
+            .refuse_relocation
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let recent = engine.doc_list_recent(10).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].local_uri, uri_c.as_str());
+        assert!(engine
+            .pending_binding_relocations
+            .lock()
+            .unwrap()
+            .is_empty());
+
+        // Queue stays bounded under sustained failure.
+        storage
+            .refuse_relocation
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for i in 0..(MAX_PENDING_BINDING_RELOCATIONS + 20) {
+            let from = ResourceUri::parse(&format!("file:///D:/work/f{i}.txt")).unwrap();
+            let to = ResourceUri::parse(&format!("file:///D:/work/g{i}.txt")).unwrap();
+            let _ = engine.record_resource_mutation(
+                ResourceMutationKind::Renamed,
+                from,
+                Some(to),
+                false,
+                false,
+            );
+        }
+        assert_eq!(
+            engine.pending_binding_relocations.lock().unwrap().len(),
+            MAX_PENDING_BINDING_RELOCATIONS
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

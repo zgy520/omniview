@@ -10,6 +10,7 @@ impl OmniViewEngine {
         &self,
         args: DocApplyBookmarkIntentArgs,
     ) -> Result<BookmarkOutcome, AppError> {
+        let _ = self.flush_pending_binding_relocations();
         let binding = {
             // Fence close, adoption and identity replacement through commit. No
             // format IO/preview hydration or event callbacks inside this boundary.
@@ -167,6 +168,7 @@ impl OmniViewEngine {
     }
 
     pub fn doc_list_bookmarks(&self, doc_id: u64) -> Result<Vec<DocBookmarkItem>, AppError> {
+        let _ = self.flush_pending_binding_relocations();
         if self.is_preview_doc(doc_id) {
             return Ok(Vec::new());
         }
@@ -182,6 +184,7 @@ impl OmniViewEngine {
         title: String,
         anchor: AnchorCoordinate,
     ) -> Result<DocBookmarkItem, AppError> {
+        let _ = self.flush_pending_binding_relocations();
         if self.is_preview_doc(doc_id) {
             return Err(AppError::internal("preview_read_only"));
         }
@@ -205,6 +208,7 @@ impl OmniViewEngine {
     }
 
     pub fn doc_delete_bookmark(&self, doc_id: u64, bookmark_id: String) -> Result<bool, AppError> {
+        let _ = self.flush_pending_binding_relocations();
         if self.is_preview_doc(doc_id) {
             return Ok(false);
         }
@@ -220,6 +224,7 @@ impl OmniViewEngine {
     }
 
     pub fn doc_clear_bookmarks(&self, doc_id: u64) -> Result<usize, AppError> {
+        let _ = self.flush_pending_binding_relocations();
         if self.is_preview_doc(doc_id) {
             return Ok(0);
         }

@@ -18,7 +18,30 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
+- [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已实施并自测通过，本地提交未推送/未发布，待 Windows 人工 QA。
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
+
+<a id="phase2-stability-051"></a>
+### P2-78 · 稳态、恢复浮层、改名补偿与性能诊断（2027-01-02，自测通过，待 Windows 人工 QA）
+
+按用户选择推进 v0.5.0 之后的第 1 包稳态与性能问题（**不发布、不打标签、不推送**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，[人工复验](manual-qa.md#phase2-stability-051)。
+
+| 切片 | 问题与结论 / 修复 | 涉及层 |
+| --- | --- | --- |
+| 1 · 空载内存与冷启动诊断 | 核对 `review-p269` 与 v0.5.0 HEAD 的 Rust 启动代码仅 `tauri.conf.json` 版本号不同。隔离标识 `com.omniview.editor269.qa` 实测 19 次启动（含 `--cdp --fresh-profile` 及 `desktop_startup_bench.mjs --no-debug true`）：空载主进程工作集 **25.4–29.2 MiB**（私有 **7.3–9.2 MiB**）；首启 `app_check_update` 加载 12 个 WinHTTP/TLS DLL（`dhcpcsvc.DLL`、`schannel.DLL`、`ncrypt.dll`、`webio.dll` 等）仅增 **+2.8 MiB**（26.0→28.8 MiB），未复现 P2-76 的 66–72 MB 尖峰，故未改动 `update_check.rs`。冷启动 5 次无调试基准（`tests/.generated/p278-boot.json`）：`window_visible_ms` 45.03/50.26 ms、`webview_process_ms` 62.22/66.36 ms、`main_ms` 8.34/20.03 ms、`delta_tauri_build_ms` 25.76/28.92 ms、`delta_window_prepare_ms` 0.28/0.35 ms、`delta_window_and_webview_ms` 163.82/174.29 ms（占总耗时约 75%）、`page_page_load_started_ms` 214.96/220.52 ms、`page_page_load_finished_ms` **226.16/231.04 ms**（P50/P95，低于 300 ms）。该基准 `key_errors: 5`（`palette-not-focused`），说明前台快捷键注入未完成交互验收。 | 诊断基线（未改代码） |
+| 2 · 恢复草稿横幅不挤动布局 | 将 `EditorRecoveryBanner` 移出 `<main>` 上方常规流，与 `UpdateToast`（新增可选 `stacked` 属性）统一放入右下角悬浮堆叠容器 `shell-floating-notices`（`fixed bottom-9 end-4 z-40`），保持 `role="status"` 与全部既有 `data-testid`。新增单测与 E2E 断言确认 `<main>` 顶部坐标零位移。 | `EditorRecoveryBanner.tsx`、`UpdateToast.tsx`、`App.tsx` |
+| 3 · 改名/移动库更新失败 FIFO 补偿 | 在 `omniview-engine`（上限 256）与 `omniview-notes`（上限 256）新增有界 FIFO 内存补偿队列。磁盘改名/移动后若 `relocate_device_bindings` 或 `relocate_uris`/`mark_uri_missing` 暂态失败，记录并入队；后续改名链（`A→B→C`）与相关读写入口（`open_with_history`、最近文件、书签、`load_page`/`list_references`/`check_sources`/`relink_source`/`search_notebook`）按严格 FIFO 顺序重放，队列为空时仅一次无竞争锁检查。无新增后台线程。 | `omniview-engine`、`omniview-notes` |
+| 4 · 偶发竞态修复与稳态复验 | ① `LightweightTextEditor`：在非 `.cm-panel`/非外部表单控件焦点下转发 `Ctrl+F/H/G`，E2E 等待 `.cm-goto-line input` 聚焦后再输入；② `useEditorDraftLifecycle`：`handleNewDraft` 同步更新 `editingSessionsRef.current`；③ `TextViewer`：新增 `scrollbarPointerDownRef`，鼠标按住纵向滚动条轨道期间不自动隐藏 `scroll-drag-target`；④ `CanvasEdgeLayer`：左键 `mousedown` 阻止冒泡，防止点击连线/标签误触发空白画布新建空文本框；⑤ `phase2-canvas-details` 等待 SVG 边路径起点 Y 更新（反映 React `block.h` 收敛）后再点击标签。 | `LightweightTextEditor.tsx`、`useEditorDraftLifecycle.ts`、`TextViewer.tsx`、`CanvasEdgeLayer.tsx`、`tests/e2e/suites/{phase2,canvas}.mjs` |
+
+- **ADR-010** 01/04/05/07/10/11/15/16：补偿队列归所属领域，悬浮提示归外壳，快捷键与滚动提示归各自视图；纯只读路径零额外后台任务、无新增依赖/迁移/IPC/词条。
+- **自测结果**：
+  - `cargo fmt --all -- --check`、`cargo clippy --offline --locked --workspace --all-targets -- -D warnings`、`cargo clippy --offline --locked -p omniview-wiring -p omniview-desktop --all-targets --features ipc-contract -- -D warnings`：全部通过（0 警告）。
+  - `cargo test --offline --locked --workspace -j 2 --quiet`：**1,080 通过、0 失败、27 默认忽略**（含新增两条 FIFO 重放与有界队列单测）。
+  - `pnpm.cmd --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py`（0 违规，含七语校验）、Python `test_*.py`（40/40）：全部通过。
+  - `pnpm.cmd --dir apps/desktop test --maxWorkers=3 --minWorkers=1 --silent --reporter=dot`：双端 IPC 8+4 文件通过，**187 文件 1,952/1,952 通过**。
+  - 并发压测 `notesCanvas.test.tsx` + 3 个重型画布/布局文件（`--maxWorkers=4`）：**5/5 轮（每轮 166/166）通过**。
+  - 重复 E2E 稳态回归：`phase2-editor-recovery-background` **10/10**、`phase2-synergy-and-ux-regressions` **5/5**、`log-scroll-drag` **5/5**、`phase2-canvas-details` **10/10**、`phase2-editor-recovery-frame` **2/2**（含 `<main>` 零位移断言）。
+- **未运行项与剩余风险**：未重建 NSIS 安装包（仅改现有代码、零新依赖，安装包体积理论基本不变但未实测）；未做 Windows WebView2 真机目视核对悬浮恢复卡片与更新提示同时堆叠时的遮挡观感、真实微软拼音输入法及触控板手势；`desktop_startup_bench.mjs` 的 `key_errors: 5` 与 P2-76 偶发 66–72 MB 峰值未在本机复现，仍待后续真实桌面观察。
 
 <a id="phase2-release-050"></a>
 ### P2-77 · v0.5.0 发布准备（2027-01-01，自测通过，用户授权发布）

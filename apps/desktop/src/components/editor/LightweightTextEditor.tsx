@@ -2237,6 +2237,24 @@ export function LightweightTextEditor({
           return;
         }
       }
+      if (
+        !inTable &&
+        cmRef.current &&
+        !e.shiftKey &&
+        (key === 'f' || key === 'h' || key === 'g') &&
+        !targetEl?.closest?.('.cm-panel') &&
+        !(
+          targetEl &&
+          ['INPUT', 'TEXTAREA', 'SELECT'].includes(targetEl.tagName) &&
+          !targetEl.closest('.cm-content')
+        )
+      ) {
+        e.preventDefault();
+        if (key === 'f') openSearchPanel(cmRef.current);
+        else if (key === 'h') openReplacePanel(cmRef.current);
+        else gotoLine(cmRef.current);
+        return;
+      }
       if (supportsFormatBarRef.current && key === 'k' && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();

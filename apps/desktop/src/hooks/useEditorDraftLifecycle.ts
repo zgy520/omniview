@@ -364,24 +364,34 @@ export function useEditorDraftLifecycle({
             autoSave: prefs.autoSave,
             liveFormat: prefs.liveFormat,
           });
+          const nextExisting = {
+            ...snap,
+            initialDirty: true,
+          };
+          editingSessionsRef.current = {
+            ...editingSessionsRef.current,
+            [existingTab.doc_id]: nextExisting,
+          };
           setEditingSessions((prev) => ({
             ...prev,
-            [existingTab.doc_id]: {
-              ...snap,
-              initialDirty: true,
-            },
+            [existingTab.doc_id]: nextExisting,
           }));
           useAppStore.getState().selectTab(existingTab.doc_id);
           return;
         }
         const draftTab = createEditorDraftTab(snap);
         const draftDocId = draftTab.doc_id;
+        const nextDraftSession = {
+          ...snap,
+          initialDirty: Boolean(recovery),
+        };
+        editingSessionsRef.current = {
+          ...editingSessionsRef.current,
+          [draftDocId]: nextDraftSession,
+        };
         setEditingSessions((prev) => ({
           ...prev,
-          [draftDocId]: {
-            ...snap,
-            initialDirty: Boolean(recovery),
-          },
+          [draftDocId]: nextDraftSession,
         }));
         openTab(draftTab, { activate: !sessionExpired, allowDuplicate: true });
         const draftViewId =
