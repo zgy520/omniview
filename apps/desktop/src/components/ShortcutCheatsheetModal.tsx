@@ -6,6 +6,7 @@ import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import type { ViewportFitController } from '../utils/viewportFitRegistry';
 import { bookmarkCapability, commandsForBookmarkCapability } from '../viewers/bookmarkCapability';
 import { commandsForFindCapability, findCapability } from '../viewers/findCapability';
+import { printCapability } from '../viewers/printCapability';
 
 interface ShortcutEntry {
   keys: string;
@@ -101,6 +102,7 @@ export function ShortcutCheatsheetModal({
     },
   ];
   const findCap = viewId ? findCapability(viewId) : undefined;
+  const printCap = viewId ? printCapability(viewId) : undefined;
   {
     const isEditorKind = activeViewerKind === 'editor_draft' || activeViewerKind === 'editor';
     const isCanvasKind = activeViewerKind === 'canvas_page';
@@ -120,7 +122,7 @@ export function ShortcutCheatsheetModal({
     }
     if (controller?.zoomIn && controller.zoomOut && !isCanvasKind) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
     if (controller?.resetZoom && !isCanvasKind) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
-    if (controller?.print && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
+    if (printCap && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
     if (controller?.openProperties) entries.push({ keys: getEffectiveShortcut('properties', shortcutOverrides), labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
     if (entries.length) groups.push({
       id: 'document',
@@ -253,7 +255,7 @@ export function ShortcutCheatsheetModal({
         { keys: 'Alt+L', labelKey: 'shortcuts.action_text_results_drawer' },
         { keys: 'Alt+Z', labelKey: 'text_viewer.print_wrap' },
         { keys: 'Alt+H', labelKey: 'text_viewer.histogram_toggle' },
-        ...(controller?.print ? [{ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' }] : []),
+        ...(printCap ? [{ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' }] : []),
       ],
     });
   } else if (activeViewerKind === 'office' && Boolean(findCap || controller)) {

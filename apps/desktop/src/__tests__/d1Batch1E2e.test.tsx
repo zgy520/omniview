@@ -15,6 +15,7 @@ import { collectViewerCommands } from '../utils/commandRegistry';
 import { registerShellKeyHandlers } from '../utils/shortcut';
 import { flushViewerState } from '../utils/viewerFlush';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { printCapability } from '../viewers/printCapability';
 import { createD1E2eFixtures, type D1E2eFixtures } from './support/d1E2eFixtures.mjs';
 import {
   activeReaderHitText,
@@ -188,10 +189,14 @@ describe('D1 Batch 1 full-stack E2E (real React UI -> IPC -> Rust Engine -> VFS 
             state.secondaryDocId !== null && state.focusedPane === 'secondary'
               ? state.secondaryDocId
               : state.activeDocId;
-          const ctrl = focused !== null ? getViewportFitController(focused) : null;
-          if (ctrl?.print) {
+          const focusedViewId =
+            focused !== null
+              ? (state.viewBindings[focused]?.viewId ?? `document:${focused}`)
+              : null;
+          const cap = printCapability(focusedViewId);
+          if (cap) {
             e.preventDefault();
-            ctrl.print();
+            cap.print();
             return true;
           }
         }
@@ -375,7 +380,13 @@ describe('D1 Batch 1 full-stack E2E (real React UI -> IPC -> Rust Engine -> VFS 
         </I18nextProvider>,
       );
       useAppStore.setState({ tabs: [empty], activeDocId: empty.doc_id, secondaryDocId: null, focusedPane: 'primary' });
-      await waitFor(() => expect(getViewportFitController(empty.doc_id)?.print).toBeDefined());
+      await waitFor(() =>
+        expect(
+          printCapability(
+            useAppStore.getState().viewBindings[empty.doc_id]?.viewId ?? `document:${empty.doc_id}`,
+          )?.print,
+        ).toBeDefined(),
+      );
       // Let initial TextViewer mount settle.
       await new Promise((r) => setTimeout(r, 50));
       act(() => {

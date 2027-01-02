@@ -15,7 +15,7 @@ import projectCss from '../index.css?raw';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EpubBookInfo, EpubChapterContent } from '../types/engine';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { printCapability } from '../viewers/printCapability';
 import { frameScreen } from './support/frames';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
@@ -352,7 +352,7 @@ describe('EPUB book frames', () => {
     const framePrint = vi.spyOn(frameWin, 'print').mockImplementation(() => {});
     const appPrint = vi.spyOn(window, 'print').mockImplementation(() => {});
 
-    getViewportFitController(90)?.print?.();
+    printCapability('document:90')?.print();
     expect(framePrint).toHaveBeenCalledTimes(1);
     expect(appPrint).not.toHaveBeenCalled();
   });

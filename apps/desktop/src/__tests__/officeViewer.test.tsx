@@ -22,6 +22,7 @@ import {
   resetExternalChangeRegistryForTests,
 } from '../services/externalChangeRegistry';
 import { useAppStore } from '../store/appStore';
+import { printCapability } from '../viewers/printCapability';
 import type { DocOpenResponse } from '../types/engine';
 import type { OfficeDocumentInfo, SheetRangeResponse } from '../types/office';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
@@ -367,7 +368,7 @@ describe('OfficeViewer component', () => {
       fireEvent.change(bar.querySelector('input')!, { target: { value: 'LastParagraph' } });
       await waitFor(() => expect(bar).toHaveTextContent('1 / 1'));
     } else {
-      act(() => getViewportFitController(41)?.print?.());
+      act(() => printCapability('document:41')?.print());
       await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
     }
     expect(fetchFull).toHaveBeenCalledTimes(1);
@@ -444,7 +445,7 @@ describe('OfficeViewer component', () => {
     expect(parseFloat(article.style.fontSize)).toBeCloseTo(14, 2);
 
     // Print via shell File controller invokes printReaderArticle('office')
-    docxCtrl?.print?.();
+    printCapability('document:41')?.print();
     expect(printSpy).toHaveBeenCalled();
 
     // DOCX DOM search (via Ctrl+F / shell Find)

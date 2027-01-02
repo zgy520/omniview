@@ -20,6 +20,7 @@ import {
   notifyFindCapabilityChanged,
   registerFindCapability,
 } from '../../viewers/findCapability';
+import { registerPrintCapability } from '../../viewers/printCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -581,6 +582,15 @@ export function DocxReaderView({
     });
   }, [docxViewId]);
 
+  const printActionRef = useRef(requestPrint);
+  printActionRef.current = requestPrint;
+
+  useLayoutEffect(() => {
+    return registerPrintCapability(docxViewId, {
+      print: () => printActionRef.current(),
+    });
+  }, [docxViewId]);
+
   useEffect(() => {
     return registerViewportFitController(docId, {
       fitLabelKeys: {
@@ -618,7 +628,6 @@ export function DocxReaderView({
             propertiesLabelKey: 'menu.document_properties',
           }
         : {}),
-      print: requestPrint,
     });
   }, [docId, docxWidthMode, onOpenProperties]);
 

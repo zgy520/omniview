@@ -1589,6 +1589,21 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-print-capability"></a>
+## P2-83 · CAP-02 跨格式打印能力独立化（按 `viewId` 路由）
+
+对应[自测记录](phase2-roadmap.md#phase2-print-capability)（未打标签、未发布，待用户签收）。
+
+- [ ] **文本与 Office 打印统一入口**：从文档栏打印按钮、`文件 → 打印`、正文右键 `打印` 与命令面板 `Ctrl+K` 分别唤起 TXT 打印弹窗（并验证快捷键速查表含 `Ctrl+P`），以及 XLSX/PPTX 打印弹窗均正常打开与 `Escape` 关闭。
+- [ ] **同文件双开分屏打印隔离**：将 PDF 分屏双开为 `#1` / `#2`，两侧文档栏均独立显示打印按钮，打印状态（如禁用态）按 `viewId` 隔离不互相影响。
+
+**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p283.qa`，WebView2 `Edg/159.0.4402.78`，不代替以上勾选）：
+- `p283-text-print-entries`（308 ms）通过：`docbar-print-btn`、`file-menu-print-btn`、`ctx-print`、命令面板 `Ctrl+K` 全部 4 个入口均打开 `text-print-modal` 并可 `Escape` 关闭；快捷键速查表含 `Ctrl+P`。
+- `p283-office-print`（287 ms）与 `p283-pptx-print`（296 ms）通过：XLSX 与 PPTX 打印弹窗均正常打开与关闭。
+- `p283-pdf-dual-print-entries`（281 ms）通过：PDF 分屏双开后 `#1` / `#2` 均独立渲染 `docbar-print-btn`。
+- 截图核对：`p283-text-print-modal.png`、`p283-xlsx-print-modal.png`、`p283-pdf-dual-print.png` 视觉排版正常。
+- 安装包体积：`OmniView_0.5.0_x64-setup.exe` **10.32 MB**，组合 LZMA **10.02 MB**（`check_fitness.py` 通过）。
+
 <a id="phase2-find-cap-closeout"></a>
 ## P2-82 · CAP-01 全格式查找收口与 2 处真机体验修复
 

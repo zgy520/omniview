@@ -5,6 +5,7 @@ import { PdfViewer } from '../components/PdfViewer';
 import { mockBookmarkClient } from './support/bookmarkClient';
 import { PdfPageOverview } from '../components/pdf/PdfPageOverview';
 import { collectViewerCommands } from '../utils/commandRegistry';
+import { printCapability } from '../viewers/printCapability';
 import {
   PdfLinkPeekCard,
   computePdfPeekCrop,
@@ -2014,7 +2015,7 @@ describe('PdfViewer component', () => {
       expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Sent 3 page(s) to printer');
     });
     act(() => {
-      getViewportFitController(46)?.print?.();
+      printCapability('document:46')?.print();
     });
     await waitFor(() => {
       expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Printing is disabled');

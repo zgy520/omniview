@@ -44,6 +44,7 @@ import {
 import { getEditorPrefs, usePhase2Prefs } from '../../services/phase2Prefs';
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import { registerFindCapability } from '../../viewers/findCapability';
+import { registerPrintCapability } from '../../viewers/printCapability';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { appErrorI18nKey, normalizeAppError } from '../../utils/appError';
 import { readClipboard } from '../../utils/clipboardText';
@@ -1401,6 +1402,15 @@ export function LightweightTextEditor({
     });
   }, [editorViewId]);
 
+  const handlePrintRef = useRef(handlePrint);
+  handlePrintRef.current = handlePrint;
+
+  useLayoutEffect(() => {
+    return registerPrintCapability(editorViewId, {
+      print: () => handlePrintRef.current(),
+    });
+  }, [editorViewId]);
+
   useEffect(() => {
     if (docId === undefined) return;
     return registerViewportFitController(docId, {
@@ -1408,9 +1418,8 @@ export function LightweightTextEditor({
       zoomOut: () => setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1)),
       resetZoom: () => setFontSize(getEditorPrefs().fontSize),
       getZoomLabel: () => `${Math.round((fontSize / getEditorPrefs().fontSize) * 100)}%`,
-      print: handlePrint,
     });
-  }, [docId, fontSize, handlePrint]);
+  }, [docId, fontSize]);
 
   const adjustFontSize = useCallback((step: -1 | 1) => {
     setFontSize((s) => Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, s + step)));

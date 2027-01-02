@@ -13,7 +13,7 @@ import { detectCsvDelimiter } from '../components/text/utils/csv';
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
 import { mockCsvWindow } from './support/csvWindow';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { printCapability } from '../viewers/printCapability';
 import { HEAVY_TEST_TIMEOUT_MS } from './support/budgets';
 import { activeReaderHitIndex, readerHitTexts } from './support/highlightApi';
 
@@ -585,7 +585,7 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     printSpy.mockImplementation(() => {
       ovPrintDuringPrint = document.documentElement.dataset.ovPrint;
     });
-    getViewportFitController(805)?.print?.();
+    printCapability('document:805')?.print();
     await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(1));
     expect(ovPrintDuringPrint).toBe('markdown');
     window.dispatchEvent(new Event('afterprint'));

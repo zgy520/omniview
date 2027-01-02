@@ -11,6 +11,10 @@ import {
   findCapability,
   subscribeFindCapability,
 } from '../viewers/findCapability';
+import {
+  printCapability,
+  subscribePrintCapability,
+} from '../viewers/printCapability';
 import { IconInfo, IconPrint, IconSearch } from './Icons';
 import { ViewerZoomCapsule, type ZoomFitOption } from './ViewerZoomCapsule';
 
@@ -58,10 +62,12 @@ export function ViewerDocumentBar({
     const bump = () => setRegistryVersion((v) => v + 1);
     const unsubFit = subscribeViewportFitRegistry(bump);
     const unsubFind = subscribeFindCapability(bump);
+    const unsubPrint = subscribePrintCapability(bump);
     bump();
     return () => {
       unsubFit();
       unsubFind();
+      unsubPrint();
     };
   }, [docId]);
 
@@ -87,6 +93,7 @@ export function ViewerDocumentBar({
   void zoomTick;
   const ctrl = docId !== undefined ? getViewportFitController(docId) : null;
   const findCap = findCapability(viewId);
+  const printCap = printCapability(viewId);
   const onFind = findCap ? () => findCap.toggle() : undefined;
   const findOpen = Boolean(findCap?.isOpen?.());
 
@@ -95,7 +102,7 @@ export function ViewerDocumentBar({
   const inMenu = Boolean(ctrl?.documentActionsInMenu);
   const hasZoom = !inMenu && Boolean(ctrl?.zoomIn && ctrl?.zoomOut);
   const hasFit = !inMenu && Boolean(ctrl?.fitWidth || ctrl?.fitPage || ctrl?.actualSize);
-  const hasPrint = !inMenu && Boolean(ctrl?.print);
+  const hasPrint = !inMenu && Boolean(printCap);
   const hasProperties = !inMenu && Boolean(ctrl?.openProperties);
   const hasCommonTools = hasFind || hasZoom || hasFit || hasPrint || hasProperties;
 
@@ -257,8 +264,8 @@ export function ViewerDocumentBar({
             type="button"
             data-testid="docbar-print-btn"
             aria-label={t('menu.print')}
-            disabled={ctrl?.isPrinting?.() ?? false}
-            onClick={() => ctrl?.print?.()}
+            disabled={printCap?.isPrinting?.() ?? false}
+            onClick={() => printCap?.print()}
             className="ov-btn-ghost ov-md-tool shrink-0"
           >
             <IconPrint size={13} />

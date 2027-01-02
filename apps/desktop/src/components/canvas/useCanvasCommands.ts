@@ -8,6 +8,7 @@ import {
   notifyFindCapabilityChanged,
   registerFindCapability,
 } from '../../viewers/findCapability';
+import { registerPrintCapability } from '../../viewers/printCapability';
 import type { PaperStyle } from './CanvasToolbar';
 
 export interface UseCanvasCommandsOptions {
@@ -85,10 +86,20 @@ export function useCanvasCommands({
 }: UseCanvasCommandsOptions): void {
   const searchStateRef = useRef({ searchOpen, searchMatchesLength, searchIndex, focusSearchMatch });
   searchStateRef.current = { searchOpen, searchMatchesLength, searchIndex, focusSearchMatch };
+  const handlePrintRef = useRef(handlePrint);
+  handlePrintRef.current = handlePrint;
 
   useEffect(() => {
     notifyFindCapabilityChanged();
   }, [searchOpen]);
+
+  useLayoutEffect(() => {
+    return registerPrintCapability(viewId, {
+      print: () => {
+        void handlePrintRef.current();
+      },
+    });
+  }, [viewId]);
 
   useLayoutEffect(() => {
     const openFind = () => {
@@ -129,7 +140,6 @@ export function useCanvasCommands({
       zoomOut: () => zoomAt(viewportRef.current.zoom / 1.2),
       resetZoom: () => zoomAt(1),
       getZoomLabel: () => `${Math.round(viewportRef.current.zoom * 100)}%`,
-      print: () => void handlePrint(),
     });
     const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
       if (e.defaultPrevented || e.isComposing) return false;

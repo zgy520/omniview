@@ -58,6 +58,7 @@ import {
   notifyFindCapabilityChanged,
   registerFindCapability,
 } from '../viewers/findCapability';
+import { registerPrintCapability } from '../viewers/printCapability';
 import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
 import {
   registerViewerCommandProvider,
@@ -1881,6 +1882,21 @@ export function TextViewer({
   }, [textViewId]);
 
   const isMarkdownDoc = Boolean(info?.is_markdown);
+  const printActionRef = useRef<() => void>(() => {});
+  printActionRef.current =
+    isMarkdownDoc && viewMode === 'markdown'
+      ? () => {
+          if (richViews.mdPrintRef.current) richViews.mdPrintRef.current();
+          else printMarkdownArticle(window, tab.doc_id);
+        }
+      : () => shellCtrlRef.current.openPrint();
+
+  useLayoutEffect(() => {
+    return registerPrintCapability(textViewId, {
+      print: () => printActionRef.current(),
+    });
+  }, [textViewId]);
+
   useEffect(() => {
     const fitProps =
       viewMode === 'csv_table'
@@ -1913,9 +1929,6 @@ export function TextViewer({
       openProperties: () => shellCtrlRef.current.openProperties(),
       propertiesLabelKey: 'menu.document_properties',
       documentActionsInMenu: logToolbar,
-      ...(isMarkdownDoc && viewMode === 'markdown'
-        ? { print: () => { if (richViews.mdPrintRef.current) richViews.mdPrintRef.current(); else printMarkdownArticle(window, tab.doc_id); } }
-        : { print: () => shellCtrlRef.current.openPrint() }),
     });
   }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc, logToolbar]);
 

@@ -15,6 +15,7 @@ import {
   invokeViewportFitAction,
   registerViewportFitController,
 } from '../utils/viewportFitRegistry';
+import { printCapability } from '../viewers/printCapability';
 
 function makeDoc(
   docId: number,
@@ -134,7 +135,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
     const imgCtrl = getViewportFitController(301);
     expect(imgCtrl?.getActiveMode?.()).toBe('fit_width');
     expect(imgCtrl?.zoomIn).toBeTypeOf('function');
-    expect(imgCtrl?.print).toBeTypeOf('function');
+    expect(printCapability('document:301')?.print).toBeTypeOf('function');
     expect(imgCtrl?.openProperties).toBeTypeOf('function');
 
     document.body.removeChild(slot);

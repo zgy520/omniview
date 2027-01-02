@@ -2,7 +2,7 @@ import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
 import { consumePendingViewerJump, subscribeViewerJump, type ViewerJump } from '../utils/viewerJumpBus';
 import { contributeContextMenuItems } from '../utils/contextMenuContributions';
 import { LAYOUT_OPTIONS } from './epub/EpubTypographyPopover';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -11,6 +11,7 @@ import {
   notifyFindCapabilityChanged,
   type FindCapability,
 } from '../viewers/findCapability';
+import { registerPrintCapability } from '../viewers/printCapability';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import {
@@ -414,6 +415,13 @@ export function EpubViewer({
     isOpen: () => searchOpen,
   };
 
+  useLayoutEffect(() => {
+    if (!hasChapter) return;
+    return registerPrintCapability(epubViewId, {
+      print: () => shellCtrlRef.current.print(),
+    });
+  }, [epubViewId, hasChapter]);
+
   useEffect(() => {
     const fitFixedPage = () => view.applyFxlZoom('fit');
     return registerViewportFitController(tab.doc_id, {
@@ -460,7 +468,6 @@ export function EpubViewer({
                 Math.round((view.fontSizeRef.current / DEFAULT_EPUB_FONT_SIZE) * 100),
               ),
           }),
-      ...(hasChapter ? { print: () => shellCtrlRef.current.print() } : {}),
       ...(hasBook
         ? {
             openProperties: () => shellCtrlRef.current.openProperties(),

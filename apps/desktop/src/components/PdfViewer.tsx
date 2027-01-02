@@ -33,6 +33,10 @@ import { PdfSidebarPanel, findActiveOutlineIndex } from './pdf/PdfSidebarPanel';
 import { PdfSplitPane } from './pdf/PdfSplitPane';
 import { usePdfBookmarks } from './pdf/usePdfBookmarks';
 import { addBookmarkCommand, isAddBookmarkShortcut } from '../viewers/bookmarkCapability';
+import {
+  notifyPrintCapabilityChanged,
+  registerPrintCapability,
+} from '../viewers/printCapability';
 import { subscribeViewerEvents } from '../services/viewerEvents';
 import { PdfViewerControls, LAYOUT_BUTTONS } from './pdf/PdfViewerControls';
 import {
@@ -2333,6 +2337,17 @@ export function PdfViewer({
   };
 
   useEffect(() => {
+    notifyPrintCapabilityChanged();
+  }, [docActions.printing]);
+
+  useLayoutEffect(() => {
+    return registerPrintCapability(pdfViewId, {
+      print: () => fitHandlersRef.current.printPdf(),
+      isPrinting: () => fitHandlersRef.current.printing,
+    });
+  }, [pdfViewId]);
+
+  useEffect(() => {
     return registerViewportFitController(tab.doc_id, {
       fitLabelKeys: {
         fit_width: 'pdf_viewer.fit_width',
@@ -2347,8 +2362,6 @@ export function PdfViewer({
       zoomOut: () => fitHandlersRef.current.zoomOut(),
       resetZoom: () => fitHandlersRef.current.resetZoom(),
       getZoomLabel: () => `${Math.round(latestRef.current.zoom * 100)}%`,
-      print: () => fitHandlersRef.current.printPdf(),
-      isPrinting: () => fitHandlersRef.current.printing,
       openProperties: () => fitHandlersRef.current.openProperties(),
       propertiesLabelKey: 'pdf_viewer.properties_title',
     });

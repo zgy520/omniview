@@ -25,6 +25,7 @@ import {
   type ViewportFitAction,
 } from '../utils/viewportFitRegistry';
 import { findCapability } from '../viewers/findCapability';
+import { printCapability } from '../viewers/printCapability';
 
 /** One character would match nearly every card. */
 const MIN_NOTES_QUERY_CHARS = 2;
@@ -470,14 +471,17 @@ function CommandPaletteDialog({
           run: () => onViewportFit('actual_size'),
         });
       }
-      if (ctrl?.print) {
+      const printCap = printCapability(activeViewId);
+      if (printCap) {
         out.push({
           id: 'viewer-print',
           group: viewerGroup,
           label: t('menu.print'),
           shortcut: 'Ctrl+P',
           keywords: 'print',
-          run: ctrl.print,
+          run: () => {
+            if (!printCap.isPrinting?.()) printCap.print();
+          },
         });
       }
       if (ctrl?.openProperties) {

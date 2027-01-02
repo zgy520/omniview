@@ -22,6 +22,7 @@ import {
   notifyFindCapabilityChanged,
   registerFindCapability,
 } from '../../viewers/findCapability';
+import { registerPrintCapability } from '../../viewers/printCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -1066,13 +1067,18 @@ export function SpreadsheetCanvasView({
     });
   }, [sheetViewId, cancelActiveSearch]);
 
+  useLayoutEffect(() => {
+    return registerPrintCapability(sheetViewId, {
+      print: () => setSheetPrintOpen(true),
+    });
+  }, [sheetViewId]);
+
   useEffect(() => {
     return registerViewportFitController(docId, {
       zoomIn: () => applySheetZoom(zoomRef.current + SHEET_ZOOM_STEP, false),
       zoomOut: () => applySheetZoom(zoomRef.current - SHEET_ZOOM_STEP, false),
       resetZoom: () => applySheetZoom(1, false),
       getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
-      print: () => setSheetPrintOpen(true),
       ...(onOpenProperties
         ? {
             openProperties: onOpenProperties,

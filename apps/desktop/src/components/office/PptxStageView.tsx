@@ -17,6 +17,7 @@ import {
   notifyFindCapabilityChanged,
   registerFindCapability,
 } from '../../viewers/findCapability';
+import { registerPrintCapability } from '../../viewers/printCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -334,6 +335,12 @@ export function PptxStageView({
     });
   }, [pptxViewId]);
 
+  useLayoutEffect(() => {
+    return registerPrintCapability(pptxViewId, {
+      print: () => setHandoutPrintOpen(true),
+    });
+  }, [pptxViewId]);
+
   useEffect(() => {
     const fitSlide = () => setZoomFactor(1);
     return registerViewportFitController(docId, {
@@ -350,7 +357,6 @@ export function PptxStageView({
       },
       resetZoom: fitSlide,
       getZoomLabel: () => `${Math.round(zoomFactorRef.current * 100)}%`,
-      print: () => setHandoutPrintOpen(true),
       ...(onOpenProperties
         ? {
             openProperties: onOpenProperties,

@@ -2,6 +2,7 @@ import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,6 +12,7 @@ import {
   type WheelEvent,
 } from 'react';
 import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
+import { registerPrintCapability } from '../viewers/printCapability';
 import { useTranslation } from 'react-i18next';
 import {
   IconChevronLeft,
@@ -1309,6 +1311,15 @@ export function ImageViewer({
     toggleInfo: () => setShowInfo(!latestRef.current.showInfo),
   };
 
+  const imageViewId = useAppStore(
+    (s) => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`,
+  );
+  useLayoutEffect(() => {
+    return registerPrintCapability(imageViewId, {
+      print: () => shellCtrlRef.current.print(),
+    });
+  }, [imageViewId]);
+
   useEffect(() => {
     return registerViewportFitController(tab.doc_id, {
       fitLabelKeys: {
@@ -1329,7 +1340,6 @@ export function ImageViewer({
       resetZoom: () => shellCtrlRef.current.resetZoom(),
       getZoomLabel: () =>
         t('image_viewer.zoom_percent', { zoom: Math.round(latestRef.current.scale * 100) }),
-      print: () => shellCtrlRef.current.print(),
       openProperties: () => shellCtrlRef.current.toggleInfo(),
       propertiesLabelKey: 'image_viewer.info_toggle',
     });

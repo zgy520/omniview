@@ -16,6 +16,7 @@ import { engineClient } from '../services/engineClient';
 import type { DocOpenResponse } from '../types/engine';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { findCapability } from '../viewers/findCapability';
+import { printCapability } from '../viewers/printCapability';
 import { frameScreen } from './support/frames';
 import { mockImageSiblings } from './support/imageSiblings';
 
@@ -345,7 +346,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(within(imgSpecific).queryByTestId('image-zen-btn')).not.toBeInTheDocument();
     const imgCtrl = getViewportFitController(901);
     expect(imgCtrl?.zoomIn).toBeTypeOf('function');
-    expect(imgCtrl?.print).toBeTypeOf('function');
+    expect(printCapability('document:901')?.print).toBeTypeOf('function');
     expect(imgCtrl?.openProperties).toBeTypeOf('function');
     assertSingleSourceTooltips(imgSpecific);
     imgRender.unmount();
@@ -423,7 +424,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
         expect(within(officeSpecific).queryByTestId('docx-zoom-trigger')).not.toBeInTheDocument();
         expect(officeStatus.textContent).not.toContain('%');
         expect(ctrl?.zoomIn).toBeTypeOf('function');
-        expect(ctrl?.print).toBeTypeOf('function');
+        expect(printCapability('document:902')?.print).toBeTypeOf('function');
       }
       if (kind === 'pptx') {
         expect(within(officeSpecific).queryByTestId('pptx-zoom-trigger')).not.toBeInTheDocument();
@@ -511,7 +512,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     const epubCtrl = getViewportFitController(903);
     expect(epubCtrl?.zoomIn).toBeTypeOf('function');
     expect(findCapability('document:903')?.toggle).toBeTypeOf('function');
-    expect(epubCtrl?.print).toBeTypeOf('function');
+    expect(printCapability('document:903')?.print).toBeTypeOf('function');
     expect(epubCtrl?.openProperties).toBeTypeOf('function');
     assertSingleSourceTooltips(epubSpecific);
     epubRender.unmount();

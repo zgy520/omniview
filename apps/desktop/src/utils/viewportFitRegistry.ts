@@ -11,8 +11,6 @@ export interface ViewportFitController {
   zoomOut?: () => void;
   resetZoom?: () => void;
   getZoomLabel?: () => string;
-  print?: () => void;
-  isPrinting?: () => boolean;
   openProperties?: () => void;
   propertiesLabelKey?: string;
   /** Presentation policy only: expose zoom, print and properties in the app menus instead of this viewer’s toolbar. */

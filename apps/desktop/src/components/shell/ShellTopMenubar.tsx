@@ -14,13 +14,14 @@ import {
 } from '../Icons';
 import { TopSubmenu } from './TopSubmenu';
 import { resolveViewCapabilities } from '../../viewers/viewRegistry';
-import type { ThemePreference } from '../../store/appStore';
+import { useAppStore, type ThemePreference } from '../../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../../types/engine';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { THEME_SWATCHES } from '../../utils/themeSwatches';
 import { emitZoomFeedback, getViewportFitController, type ViewportFitAction, type ViewportFitController } from '../../utils/viewportFitRegistry';
+import { printCapability } from '../../viewers/printCapability';
 import { collectViewerCommands } from '../../utils/commandRegistry';
 
 export type ShellTopMenuId = 'file' | 'view' | 'help';
@@ -122,6 +123,10 @@ export function ShellTopMenubar({
 }: ShellTopMenubarProps) {
   const { t } = useTranslation('common');
 
+  const activeViewId = useAppStore((s) =>
+    activeTab ? (s.viewBindings[activeTab.doc_id]?.viewId ?? `document:${activeTab.doc_id}`) : null,
+  );
+  const printCap = printCapability(activeViewId);
   const reloadable = activeTab !== null && resolveViewCapabilities(activeTab).hasDiskFile;
   const ctrl = documentMenuController;
   const showZoom = ctrl?.zoomIn || ctrl?.zoomOut || ctrl?.resetZoom;
@@ -132,12 +137,18 @@ export function ShellTopMenubar({
   if (ctrl?.fitPage && ctrl.fitPage !== ctrl.resetZoom) fits.push('fit_page');
   if (ctrl?.actualSize && ctrl.actualSize !== ctrl.resetZoom) fits.push('actual_size');
 
-  const invokeDocumentAction = (action: 'print' | 'openProperties' | 'zoomIn' | 'zoomOut' | 'resetZoom') => {
+  const invokePrintAction = () => {
+    const cap = printCapability(activeViewId);
+    if (!cap || cap.isPrinting?.()) return;
+    setTopMenu(null);
+    cap.print();
+  };
+
+  const invokeDocumentAction = (action: 'openProperties' | 'zoomIn' | 'zoomOut' | 'resetZoom') => {
     // Resolve again on invocation: a pane may have changed its presentation
     // policy or unmounted since the menu opened.
     const controller = getViewportFitController(activeTab?.doc_id ?? null);
     if (!controller?.[action]) return;
-    if (action === 'print' && controller.isPrinting?.()) return;
     setTopMenu(null);
     controller[action]();
     if (action === 'zoomIn' || action === 'zoomOut' || action === 'resetZoom') {
@@ -430,7 +441,7 @@ export function ShellTopMenubar({
               </button>
             )}
 
-            {(reloadable || ctrl?.print || ctrl?.openProperties) && <div className="ov-menu-separator" />}
+            {(reloadable || Boolean(printCap) || Boolean(ctrl?.openProperties)) && <div className="ov-menu-separator" />}
             {reloadable && activeTab && (
               <button
                 type="button"
@@ -446,11 +457,11 @@ export function ShellTopMenubar({
                 <kbd className="ov-kbd">{getEffectiveShortcut('reload_tab', shortcutOverrides)}</kbd>
               </button>
             )}
-            {documentMenuController?.print && (
+            {printCap && (
               <button type="button" role="menuitem" data-testid="file-menu-print-btn"
                 className="ov-menu-item justify-between gap-3"
-                disabled={documentMenuController.isPrinting?.() ?? false}
-                onClick={() => invokeDocumentAction('print')}>
+                disabled={printCap.isPrinting?.() ?? false}
+                onClick={invokePrintAction}>
                 <span className="min-w-0">{t('menu.print')}</span>
                 <kbd className="ov-kbd">Ctrl+P</kbd>
               </button>

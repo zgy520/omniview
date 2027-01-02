@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { engineClient } from '../services/engineClient';
 import { subscribeNotesToast } from '../services/notesBridge';
+import { useAppStore } from '../store/appStore';
 import {
   getViewportFitController,
   invokeViewportFitAction,
@@ -8,6 +9,10 @@ import {
   subscribeZoomFeedback,
   type ViewportFitAction,
 } from '../utils/viewportFitRegistry';
+import {
+  printCapability,
+  subscribePrintCapability,
+} from '../viewers/printCapability';
 
 export interface UseShellViewportAndToastsOptions {
   focusedDocId: number | null;
@@ -69,22 +74,27 @@ export function useShellViewportAndToasts({
     const check = () => {
       scheduled = false;
       if (cancelled) return;
-      const ctrl = getViewportFitController(focusedDocIdRef.current);
-      const signature = ctrl
-        ? [
-            ctrl.fitWidth,
-            ctrl.fitPage,
-            ctrl.actualSize,
-            ctrl.documentActionsInMenu,
-            ctrl.zoomIn,
-            ctrl.zoomOut,
-            ctrl.resetZoom,
-            ctrl.print,
-            ctrl.openProperties,
-          ]
-            .map(Boolean)
-            .join('|')
-        : '';
+      const docId = focusedDocIdRef.current;
+      const ctrl = getViewportFitController(docId);
+      const viewId =
+        docId !== null
+          ? (useAppStore.getState().viewBindings[docId]?.viewId ?? `document:${docId}`)
+          : null;
+      const printCap = printCapability(viewId);
+      const signature = [
+        ctrl?.fitWidth,
+        ctrl?.fitPage,
+        ctrl?.actualSize,
+        ctrl?.documentActionsInMenu,
+        ctrl?.zoomIn,
+        ctrl?.zoomOut,
+        ctrl?.resetZoom,
+        ctrl?.openProperties,
+        printCap,
+        printCap?.isPrinting?.(),
+      ]
+        .map(Boolean)
+        .join('|');
       if (signature === fitSignatureRef.current) return;
       fitSignatureRef.current = signature;
       setFitRegistryVersion((v) => v + 1);
@@ -95,10 +105,12 @@ export function useShellViewportAndToasts({
       queueMicrotask(check);
     };
     check();
-    const unsubscribe = subscribeViewportFitRegistry(schedule);
+    const unsubscribeFit = subscribeViewportFitRegistry(schedule);
+    const unsubscribePrint = subscribePrintCapability(schedule);
     return () => {
       cancelled = true;
-      unsubscribe();
+      unsubscribeFit();
+      unsubscribePrint();
     };
   }, [focusedDocId]);
 

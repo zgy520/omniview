@@ -11,6 +11,7 @@ import { ContextMenu, MenuGroup } from '../ContextMenu';
 import { collectViewerCommands } from '../../utils/commandRegistry';
 import { getViewportFitController } from '../../utils/viewportFitRegistry';
 import { findCapability } from '../../viewers/findCapability';
+import { printCapability } from '../../viewers/printCapability';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { isNonFileViewUri, resolveViewCapabilities } from '../../viewers/viewRegistry';
@@ -91,6 +92,7 @@ export function ShellFileContextMenu({
       ? (useAppStore.getState().viewBindings[targetDocId]?.viewId ?? `document:${targetDocId}`)
       : null;
   const findCap = body ? findCapability(targetViewId) : undefined;
+  const printCap = body ? printCapability(targetViewId) : undefined;
   const onFind = findCap ? () => findCap.toggle() : undefined;
   const focusedObject = menu.viewerItems.some(action => action.objectOnly);
   const commands = body && !focusedObject ? collectViewerCommands(targetDocId) : [];
@@ -134,7 +136,7 @@ export function ShellFileContextMenu({
         {zoom.some(([, run]) => run) && <MenuGroup id="ctx-zoom" label={t('menu.zoom')}>
           {zoom.map(([label, run], i) => item('ctx-zoom-' + i, label, run))}
         </MenuGroup>}
-        {item('ctx-print', t('menu.print'), ctrl?.isPrinting?.() ? undefined : ctrl?.print, 'Ctrl+P')}
+        {item('ctx-print', t('menu.print'), printCap && !printCap.isPrinting?.() ? () => printCap.print() : undefined, 'Ctrl+P')}
       </>}
       {tabId !== null && <>
         {item('ctx-toggle-pin-tab-btn', t(avail.isPinned ? 'app_shell.unpin_tab' : 'app_shell.pin_tab'), () => onTogglePinTab(tabId))}
