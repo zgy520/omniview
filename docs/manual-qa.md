@@ -1589,6 +1589,20 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-explorer-text-decomposition"></a>
+## P2-84 · 资源管理器与文本查看器模块化拆分（零行为变更）
+
+对应[自测记录](phase2-roadmap.md#phase2-explorer-text-decomposition)（未打标签、未发布，待用户签收）。
+
+- [ ] **资源管理器拆分后回归**：打开目录标签，切换侧栏聚焦/目录树、列表/网格视图、输入筛选与 `Esc` 清除、预览窗格、工具栏新建文件夹、右键菜单与临时集合，确认全部交互与拆分前一致，无横向溢出。
+- [ ] **文本与日志查看器拆分后回归**：打开长日志/源码、Markdown 与 JSON 文件，验证 `Ctrl+F`/`F3`、`Ctrl+G` 跳转、`Ctrl+P` 打印、`Alt+Enter` 属性、右键菜单、进入/退出轻量编辑以及 Markdown/JSON 富视图 ↔ 源码切换均与拆分前一致，无横向溢出。
+
+**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p284.qa`，WebView2 `Edg/159.0.4402.78`，不代替以上勾选）：
+- `p284-explorer-full`（277 ms）通过：目录树切换、`alpha-notes.txt` 预览、网格/列表切换、筛选 `beta` 收敛至 1 项并 `Esc` 恢复、`created-by-qa` 新建文件夹实际落盘、状态栏临时集合面板打开正常。
+- `p284-text-source-full`（266 ms）通过：`Ctrl+F`（`docbar-find-btn` `aria-expanded` 联动）+ `F3` + `Esc`、`Ctrl+G` 跳转第 80 行、`Ctrl+P` 打印弹窗、`Alt+Enter` 属性弹窗、行右键菜单、进入轻量编辑并返回只读正常。
+- `p284-text-rich-full`（250 ms）通过：`rich-guide.md` Markdown 阅读模式 ↔ 源码切换、`rich-config.json` JSON 树视图 ↔ 源码切换正常。
+- 4 张截图（`p284-explorer`、`p284-text-source`、`p284-text-md`、`p284-text-json`）视觉排版正常且无外层横向溢出；NSIS 安装包 **10.32 MB**、组合 LZMA **10.02 MB**（`check_fitness.py` 通过）。
+
 <a id="phase2-print-capability"></a>
 ## P2-83 · CAP-02 跨格式打印能力独立化（按 `viewId` 路由）
 

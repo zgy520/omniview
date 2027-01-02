@@ -1,37 +1,27 @@
-import { excerptWindow, lineByteRange, locateExcerpt } from '../utils/textAnchor';
-import { appendDocRefToCanvas, emitNotesToast, excerptSource } from '../services/notesBridge';
-import {
-  consumePendingViewerJump, subscribeViewerJump, textLineAnchor, textPosition, type ViewerJump,
-} from '../utils/viewerJumpBus';
-import { OPEN_LOG_END_KEY, logWindowLabel, formatWindowTimestamp, formatClockTimestamp, isClockRecentRange } from './text/utils/logTime';
+import { OPEN_LOG_END_KEY } from './text/utils/logTime';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { decodeTextIndexCompleted, decodeTextSearchCompleted } from '../services/textClient';
 import { engineClient, nextEngineRequestId } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import type {
-  AnchorCoordinate,
   DocOpenResponse,
   FilterCombineMode,
   MarkdownWidthMode,
   TabViewState,
   TextDocumentInfo,
   TextLineSlice,
-  TextViewportResponse,
   TextViewMode,
 } from '../types/engine';
 import {
   extractCodeOutlineWithMeta,
   extractPlainTextOutlineWithMeta,
 } from './text/utils/codeOutline';
-import { CSV_SAMPLE_COLS, CSV_SAMPLE_LINES, detectCsvDelimiter, type CsvDelimiter } from './text/utils/csv';
-import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
+import type { CsvDelimiter } from './text/utils/csv';
 import type { LogFixedPrefix } from '../types/text';
-import { parseLogFixedPrefix, readFixedLogCopy } from './text/utils/logFixedPrefix';
+import { parseLogFixedPrefix } from './text/utils/logFixedPrefix';
 import type { HighlightRule } from './text/utils/logHighlight';
-import { printMarkdownArticle } from './text/utils/markdownPrint';
 import { groupStackTraces } from './text/utils/stackTraceFold';
-import { readSourceSelection, restoreSourceSelection, type SourceSelection } from './text/utils/textSelectionStats';
+import { restoreSourceSelection, type SourceSelection } from './text/utils/textSelectionStats';
 import { resolveSyntaxLanguage, type SyntaxLanguage } from './text/utils/syntaxHighlight';
 import { resolveTextAdaptiveCapabilities } from './text/utils/textDocumentProfile';
 import {
@@ -39,62 +29,35 @@ import {
   groupSupportedEncodings,
   parsePersistedTextViewState,
 } from './text/utils/textViewerHelpers';
-import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
-import { isClosedDocumentError } from '../utils/closedDocumentError';
 import { formatResourceUriLocation } from '../utils/resourceUri';
-import { clearPendingFragment, peekPendingFragment } from '../utils/pendingFragments';
 import {
   DISMISS_PRIORITY,
-  isZoomInShortcut,
-  isZoomOutShortcut,
-  isZoomResetShortcut,
   registerDismissible,
-  isPropertiesShortcut,
-  registerDocumentKeyHandler,
 } from '../utils/shortcut';
-import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
-import {
-  notifyFindCapabilityChanged,
-  registerFindCapability,
-} from '../viewers/findCapability';
-import { registerPrintCapability } from '../viewers/printCapability';
-import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
-import {
-  registerViewerCommandProvider,
-  type ViewerPaletteCommand,
-} from '../utils/commandRegistry';
-import { IconChevronLeft, IconChevronRight, IconClose } from './Icons';
-import { CodeOutlinePanel, type CodeOutlineStatus } from './text/CodeOutlinePanel';
-import type { ViewerFileContextActions } from './FileContextMenuActions';
-import { CsvTableView } from './text/CsvTableView';
-import { TextDiffPicker, TextDiffView, type DiffTarget } from './text/TextDiffView';
+import type { CodeOutlineStatus } from './text/CodeOutlinePanel';
+import { TextDiffView, type DiffTarget } from './text/TextDiffView';
 import { subscribeTextDiff, takeTextDiff } from './explorer/compare';
 import { useCsvWindow } from './text/useCsvWindow';
 import { useSourceSelection } from './text/useSourceSelection';
-import { MAX_SOURCE_COPY_BYTES } from './text/utils/sourceCopy';
-import { DocumentPropertiesModal } from './DocumentPropertiesModal';
-import { ExportExcerptDialog } from './text/ExportExcerptDialog';
-import { TextPrintModal } from './text/TextPrintModal';
-import { GoToDialog } from './text/GoToDialog';
 import { LogBookmarksPanel } from './text/LogBookmarksPanel';
 import { LogHistogramPanel } from './text/LogHistogramPanel';
-import { LogInspectorDrawer, LogTraceBar } from './text/LogInspectorDrawer';
-import { LogMinimapRuler } from './text/LogMinimapRuler';
 import { MD_READER_MAX_HITS } from './text/utils/readerSearch';
 import { SearchResultsDrawer } from './text/SearchResultsDrawer';
-import { TextContextMenu } from './text/TextContextMenu';
 import { TextHighlightBar } from './text/TextHighlightBar';
-import { TextLineViewport } from './text/TextLineViewport';
 import { isRichTextViewMode, TextRichViewStage } from './text/TextRichViewStage';
 import { TextSearchFilterBar } from './text/TextSearchFilterBar';
 import { TextViewerControls, type TextViewerControlsProps } from './text/TextViewerControls';
 import { useTextBookmarksExport } from './text/useTextBookmarksExport';
-import { sourceLocator, StructuredBookmarks } from './text/structuredBookmarks';
-import { MAX_EXCERPT_CHARS, TextExcerpt, type SendTextExcerpt } from './text/textExcerpt';
-import { bookmarkCommands, bookmarkShortcut } from '../viewers/bookmarkCapability';
+import { StructuredBookmarks } from './text/structuredBookmarks';
+import { TextExcerpt } from './text/textExcerpt';
+import { TextSourceStage } from './text/TextSourceStage';
+import { TextViewerStatusBanners, TextViewerTopBanners } from './text/TextViewerBanners';
+import { TextViewerModals } from './text/TextViewerModals';
+import { useTextLineInteractions } from './text/useTextLineInteractions';
+import { sourceViewport, useTextDocumentLoader } from './text/useTextDocumentLoader';
+import { useTextShellBindings } from './text/useTextShellBindings';
 import { useViewerHostMode } from '../viewers/ViewerHostModeContext';
-import { subscribeViewerEvents } from '../services/viewerEvents';
 import { useTextRichViews } from './text/useTextRichViews';
 import {
   useTextSearchFilter,
@@ -110,10 +73,8 @@ import {
 } from './text/utils/viewportCoalescer';
 import { WindowCache, windowFetchRows } from './text/utils/windowCache';
 import {
-  advanceWrapSubline,
   createRafCoalescer,
   mapRowToScrollTop,
-  mapScrollTopToRow,
   type RafCoalescer,
 } from './text/utils/scrollModel';
 import { recordViewerFirstContentPaint } from '../utils/perfTrace';
@@ -122,18 +83,8 @@ const MAX_VIRTUAL_PX = 4_000_000;
 const DEFAULT_VISIBLE_ROWS = 45;
 const OVERSCAN_ROWS = 15;
 const MAX_COLS = 8192;
-const EXCERPT_READ_LINES = 500;
 const MAX_SEARCH_HITS = 10_000;
 const DEFAULT_FONT_SIZE = 14;
-
-// Keep estimates outside every consumer of physical source coordinates.
-// A non-null, empty preview is the low-confidence locating placeholder.
-function sourceViewport(rows: TextLineSlice[], response?: TextViewportResponse) {
-  if (response?.locating || response?.approximate) {
-    return { lines: [], preview: rows.map(row => row.text) };
-  }
-  return { lines: rows, preview: null };
-}
 
 interface TextViewerProps {
   tab: DocOpenResponse;
@@ -735,6 +686,7 @@ export function TextViewer({
   }
 
   const mdBookmarkLineRef = useRef<(() => number | null) | null>(null);
+  const jumpToBookmarkRef = useRef<(line: number) => void>(() => {});
   const sourceLocating = viewMode === 'source' && !searchFilter.isFilterActive &&
     (preview !== null || (!!info && !info.indexing_complete && startLine >= totalLines));
   const bookmarkSuite = useTextBookmarksExport({
@@ -763,7 +715,7 @@ export function TextViewer({
     currentBookmarkLine: () => viewMode === 'markdown'
       ? mdBookmarkLineRef.current?.() ?? (richViews.readerProbeRef.current?.() ?? richViews.mdReaderAnchorRef.current)?.topLine ?? startLine
       : focusedLine?.line_number ?? startLine,
-    jumpToBookmark,
+    jumpToBookmark: (line: number) => jumpToBookmarkRef.current(line),
     setFocusedLine,
     t,
   });
@@ -903,7 +855,7 @@ export function TextViewer({
     maxScrollTop,
     lineHeight,
     isFilterActive: searchFilter.isFilterActive,
-    filteredViewportStart: searchFilter.filteredViewportStart,
+    filteredViewportStart: searchFilter.filteredViewportStart ?? null,
     tailEnabled: tail.tailEnabled,
     newestFirst: searchFilter.isFilterActive && Boolean(searchFilter.logWindow),
     wrap,
@@ -1214,553 +1166,76 @@ export function TextViewer({
     loadViewport: recordView ? async () => {} : loadViewport,
     loadFilteredViewport: recordView ? async () => {} : searchFilter.loadFilteredViewport,
   };
-  function jumpToBookmark(line: number) {
-    if (viewMode === 'markdown') {
-      progress.accept();
-      setStartLine(line);
-      richViews.enterReaderAt({ kind: 'line', line });
-      return;
-    }
-    captureBookmarkRoundTrip();
-    revealSourceLine(line);
-  }
-
-  function revealSourceLine(line: number) {
-    searchFilter.clearFilterViewState();
-    searchFilter.setSearchMode('find');
-    needsScrollSyncRef.current = true;
-    setViewMode('source');
-    pendingRevealRef.current = { lineNumber: line };
-    setFocusedLine({ line_number: line, byte_offset: 0, text: '', truncated: false, total_line_bytes: 0 });
-    jumpToLine(line);
-  }
-
-  // Someone reading the rendered page is taken to the block there, not thrown into its source.
-  function revealExcerptLine(line: number) {
-    if (viewMode !== 'markdown') {
-      revealSourceLine(line);
-      return;
-    }
-    progress.accept();
-    setStartLine(line);
-    richViews.enterReaderAt({ kind: 'line', line });
-  }
-
-  // Shows the quoted line at once. Only if the quote is no longer there are the lines around it
-  // searched, and any navigation in the meantime ends the search.
-  async function revealJump(jump: ViewerJump) {
-    const at = textPosition(jump.anchor);
-    if (!at) return;
-    revealExcerptLine(at.line);
-    const { excerpt } = jump;
-    if (!excerpt) { jump.onLocated?.(false); return; }
-    const action = progress.current();
-    const read = (start: number, count: number) =>
-      engineClient.textReadViewport(tab.doc_id, start, count, 0, MAX_COLS);
-    try {
-      const here = await read(at.line, Math.min(EXCERPT_READ_LINES, excerpt.split('\n').length + 1));
-      const exact = !here.locating && !here.approximate;
-      const initial = locateExcerpt(here.lines, at.line, excerpt);
-      let found = { line: at.line, certain: exact && initial.certain && initial.line === at.line };
-      if (!found.certain && exact && (await jump.changed) !== false) {
-        if (progress.current() !== action) return;
-        const { first, last } = excerptWindow(at.line, here.total_lines);
-        const rows: TextLineSlice[] = [];
-        let next = first;
-        while (next <= last) {
-          if (progress.current() !== action) return;
-          const part = await read(next, Math.min(EXCERPT_READ_LINES, last - next + 1));
-          const tail = part.lines.at(-1);
-          if (!tail || part.lines[0].line_number !== next || tail.line_number > last ||
-            part.locating || part.approximate || part.total_lines !== here.total_lines) break;
-          rows.push(...part.lines);
-          next = tail.line_number + 1;
-        }
-        if (next > last && (here.indexing_complete || last < here.total_lines - 1)) {
-          found = locateExcerpt(rows, at.line, excerpt);
-        }
-      }
-      if (progress.current() !== action) return;
-      if (found.line !== at.line) revealExcerptLineRef.current(found.line);
-      jump.onLocated?.(found.certain);
-    } catch {
-      if (progress.current() === action) jump.onLocated?.(false);
-    }
-  }
-  const revealExcerptLineRef = useRef(revealExcerptLine);
-  revealExcerptLineRef.current = revealExcerptLine;
-  const arrivingJumpRef = useRef<ViewerJump | null>(null);
-
-  function sendExcerpt(excerpt: string, line: number | null, anchor: AnchorCoordinate | null) {
-    // A failure has been reported by the bridge already.
-    void appendDocRefToCanvas({
-      title: tab.metadata.title,
-      ...excerptSource(tab),
-      sourceUri: tab.uri,
-      viewerKind: 'text',
-      excerpt,
-      lineHint: line === null ? null : line + 1,
-      anchor,
-      defaults: {
-        defaultNotebookTitle: t('notes.default_notebook'),
-        defaultSectionTitle: t('notes.default_section'),
-        defaultPageTitle: t('notes.default_page'),
-      },
-    }).catch(() => {});
-  }
-
-  // Rendered and structured views quote what they show. Positions come from the source, found
-  // the same way as for bookmarks.
-  const sendRichExcerptRef = useRef<SendTextExcerpt>(() => {});
-  sendRichExcerptRef.current = (text, point) => {
-    void (async () => {
-      try {
-        const excerpt = (typeof text === 'string' ? text : await text()).slice(0, MAX_EXCERPT_CHARS);
-        if (!excerpt.trim()) return;
-        const place = info && await sourceLocator(tab.doc_id, info.encoding, info.total_lines, info.file_size)
-          .capturePoint(point).catch(() => null);
-        const anchor = place?.anchor ?? (point.line >= 0 ? textLineAnchor(point.line) : null);
-        sendExcerpt(excerpt, anchor && (textPosition(anchor)?.line ?? null), anchor);
-      } catch {
-        emitNotesToast({ kind: 'error', messageKey: 'notes.excerpt_failed' });
-      }
-    })();
-  };
-  const sendRichExcerpt = useCallback<SendTextExcerpt>((text, point) => sendRichExcerptRef.current(text, point), []);
-
-  // Only the decoded prefix determines the dialect, never a filtered or scrolled window.
-  async function loadCsvPrefix(docInfo: TextDocumentInfo, revision: number, viewport: TextLineSlice[] = []) {
-    if (!docInfo.is_csv || revision !== encodingRevision.current) return;
-    const docId = tab.doc_id;
-    const count = Math.min(docInfo.total_lines, isTsv ? 1 : CSV_SAMPLE_LINES);
-    const head = viewport.slice(0, count).filter((line) => line.line_number < count);
-    const missing = Array.from({ length: count }, (_, i) => i)
-      .filter((i) => !head.some((line) => line.line_number === i));
-    let prefix = head;
-    if (missing.length > 0) {
-      // Keep the existing full-width header read. Additional sample rows use the smaller limit.
-      const otherNumbers = missing.filter((i) => i !== 0);
-      const [header, others] = await Promise.all([
-        missing[0] === 0 ? engineClient.textReadLines(docId, [0], 0, MAX_COLS).catch(() => []) : [],
-        otherNumbers.length
-          ? engineClient.textReadLines(docId, otherNumbers, 0, CSV_SAMPLE_COLS).catch(() => [])
-          : [],
-      ]);
-      prefix = [...header, ...head, ...others];
-    }
-    if (activeDocIdRef.current !== docId || revision !== encodingRevision.current) return;
-    setCsvPrefix({
-      docId, encoding: docInfo.encoding,
-      delimiter: isTsv ? '\t' : detectCsvDelimiter(prefix),
-    });
-  }
-
-  // Initial load on document change
-  useEffect(() => {
-    let cancelled = false;
-    const revision = ++encodingRevision.current;
-    setCsvPrefix(null);
-    viewportCoalescerRef.current?.cancel();
-    initializedRef.current = false;
-    needsScrollSyncRef.current = true;
-    const currentSavedView =
-      getViewerState<TabViewState>(tab.doc_id) ??
-      parsePersistedTextViewState(tab.view_state);
-    const hasExplicitSavedViewMode =
-      currentSavedView != null &&
-      (getViewerState<TabViewState>(tab.doc_id) != null ||
-        typeof tab.view_state?.viewMode === 'string');
-    const restoredLine =
-      currentSavedView?.startLine ??
-      (tab.last_anchor?.kind === 'text_byte_range' && tab.last_anchor.line_hint != null
-        ? Math.max(0, tab.last_anchor.line_hint)
-        : 0);
-    const restoredMode: TextViewMode = currentSavedView?.viewMode ?? 'source';
-    // Spot requested by the Markdown link that opened (or switched to) this document.
-    const pendingFragment = peekPendingFragment(tab.uri);
-    const restoredWrap = currentSavedView?.wrap ?? false;
-    const restoredFontSize = currentSavedView?.fontSize ?? DEFAULT_FONT_SIZE;
-    const restoredEncodingOverride = currentSavedView?.encodingOverride ?? null;
-    const restoredFoldAll = currentSavedView?.foldAllStacks ?? false;
-    const restoredCollapsedHeads = currentSavedView?.collapsedStackHeads ?? [];
-    const restoredExpandedHeads = currentSavedView?.expandedStackHeads ?? [];
-    const restoredTimeRange = currentSavedView?.selectedTimeRange ?? null;
-    const restoredZoomStack = currentSavedView?.histogramZoomStack ?? [];
-    const restoredHistogramOpen = currentSavedView?.histogramOpen ?? false;
-    const restoredBookmarksOpenPref = currentSavedView?.bookmarksOpen;
-    const restoredFocusedLineNum = currentSavedView?.focusedLineNumber ?? null;
-    const restoredTailEnabled = !compressed && Boolean(currentSavedView?.tailEnabled);
-    const restoredForceLogMode = currentSavedView?.forceLogMode ?? false;
-    const restoredMdTocOpen = currentSavedView?.mdTocOpen ?? false;
-    const restoredCodeOutlineOpen = currentSavedView?.codeOutlineOpen ?? false;
-    const restoredMdWidthMode: MarkdownWidthMode =
-      currentSavedView?.mdWidthMode === 'full' || currentSavedView?.mdWidthMode === 'wide'
-        ? 'full'
-        : 'standard';
-
-    const restoredSearch: RestoreSearchStateParams = {
-      searchOpen: currentSavedView?.searchOpen ?? false,
-      searchMode: currentSavedView?.searchMode ?? 'find',
-      searchQuery: currentSavedView?.searchQuery ?? '',
-      excludeQuery: currentSavedView?.excludeQuery ?? '',
-      includeChips: (currentSavedView?.includeChips ?? []).map((c) => ({ ...c })),
-      excludeChips: (currentSavedView?.excludeChips ?? []).map((c) => ({ ...c })),
-      includeMode: currentSavedView?.includeMode ?? 'all',
-      selectedLevels: currentSavedView?.selectedLevels ?? [],
-      includeStackTraces: currentSavedView?.includeStackTraces ?? true,
-      caseSensitive: currentSavedView?.caseSensitive ?? false,
-      useRegex: currentSavedView?.useRegex ?? false,
-      resultsDrawerOpen: currentSavedView?.resultsDrawerOpen ?? false,
-      filterStartIndex: currentSavedView?.filterStartIndex ?? 0,
-      highlightRules: currentSavedView?.highlightRules ?? [],
-      timeRange: restoredTimeRange,
-    };
-
-    setStartLine(restoredLine);
-    setWrap(restoredWrap);
-    setLogFixedPrefix(parseLogFixedPrefix(currentSavedView?.logFixedPrefix));
-    setShowWhitespace(Boolean(currentSavedView?.showWhitespace));
-    setFontSize(restoredFontSize);
-    setViewMode(restoredMode);
-    setSelectedWord('');
-    const restoredMdChunkedMode = currentSavedView?.mdChunkedMode ?? false;
-    richViews.resetRichViewsForDocSwitch(
-      restoredMdTocOpen,
-      restoredMdWidthMode,
-      currentSavedView?.mdReaderAnchor ?? null,
-      restoredMdChunkedMode,
-      restoredCodeOutlineOpen,
-    );
-    searchFilter.restoreSearchForDocSwitch(restoredSearch);
-    tail.resetTailForDocSwitch(restoredTailEnabled);
-    setForceLogMode(restoredForceLogMode);
-    setContextMenu(null);
-    setInspectedLine(null);
-    setGotoOpen(false);
-    setGotoError(null);
-    setFoldAllStacks(restoredFoldAll);
-    setCollapsedStackHeads(new Set(restoredCollapsedHeads));
-    setExpandedStackHeads(new Set(restoredExpandedHeads));
-    timeline.resetTimelineForDocSwitch(restoredHistogramOpen, restoredZoomStack, restoredTimeRange);
-    bookmarkSuite.resetBookmarksForDocSwitch(restoredBookmarksOpenPref);
-    setFocusedLine(null);
-    setToolsMenuOpen(false);
-
-    async function initDocInner() {
-      const rawDocInfo = await engineClient.textGetInfo(tab.doc_id);
-      if (cancelled) return;
-      initialDetectedEncodingRef.current = rawDocInfo.detected_encoding ?? rawDocInfo.encoding;
-
-      let docInfo = rawDocInfo;
-      if (
-        restoredEncodingOverride &&
-        restoredEncodingOverride.length > 0 &&
-        restoredEncodingOverride !== docInfo.encoding
-      ) {
-        try {
-          docInfo = await engineClient.textSetEncoding(tab.doc_id, restoredEncodingOverride);
-          if (cancelled) return;
-        } catch {
-          // Keep detected encoding if saved override is no longer applicable
-        }
-      }
-
-      const isIgnoreTab = detectIgnoreFile(textExt, innerName);
-      const baseMode: TextViewMode = !hasExplicitSavedViewMode
-        ? docInfo.is_markdown
-          ? 'markdown'
-          : isIgnoreTab
-            ? 'ignore_rules'
-            : restoredMode
-        : restoredMode;
-      // A link to a heading of this file shows it in the rendered view.
-      const effectiveMode: TextViewMode =
-        pendingFragment && docInfo.is_markdown ? 'markdown' : baseMode;
-      const opensReader = effectiveMode === 'markdown' && docInfo.is_markdown;
-      // The rendered page is requested now, alongside the first source page.
-      const markdownHtml = opensReader ? richViews.prefetchMarkdownHtml(tab.doc_id) : undefined;
-      if (!opensReader) {
-        // The open time is only measured up to the first rendered Markdown page.
-        useAppStore.getState().consumeDocStartPerf(tab.doc_id);
-      }
-
-      pendingRestoreLineRef.current = null;
-      const initMetrics = computeVirtualScrollMetrics({
-        activeRowCount: docInfo.total_lines,
-        viewportHeight,
-        lineHeight: Math.round(restoredFontSize * 1.6),
-        wrap: restoredWrap,
-        overscanRows: OVERSCAN_ROWS,
-        maxVirtualPx: MAX_VIRTUAL_PX,
-      });
-      // For a large file whose sparse index is still scanning, do not clamp `restoredLine`
-      // against the initial 2000-line prefix: ask `textReadViewport` directly (which advances
-      // a bounded index segment) and re-clamp against the updated `resp.total_lines`.
-      const openAtEnd = openLogEnd && textExt.toLowerCase() === 'log' &&
-        !pendingFragment && !restoredSearch.searchOpen && !restoredTailEnabled &&
-        restoredFocusedLineNum === null && effectiveMode === 'source';
-      const requestedStart = docInfo.indexing_complete
-        ? openAtEnd ? initMetrics.maxStartLine : Math.min(restoredLine, initMetrics.maxStartLine)
-        : Math.max(0, restoredLine);
-      const seq = ++viewportSeqRef.current;
-      const initialCount = Math.max(initMetrics.fetchRows, DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
-      let resp = await engineClient.textReadViewport(
-        tab.doc_id,
-        requestedStart,
-        initialCount,
-        0,
-        MAX_COLS,
-      );
-      if (cancelled || seq !== viewportSeqRef.current) return;
-
-      const postMetrics = computeVirtualScrollMetrics({
-        activeRowCount: resp.total_lines,
-        viewportHeight,
-        lineHeight: Math.round(restoredFontSize * 1.6),
-        wrap: restoredWrap,
-        overscanRows: OVERSCAN_ROWS,
-        maxVirtualPx: MAX_VIRTUAL_PX,
-      });
-      let targetStart = Math.min(requestedStart, postMetrics.maxStartLine);
-      if (resp.locating || resp.approximate) {
-        targetStart = requestedStart;
-      } else if (!resp.indexing_complete && requestedStart > postMetrics.maxStartLine) {
-        // Still beyond the bounded advance segment: show the end of the indexed prefix
-        // for now and finish restoring once background indexing catches up.
-        pendingRestoreLineRef.current = requestedStart;
-        if (resp.lines.length === 0) {
-          resp = await engineClient.textReadViewport(
-            tab.doc_id,
-            targetStart,
-            initialCount,
-            0,
-            MAX_COLS,
-          );
-          if (cancelled || seq !== viewportSeqRef.current) return;
-        }
-      } else if (resp.indexing_complete && resp.lines.length === 0 && targetStart < requestedStart) {
-        resp = await engineClient.textReadViewport(
-          tab.doc_id,
-          targetStart,
-          initialCount,
-          0,
-          MAX_COLS,
-        );
-        if (cancelled || seq !== viewportSeqRef.current) return;
-      } else {
-        targetStart = Math.min(requestedStart, postMetrics.maxStartLine);
-      }
-
-      const initialViewport = sourceViewport(resp.lines, resp);
-      await richViews.hydrateRichViewsOnInit({
-        docId: tab.doc_id,
-        docInfo,
-        effectiveMode,
-        restoredMode,
-        isIgnoreTab,
-        restoredStartLine: restoredLine,
-        pendingFragment,
-        targetStart,
-        respLines: initialViewport.lines,
-        respTotalLines: resp.total_lines,
-        respIndexingComplete: resp.indexing_complete,
-        markdownHtml,
-        isCancelled: () => cancelled,
-      });
-      if (cancelled) return;
-      if (pendingFragment) clearPendingFragment(tab.uri);
-
-      void loadCsvPrefix(docInfo, revision, initialViewport.lines);
-      if (restoredFocusedLineNum !== null) {
-        const matched = initialViewport.lines.find((l) => l.line_number === restoredFocusedLineNum);
-        setFocusedLine(
-          matched ?? {
-            line_number: restoredFocusedLineNum,
-            byte_offset: 0,
-            text: '',
-            truncated: false,
-            total_line_bytes: 0,
-          },
-        );
-      }
-      pendingLogEnd.current = openAtEnd && !docInfo.indexing_complete ? tab.doc_id : null;
-      initializedRef.current = true;
-      setStartLine(targetStart);
-      setInfo({
-        ...docInfo,
-        total_lines: resp.total_lines,
-        indexing_complete: resp.indexing_complete,
-      });
-      setSourceViewport(initialViewport);
-      // Seed the scroll window cache with the initial fetch.
-      if (initialViewport.lines.length > 0) {
-        sourceWindowCacheRef.current?.store({
-          epoch: `${tab.doc_id}|${docInfo.encoding}|${searchFilter.drawerCacheEpoch}`,
-          start: initialViewport.lines[0].line_number,
-          lines: initialViewport.lines,
-          total: resp.total_lines,
-          fileSize: docInfo.file_size,
-        });
-      }
-
-      pendingRestoredSearchRef.current = {docId: tab.doc_id, params: restoredSearch};
-      arrivingJumpRef.current ??= consumePendingViewerJump(tab.uri, tab.doc_id);
-    }
-
-    async function initDoc() {
-      try {
-        await initDocInner();
-      } catch (error) {
-        // Closing a tab while its first info/viewport read is in flight makes the
-        // engine reject the late call with `unknown doc_id {id}`; the binding is gone.
-        if (cancelled || isClosedDocumentError(error, tab.doc_id)) return;
-        console.error(error);
-      }
-    }
-
-    void initDoc();
-    return () => {
-      cancelled = true;
-      encodingRevision.current++;
-      viewportCoalescerRef.current?.cancel();
-    };
-  }, [tab.doc_id]);
-
-  // Excerpt cards. One that arrives while the file is still being read waits for its first
-  // lines, or restoring the last position would override it.
-  const showArrivingJump = () => {
-    const jump = arrivingJumpRef.current;
-    if (!jump || !info || !initializedRef.current) return;
-    arrivingJumpRef.current = null;
-    void revealJump(jump);
-  };
-  const showArrivingJumpRef = useRef(showArrivingJump);
-  showArrivingJumpRef.current = showArrivingJump;
-  useEffect(() => showArrivingJumpRef.current(), [tab.doc_id, info]);
-  useEffect(() => subscribeViewerJump(tab.uri, (jump) => {
-    arrivingJumpRef.current = jump;
-    showArrivingJumpRef.current();
-  }, tab.doc_id), [tab.doc_id, tab.uri]);
-
-  // Start restored searches only after the initial document size/version
-  // has committed, not against the previous (or empty) source identity.
-  useEffect(() => {
-    const saved = pendingRestoredSearchRef.current;
-    if (!saved || saved.docId !== tab.doc_id || !info || !initializedRef.current) return;
-    pendingRestoredSearchRef.current = null;
-    searchFilter.retriggerRestoredSearch(saved.params, saved.anchorLine);
-  }, [tab.doc_id, info, searchFilter.retriggerRestoredSearch]);
-
-  const loadBookmarks = bookmarkSuite.loadBookmarks;
-
-  const persistCurrentState = useCallback(async () => {
-    if (!initializedRef.current) return;
-    const action = progress.current();
-    const docId = tab.doc_id;
-    const snapshot = latestStateRef.current;
-    // Do not freeze a provisional anchor for this action on debounce or close.
-    if (snapshot.sourceLocating) return;
-    const store = useAppStore.getState();
-    // Probe the rendered reader for its live scroll position before falling back to the
-    // debounced ref, so reloading within the 150 ms scroll debounce never drops the spot.
-    const readerAnchor =
-      (snapshot.viewMode === 'markdown' ? richViews.readerProbeRef.current?.() : null) ??
-      richViews.mdReaderAnchorRef.current;
-    const sharedStartLine =
-      snapshot.viewMode === 'markdown' && readerAnchor
-        ? readerAnchor.topLine
-        : (pendingRestoreLineRef.current ?? snapshot.startLine);
-    const fullViewState: TabViewState = {
-      startLine: sharedStartLine,
-      colStart: 0,
-      wrap: snapshot.wrap,
-      logFixedPrefix: snapshot.logFixedPrefix,
-      showWhitespace: snapshot.showWhitespace,
-      fontSize: snapshot.fontSize,
-      viewMode: snapshot.viewMode,
-      encodingOverride: snapshot.encodingOverride,
-      foldAllStacks: snapshot.foldAllStacks,
-      collapsedStackHeads: snapshot.collapsedStackHeads,
-      expandedStackHeads: snapshot.expandedStackHeads,
-      highlightRules: snapshot.highlightRules,
-      searchOpen: snapshot.searchOpen,
-      searchMode: snapshot.searchMode,
-      searchQuery: snapshot.searchQuery,
-      excludeQuery: snapshot.excludeQuery,
-      includeChips: snapshot.includeChips,
-      excludeChips: snapshot.excludeChips,
-      includeMode: snapshot.includeMode,
-      selectedLevels: snapshot.selectedLevels,
-      includeStackTraces: snapshot.includeStackTraces,
-      caseSensitive: snapshot.caseSensitive,
-      useRegex: snapshot.useRegex,
-      selectedTimeRange: snapshot.selectedTimeRange,
-      histogramZoomStack: snapshot.histogramZoomStack,
-      histogramOpen: snapshot.histogramOpen,
-      bookmarksOpen: snapshot.bookmarksOpen,
-      resultsDrawerOpen: snapshot.resultsDrawerOpen,
-      filterStartIndex: snapshot.filterStartIndex,
-      focusedLineNumber: snapshot.focusedLineNumber,
-      tailEnabled: snapshot.tailEnabled,
-      forceLogMode: snapshot.forceLogMode,
-      mdTocOpen: snapshot.mdTocOpen,
-      codeOutlineOpen: snapshot.codeOutlineOpen,
-      mdWidthMode: snapshot.mdWidthMode,
-      mdChunkedMode: snapshot.mdChunkedMode,
-      mdReaderAnchor: readerAnchor ?? undefined,
-    };
-    const state = fullViewState as unknown as Record<string, unknown>;
-    store.setViewerState(docId, state);
-    store.updateTabViewState(
-      docId,
-      state,
-      snapshot.fontSize / DEFAULT_FONT_SIZE,
-    );
-    let anchorLine = snapshot.firstLine;
-    if (snapshot.viewMode !== 'csv_table' &&
-        anchorLine?.line_number !== sharedStartLine && action) {
-      // The source viewport does not follow the reader; look up the exact byte offset instead.
-      const [exact] = await engineClient
-        .textReadLines(docId, [sharedStartLine], 0, 1)
-        .catch(() => [] as TextLineSlice[]);
-      if (progress.current() !== action || useAppStore.getState().viewerStates[docId] !== state) return;
-      anchorLine = exact ?? null;
-    }
-    const anchor: AnchorCoordinate | null = anchorLine
-      ? {
-          kind: 'text_byte_range',
-          start_byte: anchorLine.byte_offset,
-          end_byte: anchorLine.byte_offset,
-          line_hint: anchorLine.line_number,
-        }
-      : null;
-    if (anchor) {
-      store.updateTabAnchor(docId, anchor);
-    }
-    await progress.save(action, {
-      anchor, zoom: snapshot.fontSize / DEFAULT_FONT_SIZE, state,
-    });
-    // `richViews` is read through its stable ref only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.doc_id, progress]);
-
-  // Register flusher & persist full view state + anchor when switching tabs or closing
-  useEffect(() => {
-    const unregister = registerViewerFlusher(tab.doc_id, async () => {
-      // A pending scroll from a TOC/search jump can supersede the exact-line lookup
-      // during Quit. Re-sample that binding instead of losing its only final save.
-      // Keep the existing stale-action guard and bound retries even during smooth scroll.
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const action = progress.current();
-        await persistCurrentState();
-        if (action === progress.current() || activeDocIdRef.current !== tab.doc_id) break;
-      }
-    });
-    return () => {
-      unregister();
-      void persistCurrentState().catch(() => {});
-    };
-  }, [tab.doc_id, persistCurrentState, progress]);
+  const {
+    jumpToBookmark,
+    sendExcerpt,
+    sendRichExcerpt,
+    loadCsvPrefix,
+    persistCurrentState,
+  } = useTextDocumentLoader({
+    tab,
+    compressed,
+    innerName,
+    textExt,
+    isTsv,
+    maxVirtualPx: MAX_VIRTUAL_PX,
+    defaultVisibleRows: DEFAULT_VISIBLE_ROWS,
+    overscanRows: OVERSCAN_ROWS,
+    maxCols: MAX_COLS,
+    excerptReadLines: 500,
+    defaultFontSize: DEFAULT_FONT_SIZE,
+    info,
+    setInfo,
+    viewMode,
+    setViewMode,
+    viewportHeight,
+    openLogEnd,
+    progress,
+    richViews,
+    drawerCacheEpoch: searchFilter.drawerCacheEpoch,
+    retriggerRestoredSearch: searchFilter.retriggerRestoredSearch,
+    clearFilterViewState: searchFilter.clearFilterViewState,
+    setSearchMode: searchFilter.setSearchMode,
+    restoreSearchForDocSwitch: searchFilter.restoreSearchForDocSwitch,
+    resetTailForDocSwitch: tail.resetTailForDocSwitch,
+    resetTimelineForDocSwitch: timeline.resetTimelineForDocSwitch,
+    resetBookmarksForDocSwitch: bookmarkSuite.resetBookmarksForDocSwitch,
+    captureBookmarkRoundTrip,
+    jumpToLine,
+    setCsvPrefix,
+    setSourceViewport,
+    setStartLine,
+    setWrap,
+    setLogFixedPrefix,
+    setShowWhitespace,
+    setFontSize,
+    setSelectedWord,
+    setForceLogMode,
+    setContextMenu,
+    setInspectedLine,
+    setGotoOpen,
+    setGotoError,
+    setFoldAllStacks,
+    setCollapsedStackHeads,
+    setExpandedStackHeads,
+    setFocusedLine,
+    setToolsMenuOpen,
+    encodingRevision,
+    viewportCoalescerRef,
+    viewportSeqRef,
+    initializedRef,
+    needsScrollSyncRef,
+    activeDocIdRef,
+    initialDetectedEncodingRef,
+    pendingRestoreLineRef,
+    pendingRevealRef,
+    pendingLogEnd,
+    pendingRestoredSearchRef,
+    sourceWindowCacheRef,
+    latestStateRef,
+    t,
+  });
+  jumpToBookmarkRef.current = jumpToBookmark;
 
   const adaptiveCaps = useMemo(
     () =>
@@ -1799,391 +1274,81 @@ export function TextViewer({
   );
 
   const logToolbar = adaptiveCaps.isLogProfile && viewMode === 'source';
-  const openLineMenu = useCallback((payload: NonNullable<typeof contextMenu>) => {
-    const original = logToolbar && logFixedPrefix.mode !== 'off' && scrollRef.current
-      ? readFixedLogCopy(scrollRef.current) : null;
-    setContextMenu({
-      ...payload,
-      selectedText: original && payload.selectedText ? original : payload.selectedText,
-      selection: payload.selectedText && scrollRef.current ? readSourceSelection(scrollRef.current) : null,
-    });
-  }, [logToolbar, logFixedPrefix.mode]);
-  const handleLogWheelZoom = useCallback((step: -1 | 1) => {
-    const next = adjustFontSize(step);
-    emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
-  }, [adjustFontSize]);
-  // Like Markdown, consume only Ctrl+vertical wheel on the current document
-  // viewport. The ordinary virtual-scroll listener remains unchanged.
-  useCtrlWheelZoom(scrollRef, logToolbar ? handleLogWheelZoom : undefined,
-    [tab.doc_id, logToolbar, handleLogWheelZoom, switchingEncoding, diffTarget]);
-
-  // Register unified Find capability (CAP-01) & Viewport Fit, Zoom, Print actions
-  const textViewId = useAppStore(
-    (s) => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`,
-  );
-  const searchOpenRef = useRef(searchFilter.searchOpen);
-  searchOpenRef.current = searchFilter.searchOpen;
-
-  useEffect(() => {
-    notifyFindCapabilityChanged();
-  }, [searchFilter.searchOpen]);
-
-  const shellCtrlRef = useRef({
-    setMdWidthMode: richViews.setMdWidthMode,
-    mdWidthMode: richViews.mdWidthMode,
-    wrap,
-    adjustFontSize,
-    resetFontSize,
-    openFind: () => {},
-    closeFind: () => {},
-    toggleFind: () => {},
-    openProperties: () => {},
-    openPrint: () => {},
-  });
-  shellCtrlRef.current = {
-    setMdWidthMode: richViews.setMdWidthMode,
-    mdWidthMode: richViews.mdWidthMode,
-    wrap,
-    adjustFontSize,
-    resetFontSize,
-    openFind: () => {
-      searchFilter.setSearchOpen(true);
-      window.setTimeout(() => {
-        const input = searchFilter.searchInputRef.current;
-        input?.focus();
-        input?.select();
-      }, 0);
-    },
-    closeFind: () => searchFilter.closeSearchBarAndReset(),
-    toggleFind: () => {
-      if (searchFilter.searchOpen) {
-        searchFilter.closeSearchBarAndReset();
-      } else {
-        searchFilter.setSearchOpen(true);
-        window.setTimeout(() => {
-          const input = searchFilter.searchInputRef.current;
-          input?.focus();
-          input?.select();
-        }, 0);
-      }
-    },
-    openProperties: () => setPropertiesOpen(true),
-    openPrint: openTextPrintModal,
-  };
-
-  useLayoutEffect(() => {
-    return registerFindCapability(textViewId, {
-      open: () => shellCtrlRef.current.openFind(),
-      close: () => shellCtrlRef.current.closeFind(),
-      toggle: () => shellCtrlRef.current.toggleFind(),
-      step: (delta) => handleF3StepRef.current(delta),
-      isOpen: () => searchOpenRef.current,
-    });
-  }, [textViewId]);
-
-  const isMarkdownDoc = Boolean(info?.is_markdown);
-  const printActionRef = useRef<() => void>(() => {});
-  printActionRef.current =
-    isMarkdownDoc && viewMode === 'markdown'
-      ? () => {
-          if (richViews.mdPrintRef.current) richViews.mdPrintRef.current();
-          else printMarkdownArticle(window, tab.doc_id);
-        }
-      : () => shellCtrlRef.current.openPrint();
-
-  useLayoutEffect(() => {
-    return registerPrintCapability(textViewId, {
-      print: () => printActionRef.current(),
-    });
-  }, [textViewId]);
-
-  useEffect(() => {
-    const fitProps =
-      viewMode === 'csv_table'
-        ? {}
-        : viewMode === 'markdown'
-          ? {
-              fitLabelKeys: { fit_width: 'text_viewer.md_width_full', actual_size: 'text_viewer.md_width_standard' },
-              fitWidth: () => { progress.accept(); shellCtrlRef.current.setMdWidthMode('full'); },
-              actualSize: () => { progress.accept(); shellCtrlRef.current.setMdWidthMode('standard'); },
-              getActiveMode: () =>
-                (shellCtrlRef.current.mdWidthMode === 'full' ? 'fit_width' : 'actual_size') as
-                  | 'fit_width'
-                  | 'actual_size',
-            }
-          : {
-              fitLabelKeys: { fit_width: 'text_viewer.wrap_on', actual_size: 'text_viewer.wrap_off' },
-              fitWidth: () => { progress.accept(); setWrap(true); },
-              actualSize: () => { progress.accept(); setWrap(false); },
-              getActiveMode: () =>
-                (shellCtrlRef.current.wrap ? 'fit_width' : 'actual_size') as
-                  | 'fit_width'
-                  | 'actual_size',
-            };
-    return registerViewportFitController(tab.doc_id, {
-      ...fitProps,
-      zoomIn: () => shellCtrlRef.current.adjustFontSize(1),
-      zoomOut: () => shellCtrlRef.current.adjustFontSize(-1),
-      resetZoom: () => shellCtrlRef.current.resetFontSize(),
-      getZoomLabel: () => `${Math.round((fontSizeRef.current / DEFAULT_FONT_SIZE) * 100)}%`,
-      openProperties: () => shellCtrlRef.current.openProperties(),
-      propertiesLabelKey: 'menu.document_properties',
-      documentActionsInMenu: logToolbar,
-    });
-  }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc, logToolbar]);
-
-  // Listen to background sparse index completion and streaming search hits
-  useEffect(() => {
-    const subscription = subscribeViewerEvents((evt) => {
-        if (
-          evt.event === 'viewer_event' &&
-          evt.viewer_kind === 'text' &&
-          evt.doc_id === tab.doc_id
-        ) {
-          const searchCompleted = decodeTextSearchCompleted(evt);
-          if (searchCompleted) {
-            searchFilter.handleSearchCompleted(searchCompleted.requestId, searchCompleted.payload);
-            return;
-          }
-          const completed = decodeTextIndexCompleted(evt);
-          if (!completed) return;
-          const totalLines = completed.total_lines;
-          if (latestStateRef.current.startLine > 0) {
-            needsScrollSyncRef.current = true;
-          }
-          // LOG-16: never regress a total a tail poll already advanced
-          // past this completion snapshot.
-          setInfo((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  total_lines: Math.max(prev.total_lines, totalLines),
-                  indexing_complete: true,
-                }
-              : prev,
-          );
-        } else if (evt.event === 'search_hit_batch' && evt.doc_id === tab.doc_id) {
-          searchFilter.enqueueSearchHitBatch(evt.request_id, evt.anchors);
-        }
-    });
-    return subscription.dispose;
-  }, [tab.doc_id, searchFilter.enqueueSearchHitBatch, searchFilter.handleSearchCompleted]);
-
-  // Fallback polling while large-file background indexing is running in case completion event raced
   const hasInfo = info !== null;
   const isIndexingComplete = info?.indexing_complete ?? true;
-  useEffect(() => {
-    if (pendingLogEnd.current !== tab.doc_id || !hasInfo || !isIndexingComplete) return;
-    pendingLogEnd.current = null;
-    scrollToTailEnd(totalLines);
-  }, [hasInfo, isIndexingComplete, scrollToTailEnd, tab.doc_id, totalLines]);
-  useEffect(() => {
-    if (!hasInfo || isIndexingComplete) return;
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      void engineClient.textGetInfo(tab.doc_id).then((next) => {
-        if (cancelled) return;
-        setInfo((prev) => {
-          if (!prev) return prev;
-          // LOG-16: an in-flight poll resolving after index_completed
-          // must not regress total/indexing state (same stale-snapshot
-          // race as the viewport path).
-          const total = Math.max(prev.total_lines, next.total_lines);
-          const indexingComplete = prev.indexing_complete || next.indexing_complete;
-          if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
-            return prev;
-          }
-          if (latestStateRef.current.startLine > 0) {
-            needsScrollSyncRef.current = true;
-          }
-          return { ...next, total_lines: total, indexing_complete: indexingComplete };
-        });
-      });
-    }, 400);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [tab.doc_id, isIndexingComplete, hasInfo]);
 
-  const scrollByLines = useCallback(
-    (deltaLines: number, boundaryJump = false) => {
-      if (deltaLines === 0) return;
-      const ws = wheelStateRef.current;
-      // LOG-23 slice 1: a wrap row taller than the viewport is walked in
-      // sub-line steps (one lineHeight per logical line) before the start
-      // row advances, so its middle screens are reachable. The start row
-      // (and therefore the LOG-11 anchor) does not move while offsetting.
-      // Ctrl+Home/End (explicit boundaryJump) must leave the row immediately.
-      const rowWindowReady = ws.isFilterActive
-        ? ws.filteredViewportStart === ws.activeStartRow
-        : ws.firstRenderedLineNumber === ws.activeStartRow;
-      const wrapTallReady = ws.wrap && !recordView && rowWindowReady;
-      const firstRowEl = wrapTallReady && ws.firstRenderedLineNumber !== null
-        ? scrollRef.current?.querySelector<HTMLElement>(
-            `[data-testid="log-line-${ws.firstRenderedLineNumber}"]`,
-          )
-        : null;
-      const rowHeightPx = firstRowEl?.offsetHeight ?? 0;
-      const tallRowActive =
-        wrapTallReady && (rowHeightPx > ws.viewportHeight || ws.wrapSublineOffsetPx > 0);
-      if (tallRowActive && ws.activeRowCount <= ws.visibleRows) {
-        smallWrapOverflowRef.current = true;
-      }
-      // Small files (rows <= viewport) still need sub-line walking through a
-      // tall wrapped row even though normal virtual scrolling is inactive.
-      const smallWrapNav = ws.wrap && !recordView && ws.activeRowCount <= ws.visibleRows &&
-        (tallRowActive || smallWrapOverflowRef.current);
-      if (!tallRowActive && !smallWrapNav &&
-          (ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0)) return;
-      let clearSubline = false;
-      if (tallRowActive && !boundaryJump) {
-        const step = advanceWrapSubline({
-          offsetPx: ws.wrapSublineOffsetPx,
-          deltaPx: deltaLines * ws.lineHeight,
-          rowHeightPx,
-          viewportHeightPx: ws.viewportHeight,
-        });
-        if (step.rowDelta === 0) {
-          if (ws.tailEnabled && (ws.newestFirst ? deltaLines > 0 : deltaLines < 0)) tail.setTailPaused(true);
-          progress.accept();
-          setWrapSubline({ row: ws.activeStartRow, offsetPx: step.offsetPx });
-          return;
-        }
-        // Leaving the tall row: fall through with a single-row step so
-        // the remainder of a large delta is not applied twice.
-        deltaLines = step.rowDelta;
-        clearSubline = true;
-      } else if (ws.wrap && !recordView && (boundaryJump || ws.wrapSublineOffsetPx > 0)) {
-        clearSubline = true;
-      }
-      if (boundaryJump) wrapEnterFromBelowRef.current = null;
-      const maxStartRow = ws.maxStartLine > 0
-        ? ws.maxStartLine
-        : (ws.wrap && !recordView ? Math.max(0, ws.activeRowCount - 1) : 0);
-      const nextRow = Math.max(0, Math.min(maxStartRow, ws.activeStartRow + deltaLines));
-      if (ws.tailEnabled && (ws.newestFirst ? deltaLines > 0 : deltaLines < 0)) {
-        tail.setTailPaused(true);
-      }
-      if (nextRow === ws.activeStartRow) {
-        // Single tall row (or already at the boundary): keep the current
-        // screen instead of snapping back to the row top; boundary jumps
-        // still reset to the exact first/last line.
-        if (clearSubline && boundaryJump) setWrapSubline(null);
-        return;
-      }
-      if (clearSubline) setWrapSubline(null);
-      wrapEnterFromBelowRef.current =
-        ws.wrap && !recordView && !boundaryJump && deltaLines < 0 ? nextRow : null;
-      progress.accept();
-      pendingRestoreLineRef.current = null;
-      ws.activeStartRow = nextRow;
-      if (recordView) {
-        csv.setStart(nextRow);
-      } else if (ws.isFilterActive) {
-        searchFilter.setFilterStartIndex(nextRow);
-      } else {
-        setStartLine(nextRow);
-      }
-      const el = scrollRef.current;
-      if (el) {
-        applyProgramScrollTop(
-          el,
-          mapRowToScrollTop(nextRow, ws.maxScrollTop, ws.maxStartLine),
-        );
-      }
-    },
-    [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress, applyProgramScrollTop],
-  );
+  const {
+    openLineMenu,
+    scrollByLines,
+    handleScroll,
+    handleLoadMoreLine,
+    handleToggleStackHead,
+  } = useTextLineInteractions({
+    docId: tab.doc_id,
+    defaultFontSize: DEFAULT_FONT_SIZE,
+    maxCols: MAX_COLS,
+    viewMode,
+    recordView,
+    hasInfo,
+    lines,
+    wrap,
+    fontSize,
+    viewportHeight,
+    reverseWindow,
+    activeRowCount,
+    visibleRows,
+    activeStartRow,
+    startLine,
+    maxScrollTop,
+    maxStartLine,
+    filterStartIndex: searchFilter.filterStartIndex,
+    isFilterActive: searchFilter.isFilterActive,
+    hasLogWindow: Boolean(searchFilter.logWindow),
+    tailEnabled: tail.tailEnabled,
+    foldAllStacks,
+    logToolbar,
+    logFixedPrefixMode: logFixedPrefix.mode,
+    switchingEncoding,
+    hasDiffTarget: Boolean(diffTarget),
+    progress,
+    scrollRef,
+    initializedRef,
+    needsScrollSyncRef,
+    activeDocIdRef,
+    sourceContentIdentityRef,
+    expandedLinesRef,
+    wheelStateRef,
+    wheelPixelAccumRef,
+    smallWrapOverflowRef,
+    wrapEnterFromBelowRef,
+    pendingRestoreLineRef,
+    scrollCommitRef,
+    scrollCoalescerRef,
+    dragHintTimerRef,
+    scrollbarPointerDownRef,
+    lastScrollTopRef,
+    observedScrollTopRef,
+    applyProgramScrollTop,
+    setViewportHeight,
+    setViewportWidth,
+    setWrapSubline,
+    setStartLine,
+    setCsvStart: csv.setStart,
+    setFilterStartIndex: searchFilter.setFilterStartIndex,
+    setTailPaused: tail.setTailPaused,
+    setDragTargetLine,
+    setExpandedLines,
+    setCollapsedStackHeads,
+    setExpandedStackHeads,
+    setContextMenu,
+    adjustFontSize,
+  });
 
   const sourceSelectable = viewMode === 'source' && !!info && !sourceLocating && !diffTarget &&
     !searchFilter.isFilterActive && !switchingEncoding;
   // A growing log keeps its selection: appended bytes do not move the ones before them.
   const { error: sourceCopyError, actions: sourceActions } = useSourceSelection(scrollRef, tab.doc_id, info,
     sourceSelectable ? `${sourceWindowEpochRef.current}|${info.is_markdown ? info.file_size : ''}` : null, scrollByLines);
-
-  // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || viewMode === 'markdown') return;
-    const onWheel = (e: WheelEvent) => {
-      if (
-        e.ctrlKey ||
-        e.metaKey ||
-        e.shiftKey ||
-        e.deltaY === 0 ||
-        Math.abs(e.deltaY) <= Math.abs(e.deltaX)
-      ) {
-        return;
-      }
-      // Context drawers own their own bounded vertical scroll. Do not
-      // interpret their pixel wheel as a jump between filter matches.
-      const contextScroll = e.target instanceof Element
-        ? e.target.closest<HTMLElement>('[data-context-scroll]') : null;
-      if (contextScroll) {
-        const atEdge = e.deltaY < 0 ? contextScroll.scrollTop <= 0
-          : contextScroll.scrollTop + contextScroll.clientHeight >= contextScroll.scrollHeight - 1;
-        if (atEdge) e.preventDefault();
-        return;
-      }
-      const ws = wheelStateRef.current;
-      if ((ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) &&
-          !(ws.wrap && !recordView)) {
-        return;
-      }
-      e.preventDefault();
-
-      let deltaLines = 0;
-      if (e.deltaMode === 1) {
-        deltaLines = Math.trunc(e.deltaY);
-      } else if (e.deltaMode === 2) {
-        deltaLines = Math.trunc(e.deltaY * ws.visibleRows);
-      } else {
-        if (wheelPixelAccumRef.current * e.deltaY < 0) {
-          wheelPixelAccumRef.current = 0;
-        }
-        wheelPixelAccumRef.current += e.deltaY;
-        const pxPerLine = Math.max(ws.lineHeight, 33);
-        deltaLines = Math.trunc(wheelPixelAccumRef.current / pxPerLine);
-        wheelPixelAccumRef.current -= deltaLines * pxPerLine;
-      }
-      scrollByLines(deltaLines);
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [viewMode, scrollByLines]);
-
-  // Track container size (including horizontal scrollbar height changes)
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const updateHeight = () => {
-      if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
-      if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
-    };
-    updateHeight();
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(updateHeight);
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-    return undefined;
-  }, [viewMode]);
-
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (
-      !el ||
-      viewMode === 'markdown' ||
-      viewMode === 'json_tree' ||
-      viewMode === 'ignore_rules'
-    ) {
-      return;
-    }
-    if (el.clientHeight > 0 && el.clientHeight !== viewportHeight) {
-      setViewportHeight(el.clientHeight);
-    }
-  }, [lines, wrap, fontSize, viewMode, viewportHeight]);
 
   // When background indexing advances far enough to cover a restored line of a large file,
   // complete the jump automatically unless the user has already scrolled elsewhere.
@@ -2276,368 +1441,83 @@ export function TextViewer({
     richViews.mdReaderAnchor,
   ]);
 
-  const fileContextActions = useMemo<ViewerFileContextActions>(
-    () => ({
-      resourceUri: tab.uri,
-      onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
-      onRevealInFolder: () => {
-        if (onRevealUri) {
-          onRevealUri(tab.uri);
-        } else {
-          void engineClient.revealInFileManager(tab.uri);
-        }
-      },
-      onOpenWithDefaultApp: () => {
-        if (onOpenWithDefaultApp) {
-          onOpenWithDefaultApp(tab.uri);
-        } else {
-          void engineClient.openWithDefaultApp(tab.uri);
-        }
-      },
-      onCopyPath: () => {
-        const fullPath = formatResourceUriLocation(tab.uri, tab.metadata.title).fullPath;
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(fullPath).catch(() => {});
-        }
-      },
-      docId: tab.doc_id,
-    }),
-    [onOpenWithDefaultApp, onReloadTab, onRevealUri, tab.doc_id, tab.metadata.title, tab.uri],
+  const textViewId = useAppStore(
+    (s) => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`,
   );
 
-  // Layered Escape dismissibles for TextViewer overlays & bars
-  useEffect(() => {
-    if (!contextMenu) return;
-    return registerDismissible(DISMISS_PRIORITY.CONTEXT_MENU, () => {
-      setContextMenu(null);
-      return true;
-    });
-  }, [contextMenu]);
-
-  useEffect(() => {
-    if (!inspectedLine) return;
-    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setInspectedLine(null);
-      return true;
-    });
-  }, [inspectedLine]);
-
-  useEffect(() => {
-    if (!searchFilter.resultsDrawerOpen && !searchFilter.searchOpen) return;
-    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
-      if (searchFilter.resultsDrawerOpen) {
-        searchFilter.setResultsDrawerOpen(false);
-        return true;
-      }
-      if (searchFilter.searchOpen) {
-        closeSearchBarRef.current();
-        return true;
-      }
-      return false;
-    });
-  }, [searchFilter.resultsDrawerOpen, searchFilter.searchOpen, searchFilter.setResultsDrawerOpen]);
-
-  const adaptiveCapsRef = useRef({ showTail: false, showTimeline: false });
-
-  // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, Alt+Z/T/H, font zoom, source scrolling
-  useEffect(() => {
-    return registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
-      if (isPropertiesShortcut(e, ctx)) {
-        e.preventDefault();
-        setPropertiesOpen((v) => !v);
-        return true;
-      }
-      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p' && viewMode !== 'markdown') {
-        e.preventDefault();
-        shellCtrlRef.current.openPrint();
-        return true;
-      }
-      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'e' && !ctx.isEditable && !e.isComposing && onRequestEdit) {
-        e.preventDefault();
-        onRequestEdit({ line: startLine + 1, encoding: info?.encoding });
-        return true;
-      }
-      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a' && !ctx.isEditable &&
-          viewMode === 'source' && sourceActions.selectAll()) {
-        e.preventDefault();
-        return true;
-      }
-      if (ctx.mod && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        searchFilter.setSearchOpen(true);
-        window.setTimeout(() => {
-          const input = searchFilter.searchInputRef.current;
-          input?.focus();
-          input?.select();
-        }, 0);
-        return true;
-      }
-      if (e.key === 'F3' && !ctx.mod && !e.altKey) {
-        e.preventDefault();
-        handleF3StepRef.current(e.shiftKey ? -1 : 1);
-        return true;
-      }
-      if (e.altKey && e.key.toLowerCase() === 'l' && searchFilter.searchOpen) {
-        e.preventDefault();
-        altLActionRef.current();
-        return true;
-      }
-      if (ctx.mod && e.key.toLowerCase() === 'g') {
-        e.preventDefault();
-        setGotoError(null);
-        setGotoOpen((open) => !open);
-        return true;
-      }
-      const bookmarkAction = bookmarkShortcut(e, ctx.mod);
-      if (bookmarkAction) {
-        if (!bookmarkSuite.available || ctx.isEditable) return false;
-        e.preventDefault();
-        if (bookmarkAction !== 'toggle') {
-          bookmarkSuite.handleStepBookmark(bookmarkAction === 'previous' ? -1 : 1);
-        } else if (viewMode !== 'source') {
-          bookmarkSuite.handleToggleBookmark();
-        } else {
-          const activeLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
-          const visibleFocused = activeLines.find((item) => item.line_number === focusedLine?.line_number);
-          const target = visibleFocused ?? activeLines[0] ?? null;
-          if (target) {
-            bookmarkSuite.handleToggleBookmark(target);
-          }
-        }
-        return true;
-      }
-      if (
-        !gotoOpen &&
-        !bookmarkSuite.exportOpen &&
-        !ctx.isEditable
-      ) {
-        const lower = e.key.toLowerCase();
-        if (e.altKey && !ctx.mod && !e.shiftKey && lower === 'z' && viewMode === 'source') {
-          e.preventDefault();
-          progress.accept();
-          setWrap((w) => !w);
-          return true;
-        }
-        if (
-          e.altKey &&
-          !ctx.mod &&
-          !e.shiftKey &&
-          lower === 't' &&
-          viewMode === 'source' &&
-          adaptiveCapsRef.current.showTail
-        ) {
-          e.preventDefault();
-          progress.accept();
-          toggleTail();
-          return true;
-        }
-        if (
-          e.altKey &&
-          !ctx.mod &&
-          !e.shiftKey &&
-          lower === 'h' &&
-          viewMode !== 'markdown' &&
-          adaptiveCapsRef.current.showTimeline
-        ) {
-          e.preventDefault();
-          progress.accept();
-          timeline.setHistogramOpen((open) => !open);
-          return true;
-        }
-        if (isZoomInShortcut(e)) {
-          e.preventDefault();
-          const next = adjustFontSize(1);
-          emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
-          return true;
-        }
-        if (isZoomOutShortcut(e)) {
-          e.preventDefault();
-          const next = adjustFontSize(-1);
-          emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
-          return true;
-        }
-        if (isZoomResetShortcut(e)) {
-          e.preventDefault();
-          const next = resetFontSize();
-          emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
-          return true;
-        }
-      }
-      if (viewMode === 'source' && !gotoOpen && !bookmarkSuite.exportOpen && !contextMenu && !ctx.isEditable) {
-        const ws = wheelStateRef.current;
-        const noMod = !ctx.mod && !e.altKey && !e.shiftKey;
-        if (noMod && e.key === 'ArrowDown') {
-          e.preventDefault();
-          scrollByLines(1);
-          return true;
-        }
-        if (noMod && e.key === 'ArrowUp') {
-          e.preventDefault();
-          scrollByLines(-1);
-          return true;
-        }
-        if (noMod && e.key === 'PageDown') {
-          e.preventDefault();
-          scrollByLines(Math.max(1, ws.visibleRows - 2));
-          return true;
-        }
-        if (noMod && e.key === 'PageUp') {
-          e.preventDefault();
-          scrollByLines(-Math.max(1, ws.visibleRows - 2));
-          return true;
-        }
-        if (ctx.mod && e.key === 'Home') {
-          e.preventDefault();
-          scrollByLines(-ws.activeRowCount, true);
-          return true;
-        }
-        if (ctx.mod && e.key === 'End') {
-          e.preventDefault();
-          scrollByLines(ws.activeRowCount, true);
-          return true;
-        }
-      }
-      return false;
-    });
-  }, [
-    tab.doc_id,
-    searchFilter.searchOpen,
-    searchFilter.isFilterActive,
-    searchFilter.filteredLines,
-    contextMenu,
-    bookmarkSuite.exportOpen,
-    bookmarkSuite.available,
-    bookmarkSuite.bookmarks,
-    startLine,
-    gotoOpen,
-    focusedLine,
-    lines,
+  const fileContextActions = useTextShellBindings({
+    tab,
+    textViewId,
+    defaultFontSize: DEFAULT_FONT_SIZE,
+    info,
+    setInfo,
     viewMode,
-    tail.handleToggleTail,
-    timeline.setHistogramOpen,
-    scrollByLines,
+    wrap,
+    setWrap,
+    setShowWhitespace,
     adjustFontSize,
     resetFontSize,
-  ]);
-
-  // Dismiss Tools dropdown on outside mousedown or Escape
-  useEffect(() => {
-    if (!toolsMenuOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (target && toolsMenuWrapRef.current?.contains(target)) {
-        return;
-      }
-      setToolsMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onMouseDown);
-    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setToolsMenuOpen(false);
-      return true;
-    });
-    return () => {
-      window.removeEventListener('mousedown', onMouseDown);
-      unregisterDismiss();
-    };
-  }, [toolsMenuOpen]);
-
-  // Dismiss quick context menu on global click or outside mousedown
-  useEffect(() => {
-    if (!contextMenu) return;
-    const onDocClick = () => setContextMenu(null);
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (target && contextMenuRef.current?.contains(target)) {
-        return;
-      }
-      setContextMenu(null);
-    };
-    window.addEventListener('click', onDocClick);
-    window.addEventListener('mousedown', onMouseDown);
-    return () => {
-      window.removeEventListener('click', onDocClick);
-      window.removeEventListener('mousedown', onMouseDown);
-    };
-  }, [contextMenu]);
-
-  // LOG-23 slice 2: scrollbar drags fire a burst of scroll events; only
-  // record the latest position and commit once per animation frame, with
-  // a target-line hint while dragging (1px can cover several rows at the
-  // 4M virtual cap). Programmatic scrolls are filtered before coalescing.
-  scrollCommitRef.current = (scrollTop: number) => {
-    if (!info) return;
-    if (activeRowCount <= visibleRows) {
-      if (recordView) return;
-      if (searchFilter.isFilterActive) searchFilter.setFilterStartIndex(0);
-      else setStartLine(0);
-      return;
-    }
-    const prevTop = lastScrollTopRef.current;
-    lastScrollTopRef.current = scrollTop;
-    const nextRow = mapScrollTopToRow(scrollTop, maxScrollTop, maxStartLine);
-    if (nextRow !== activeStartRow) progress.accept();
-    const newestFirst = searchFilter.isFilterActive && Boolean(searchFilter.logWindow);
-    if (tail.tailEnabled && (newestFirst
-      ? scrollTop > prevTop || nextRow > 0
-      : scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
-      tail.setTailPaused(true);
-    }
-    if (recordView) {
-      if (nextRow !== activeStartRow) csv.setStart(nextRow);
-    } else if (searchFilter.isFilterActive) {
-      if (nextRow !== searchFilter.filterStartIndex) searchFilter.setFilterStartIndex(nextRow);
-    } else if (nextRow !== startLine) {
-      pendingRestoreLineRef.current = null;
-      setStartLine(nextRow);
-    }
-    setDragTargetLine(nextRow + 1);
-    if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
-    if (!scrollbarPointerDownRef.current) {
-      dragHintTimerRef.current = window.setTimeout(() => setDragTargetLine(null), 700);
-    }
-  };
-  useEffect(() => {
-    const clearDrag = () => {
-      if (!scrollbarPointerDownRef.current) return;
-      scrollbarPointerDownRef.current = false;
-      if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
-      dragHintTimerRef.current = window.setTimeout(() => setDragTargetLine(null), 700);
-    };
-    window.addEventListener('mouseup', clearDrag);
-    window.addEventListener('blur', clearDrag);
-    return () => {
-      window.removeEventListener('mouseup', clearDrag);
-      window.removeEventListener('blur', clearDrag);
-      scrollCoalescerRef.current?.cancel();
-      if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
-    };
-  }, []);
-
-  function handleScroll() {
-    if (!initializedRef.current || !info || needsScrollSyncRef.current) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    // When the last visible row is short, the horizontal bar can disappear.
-    // Chromium clamps scrollTop before ResizeObserver reports the new height.
-    // Never turn that clamp into a user drag against the old denominator.
-    if (reverseWindow && el.clientHeight > 0 && el.clientHeight !== viewportHeight) {
-      scrollCoalescerRef.current?.cancel();
-      setViewportHeight(el.clientHeight);
-      return;
-    }
-    // Native scroll events also fire when only scrollLeft changes. At the
-    // virtual-height cap, round-tripping an unchanged Y through pixels
-    // can lose the exact source row selected by a search or jump.
-    const top = el.scrollTop;
-    if (top === observedScrollTopRef.current) return;
-    observedScrollTopRef.current = top;
-    if (top === lastScrollTopRef.current) {
-      // A vertical drag returned to the committed position before the rAF.
-      scrollCoalescerRef.current?.cancel();
-      return;
-    }
-    scrollCoalescerRef.current?.push(top);
-  }
+    fontSizeRef,
+    progress,
+    startLine,
+    totalLines,
+    lines,
+    focusedLine,
+    logToolbar,
+    showTail: adaptiveCaps.showTail,
+    showTimeline: adaptiveCaps.showTimeline,
+    mdWidthMode: richViews.mdWidthMode,
+    setMdWidthMode: richViews.setMdWidthMode,
+    mdPrintRef: richViews.mdPrintRef,
+    searchOpen: searchFilter.searchOpen,
+    setSearchOpen: searchFilter.setSearchOpen,
+    searchInputRef: searchFilter.searchInputRef,
+    closeSearchBarAndReset: searchFilter.closeSearchBarAndReset,
+    resultsDrawerOpen: searchFilter.resultsDrawerOpen,
+    setResultsDrawerOpen: searchFilter.setResultsDrawerOpen,
+    isFilterActive: searchFilter.isFilterActive,
+    filteredLines: searchFilter.filteredLines,
+    enqueueSearchHitBatch: searchFilter.enqueueSearchHitBatch,
+    handleSearchCompleted: searchFilter.handleSearchCompleted,
+    tailEnabled: tail.tailEnabled,
+    toggleTail,
+    handleToggleTail: tail.handleToggleTail,
+    setHistogramOpen: timeline.setHistogramOpen,
+    bookmarkAvailable: bookmarkSuite.available,
+    bookmarkCount: bookmarkSuite.bookmarks.length,
+    handleToggleBookmark: bookmarkSuite.handleToggleBookmark,
+    handleStepBookmark: bookmarkSuite.handleStepBookmark,
+    exportOpen: bookmarkSuite.exportOpen,
+    gotoOpen,
+    setGotoOpen,
+    setGotoError,
+    setDiffPickerOpen,
+    setPropertiesOpen,
+    openTextPrintModal,
+    toolsMenuOpen,
+    setToolsMenuOpen,
+    toolsMenuWrapRef,
+    contextMenu,
+    setContextMenu,
+    contextMenuRef,
+    inspectedLine,
+    setInspectedLine,
+    sourceActions,
+    scrollByLines,
+    scrollToTailEnd,
+    pendingLogEnd,
+    latestStateRef,
+    needsScrollSyncRef,
+    handleF3StepRef,
+    altLActionRef,
+    closeSearchBarRef,
+    wheelStateRef,
+    onReloadTab,
+    onRevealUri,
+    onOpenWithDefaultApp,
+    onRequestEdit,
+    t,
+  });
 
   useEffect(() => {
     setExpandedLines({});
@@ -2720,37 +1600,6 @@ export function TextViewer({
   }, [tab.doc_id, info?.encoding, info?.file_size, searchFilter.drawerCacheEpoch,
     revealLineNumber, revealStart, revealEnd, revealOccurrence]);
 
-  const handleLoadMoreLine = useCallback(
-    async (line: TextLineSlice) => {
-      const docId = tab.doc_id;
-      const content = sourceContentIdentityRef.current;
-      const existing = expandedLinesRef.current[line.line_number];
-      const baseText = existing ? existing.text : line.text;
-      const colStart = existing ? existing.nextColStart : Array.from(baseText).length;
-      try {
-        const chunks = await engineClient.textReadLines(docId, [line.line_number], colStart, MAX_COLS);
-        if (activeDocIdRef.current !== docId || sourceContentIdentityRef.current !== content) return;
-        const nextChunk = chunks.find((c) => c.line_number === line.line_number);
-        if (!nextChunk) return;
-        const combinedText = baseText + nextChunk.text;
-        const nextOffset = colStart + Array.from(nextChunk.text).length;
-        setExpandedLines((prev) => ({
-          ...prev,
-          [line.line_number]: {
-            text: combinedText,
-            truncated: nextChunk.truncated,
-            nextColStart: nextOffset,
-            // Empty chunk that still claims truncation = column cap reached.
-            capped: nextChunk.text.length === 0 && nextChunk.truncated,
-          },
-        }));
-      } catch {
-        // Ignore transient read failures
-      }
-    },
-    [tab.doc_id],
-  );
-
   async function handleEncodingChange(nextEnc: string) {
     const action = progress.reserve();
     const docId = tab.doc_id;
@@ -2779,32 +1628,13 @@ export function TextViewer({
     setExpandedLines({});
     searchFilter.setDrawerCacheEpoch((e) => e + 1);
     if (bookmarkSuite.bookmarksRef.current.length > 0) {
-      loadBookmarks();
+      bookmarkSuite.loadBookmarks();
     }
     const handledByRichView = await richViews.reloadRichViewsOnEncodingChange(docId, updated);
     if (handledByRichView || activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;
     void loadCsvPrefix(updated, revision);
     // The viewport effect refreshes after the new encoding epoch commits.
   }
-
-  const handleToggleStackHead = useCallback((headLine: number, currentlyCollapsed: boolean) => {
-    progress.accept();
-    if (foldAllStacks) {
-      setExpandedStackHeads((prev) => {
-        const next = new Set(prev);
-        if (currentlyCollapsed) next.add(headLine);
-        else next.delete(headLine);
-        return next;
-      });
-    } else {
-      setCollapsedStackHeads((prev) => {
-        const next = new Set(prev);
-        if (currentlyCollapsed) next.delete(headLine);
-        else next.add(headLine);
-        return next;
-      });
-    }
-  }, [progress, foldAllStacks]);
 
   function handleToggleFoldAllStacks() {
     progress.accept();
@@ -3082,81 +1912,6 @@ export function TextViewer({
       info.encoding.toLowerCase() !== detectedEncoding.toLowerCase(),
   );
 
-  adaptiveCapsRef.current = {
-    showTail: adaptiveCaps.showTail,
-    showTimeline: adaptiveCaps.showTimeline,
-  };
-
-  const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
-  paletteCommandsRef.current = () => {
-    const cmds: ViewerPaletteCommand[] = bookmarkSuite.available ? Object.entries(bookmarkCommands).map(([key, cmd]) => ({
-      ...cmd, label: t(cmd.label), run: () => key === 'toggle' ? bookmarkSuite.handleToggleBookmark() : bookmarkSuite.handleStepBookmark(key === 'next' ? 1 : -1),
-    })) : [];
-    if (onRequestEdit) {
-      cmds.push({
-        id: 'text-edit',
-        label: t('editor.edit'),
-        shortcut: 'Ctrl+E',
-        keywords: 'edit modify write code',
-        run: () => onRequestEdit({ line: startLine + 1, encoding: info?.encoding }),
-      });
-    }
-    if (viewMode === 'source') {
-      cmds.push({
-        id: 'text-wrap',
-        label: wrap ? t('text_viewer.wrap_on') : t('text_viewer.wrap_off'),
-        shortcut: 'Alt+Z',
-        keywords: 'wrap line word',
-        run: () => { progress.accept(); setWrap((w) => !w); },
-      });
-      cmds.push({
-        id: 'text-toggle-whitespace',
-        label: t('text_viewer.whitespace_toggle'),
-        keywords: 'whitespace invisible space tab eol crlf lf',
-        run: () => { progress.accept(); setShowWhitespace((v) => !v); },
-      });
-      if (adaptiveCaps.showTail) {
-        cmds.push({
-          id: 'text-tail',
-          label: tail.tailEnabled ? t('text_viewer.tail_following') : t('text_viewer.tail_toggle'),
-          shortcut: 'Alt+T',
-          keywords: 'tail follow log live',
-          run: () => { progress.accept(); toggleTail(); },
-        });
-      }
-      cmds.push({
-        id: 'text-goto',
-        label: t('text_viewer.goto_toggle'),
-        shortcut: 'Ctrl+G',
-        keywords: 'goto line jump',
-        run: () => {
-          setGotoError(null);
-          setGotoOpen((open) => !open);
-        },
-      });
-      cmds.push({
-        id: 'text-diff',
-        label: t('text_viewer.diff_open'),
-        keywords: 'diff compare contrast',
-        run: () => setDiffPickerOpen(true),
-      });
-    }
-    if (viewMode !== 'markdown' && adaptiveCaps.showTimeline) {
-      cmds.push({
-        id: 'text-histogram',
-        label: t('text_viewer.histogram_toggle'),
-        shortcut: 'Alt+H',
-        keywords: 'histogram timeline chart',
-        run: () => { progress.accept(); timeline.setHistogramOpen((open) => !open); },
-      });
-    }
-    return cmds;
-  };
-
-  useEffect(() => {
-    return registerViewerCommandProvider(tab.doc_id, () => paletteCommandsRef.current());
-  }, [tab.doc_id]);
-
   const syntaxLang = useMemo<SyntaxLanguage | null>(
     () =>
       adaptiveCaps.isLogProfile
@@ -3396,77 +2151,34 @@ export function TextViewer({
         {...controlsHandlers}
       />
 
-      {searchFilter.trace && (
-        <LogTraceBar
-          key={`${tab.doc_id}:${searchFilter.trace.sourceLine}:${searchFilter.trace.key}`}
-          docId={tab.doc_id}
-          selection={searchFilter.trace}
-          summary={searchFilter.filterSummary}
-          error={searchFilter.searchError}
-          row={searchFilter.filteredLines.find((l) => l.line_number === focusedLine?.line_number)
-            ?? searchFilter.filteredLines[0]}
-          inSource={searchFilter.searchMode === 'find'}
-          onResume={searchFilter.handleSelectFilterMode}
-          onReturn={() => {
-            if (restoreRoundTrip('trace')) return;
-            const origin = searchFilter.trace?.sourceLine;
-            searchFilter.closeSearchBarAndReset();
-            if (origin !== undefined) jumpToLine(origin);
-          }}
-        />
-      )}
-      {searchFilter.logWindow && searchFilter.searchMode === 'filter' && (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
-          <button type="button" className="ov-btn-ghost min-w-0 truncate" data-testid="log-window-active"
-            onClick={() => handleLogWindow(null)}>
-            <span className="inline-flex items-center gap-1">{t(logWindowLabel(searchFilter.logWindow).key, logWindowLabel(searchFilter.logWindow).params)} <IconClose size={10} /></span>
-          </button>
-          <span>{t(searchFilter.logWindow.scope === 'file' ? 'text_viewer.recent_scope_file' : 'text_viewer.recent_scope_current')} · {t('text_viewer.reverse_hint')}</span>
-          {!searchFilter.resultsStale && searchFilter.filterSummary?.resolved_recent_range && (
-            <span className="min-w-0 break-words" data-testid="log-window-relative-range">
-              {isClockRecentRange(searchFilter.filterSummary.resolved_recent_range, searchFilter.filterSummary.partial)
-                ? t('text_viewer.recent_clock_uncertain', {
-                    start: formatClockTimestamp(searchFilter.filterSummary.resolved_recent_range[0]),
-                    end: formatClockTimestamp(searchFilter.filterSummary.resolved_recent_range[1]),
-                  })
-                : t('text_viewer.recent_interval', {
-                    start: formatWindowTimestamp(searchFilter.filterSummary.resolved_recent_range[0], true),
-                    end: formatWindowTimestamp(searchFilter.filterSummary.resolved_recent_range[1], true),
-                  })}
-            </span>
-          )}
-          {!searchFilter.resultsStale && (searchFilter.logWindow.durationMs || searchFilter.logWindow.minutes) &&
-            searchFilter.filterSummary?.partial && !searchFilter.filterSummary.scanning &&
-            !searchFilter.filterSummary.resolved_recent_range && (
-              <span role="status">{t('text_viewer.recent_timestamp_unknown')}</span>
-            )}
-        </div>
-      )}
-      {bookmarkReturnVisible && !searchFilter.isFilterActive && (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
-          <button
-            type="button"
-            className="ov-btn-ghost min-w-0 truncate"
-            data-testid="return-to-filter"
-            onClick={() => {
-              if (!restoreRoundTrip('bookmark')) setBookmarkReturnVisible(false);
-            }}
-          >
-            {t('text_viewer.return_to_filter')}
-          </button>
-          <button
-            type="button"
-            className="ov-btn-ghost shrink-0"
-            data-testid="return-to-filter-dismiss"
-            onClick={() => {
-              if (roundTripRef.current?.kind === 'bookmark') roundTripRef.current = null;
-              setBookmarkReturnVisible(false);
-            }}
-          >
-            <IconClose size={11} />
-          </button>
-        </div>
-      )}
+      <TextViewerTopBanners
+        docId={tab.doc_id}
+        trace={searchFilter.trace}
+        filterSummary={searchFilter.filterSummary}
+        searchError={searchFilter.searchError}
+        filteredLines={searchFilter.filteredLines}
+        focusedLineNumber={focusedLine?.line_number ?? null}
+        searchMode={searchFilter.searchMode}
+        logWindow={searchFilter.logWindow}
+        resultsStale={searchFilter.resultsStale}
+        isFilterActive={searchFilter.isFilterActive}
+        bookmarkReturnVisible={bookmarkReturnVisible}
+        onResumeTrace={searchFilter.handleSelectFilterMode}
+        onReturnFromTrace={() => {
+          if (restoreRoundTrip('trace')) return;
+          const origin = searchFilter.trace?.sourceLine;
+          searchFilter.closeSearchBarAndReset();
+          if (origin !== undefined) jumpToLine(origin);
+        }}
+        onClearLogWindow={() => handleLogWindow(null)}
+        onReturnToFilter={() => {
+          if (!restoreRoundTrip('bookmark')) setBookmarkReturnVisible(false);
+        }}
+        onDismissBookmarkReturn={() => {
+          if (roundTripRef.current?.kind === 'bookmark') roundTripRef.current = null;
+          setBookmarkReturnVisible(false);
+        }}
+      />
       {/* Streaming Search & Filter Bar + Multi-Term Chips */}
       <TextSearchFilterBar
         searchOpen={searchFilter.searchOpen}
@@ -3584,46 +2296,15 @@ export function TextViewer({
         />
       )}
 
-      {sourceLocating && (
-        <div
-          role="status"
-          data-testid={preview?.length ? 'viewport-approximate' : 'viewport-locating'}
-          className="min-w-0 shrink-0 wrap-anywhere border-b border-[var(--ov-border)] px-3 py-1 text-xs"
-        >
-          {t(
-            preview?.length
-              ? 'text_viewer.approximate_rows'
-              : 'text_viewer.locating_line',
-            { line: new Intl.NumberFormat(i18n.language).format(startLine + 1) },
-          )}
-        </div>
-      )}
-      {incompleteGzip && (
-        <div role="status" data-testid="gzip-incomplete" className="min-w-0 shrink-0 wrap-anywhere border-b border-[var(--ov-border)] px-3 py-1 text-xs">
-          {t('text_viewer.gzip_incomplete', { reason: incompleteGzip })}
-        </div>
-      )}
-      {sourceCopyError && <div role="alert" data-testid="source-copy-error" className="min-w-0 shrink-0 wrap-anywhere px-3 py-1 text-xs">
-        {sourceCopyError === 'too_large'
-          ? t('text_viewer.copy_too_large', { limit: MAX_SOURCE_COPY_BYTES / (1024 * 1024) })
-          : t('office_viewer.copy_failed')}
-      </div>}
-      {/* Tail Truncation / Rotation Notice */}
-      {tail.tailNotice && (
-        <div
-          data-testid="tail-event-notice"
-          className="flex items-center justify-between gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1 text-xs text-[var(--ov-fg)]"
-        >
-          <span>{tail.tailNotice}</span>
-          <button
-            type="button"
-            onClick={() => tail.setTailNotice(null)}
-            className="ov-btn-ghost text-[11px]"
-          >
-            <IconClose size={11} />
-          </button>
-        </div>
-      )}
+      <TextViewerStatusBanners
+        sourceLocating={sourceLocating}
+        hasPreview={Boolean(preview?.length)}
+        startLine={startLine}
+        incompleteGzip={incompleteGzip}
+        sourceCopyError={sourceCopyError}
+        tailNotice={tail.tailNotice}
+        onDismissTailNotice={() => tail.setTailNotice(null)}
+      />
 
       {/* Main Content Area + Shared Bookmarks Panel */}
       <StructuredBookmarks.Provider value={bookmarkSuite.setSurface}>
@@ -3695,320 +2376,104 @@ export function TextViewer({
             fileActions={fileContextActions}
           />
         ) : (
-          <div
-            data-testid="text-source-row"
-            data-side={tocSide}
-            data-open={viewMode === 'source' && richViews.codeOutlineOpen}
-            className="ov-md-stage relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
-          >
-            {showCodeOutlineBtn && viewMode === 'source' && (
-              <button
-                ref={outlineToggleRef}
-                type="button"
-                data-testid="code-outline-toggle-btn"
-                className="ov-md-toc-handle"
-                aria-expanded={richViews.codeOutlineOpen}
-                aria-label={t(
-                  outlineVariant === 'plain'
-                    ? 'text_viewer.plain_outline_title'
-                    : 'text_viewer.code_outline_title',
-                )}
-                title={t(
-                  outlineVariant === 'plain'
-                    ? 'text_viewer.plain_outline_title'
-                    : 'text_viewer.code_outline_title',
-                )}
-                onClick={() => void richViews.handleToggleCodeOutline()}
-              >
-                {(tocSide === 'left') !== richViews.codeOutlineOpen ? (
-                  <IconChevronRight />
-                ) : (
-                  <IconChevronLeft />
-                )}
-              </button>
-            )}
-            <div
-              ref={scrollRef}
-              tabIndex={-1}
-              onScroll={handleScroll}
-              onMouseDown={(event) => {
-                if (event.button !== 0) return;
-                const el = event.currentTarget;
-                const trackWidth = el.offsetWidth - el.clientWidth;
-                if (trackWidth <= 0) return;
-                const rect = el.getBoundingClientRect();
-                const isRtl = getComputedStyle(el).direction === 'rtl';
-                const onVerticalTrack = isRtl
-                  ? event.clientX <= rect.left + trackWidth
-                  : event.clientX >= rect.left + el.clientWidth;
-                if (onVerticalTrack) scrollbarPointerDownRef.current = true;
-              }}
-              onKeyDown={event => {
-                if (event.target !== event.currentTarget || viewMode !== 'source' ||
-                    !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;
-                const row = event.currentTarget.querySelector<HTMLElement>(`[data-testid="log-line-${focusedLine?.line_number}"]`)
-                  ?? event.currentTarget.querySelector<HTMLElement>('[data-testid^="log-line-"]');
-                if (!row) return;
-                event.preventDefault();
-                const rect = row.getBoundingClientRect();
-                row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
-                  clientX: rect.x + 16, clientY: rect.y + rect.height / 2 }));
-              }}
-              onCopy={(event) => {
-                if (event.defaultPrevented || viewMode !== 'source' || !adaptiveCaps.isLogProfile ||
-                    sourceLocating || logFixedPrefix.mode === 'off') return;
-                const copied = readFixedLogCopy(event.currentTarget);
-                if (copied === null) return;
-                event.preventDefault();
-                event.clipboardData.setData('text/plain', copied);
-              }}
-              onMouseUp={(event) => {
-                if (viewMode !== 'source') return;
-                const selection = readSourceSelection(event.currentTarget);
-                const text = selection && selection.start.row === selection.end.row &&
-                  selection.end.offset - selection.start.offset <= 2048
-                  ? document.getSelection()?.toString().trim() ?? '' : '';
-                const word = /^[A-Za-z_$][A-Za-z0-9_$]{1,63}$/.test(text) ? text : '';
-                if (word !== selectedWord) {
-                  pendingWordSelection.current = selection;
-                  setSelectedWord(word);
-                }
-              }}
-              data-testid="text-virtual-scroller"
-              data-hide-numbers={!showLineNumbers || undefined}
-              className="ov-text-mono relative min-h-0 flex-1 overflow-auto outline-none"
-              style={{ fontSize: `${fontSize}px`, lineHeight: `${lineHeight}px` }}
-            >
-              <div
-                style={{
-                  ...(needsVirtualScroll
-                    ? { height: `${totalVirtualHeight}px` }
-                    : { minHeight: `${totalVirtualHeight}px` }),
-                  minWidth: '100%',
-                }}
-              >
-                <div
-                  data-testid="text-viewport-layer"
-                  style={{
-                    position: 'sticky',
-                    top: 0,
-                    ...(needsVirtualScroll
-                      ? { height: `${viewportHeight}px`, overflowY: 'clip' as const }
-                      : undefined),
-                    width: wrap ? '100%' : 'max-content',
-                    minWidth: '100%',
-                  }}
-                >
-                  {viewMode === 'csv_table' ? (
-                    <CsvTableView key={`${tab.doc_id}:${info?.encoding}:${csvDelimiter}`}
-                      bookmarkScroller={scrollRef}
-                      locateBookmark={csv.locate}
-                      records={csv.page ?? {header:null,rows:[]}}
-                      headerMatches={csv.page?.header_matches}
-                      partial={csv.failed || csv.page?.partial}
-                      skippedOversizedRecords={csv.page?.skipped_oversized_records ?? 0}
-                      totalLines={csv.page?.total_records ?? 0}
-                      hasHeader={csv.hasHeader}
-                      onHasHeaderChange={(next) => {needsScrollSyncRef.current=true;csv.changeHasHeader(next);}}
-                      sortState={csv.sort}
-                      onSortChange={(next) => {needsScrollSyncRef.current=true;csv.changeSort(next);}}
-                      sortStatus={csv.page?.sort_status ?? 'none'}
-                      collation={csv.page?.collation ?? null}
-                      externalColStats={csv.page?.col_stats ?? null}
-                      statsStatus={csv.page?.stats_status ?? 'none'}
-                      onSelectStatsCol={csv.setStatsCol}
-                      numberFormat={csv.numberFormat}
-                      onNumberFormatChange={(next) => {
-                        // Only a sorted table starts over; otherwise the rows stay where they are.
-                        if (csv.sort) needsScrollSyncRef.current = true;
-                        csv.changeNumberFormat(next);
-                      }}
-                      filterQuery={csv.filter}
-                      onFilterQueryChange={(value) => {needsScrollSyncRef.current=true;csv.changeFilter(value);}}
-                      filterPending={!csv.page?.complete}
-                      externalMatchedLines={csv.page?.matched_records ?? 0}
-                      viewportWidth={viewportWidth}
-                    />
-                  ) : sourceLocating ? (
-                    <div className="min-w-0 select-none px-3" inert>
-                      {preview?.map((text, i) => (
-                        <div key={i} data-testid={`log-line-${startLine + i}`}
-                          className={wrap ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre'}
-                          style={{ minBlockSize: lineHeight }}>{text}</div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div
-                      data-testid="text-viewport-offset"
-                      data-offset-px={
-                        wrap && wrapSubline && wrapSubline.row === activeStartRow
-                          ? wrapSubline.offsetPx
-                          : 0
-                      }
-                      style={
-                        wrap && wrapSubline && wrapSubline.row === activeStartRow &&
-                        wrapSubline.offsetPx > 0
-                          ? { transform: `translateY(-${wrapSubline.offsetPx}px)` }
-                          : undefined
-                      }
-                    >
-                    <TextLineViewport
-                      key={`${tab.doc_id}:${info?.encoding}`}
-                      displayRows={displayRows}
-                      isFilterActive={searchFilter.isFilterActive}
-                      filterSummary={searchFilter.filterSummary}
-                      activeHitLine={searchFilter.activeHitLine}
-                      activeHit={searchFilter.activeHit}
-                      focusedLineNumber={focusedLine?.line_number ?? null}
-                      adaptiveCaps={adaptiveCaps}
-                      syntaxLang={syntaxLang}
-                      selectedWord={selectedWord}
-                      csvDelimiter={info?.is_csv ? csvDelimiter : undefined}
-                      searchOpen={searchFilter.searchOpen}
-                      searchQuery={searchFilter.searchQuery}
-                      includeChips={searchFilter.includeChips}
-                      caseSensitive={searchFilter.caseSensitive}
-                      useRegex={searchFilter.useRegex}
-                      highlightRules={effectiveHighlightRules}
-                      expandedContexts={searchFilter.expandedContexts}
-                      contextTotalLines={totalLines}
-                      contextIndexingComplete={info?.indexing_complete}
-                      contextMaxHeight={Math.max(lineHeight, Math.floor(viewportHeight * 0.45))}
-                      contextMaxWidth={viewportWidth > 0 ? viewportWidth : undefined}
-                      contextControlsDisabled={searchFilter.resultsStale}
-                      expandedLines={expandedLines}
-                      bookmarks={bookmarkSuite.bookmarks}
-                      wrap={wrap}
-                      logFixedPrefix={logFixedPrefix}
-                      viewportWidth={viewportWidth}
-                      fontSize={fontSize}
-                      showWhitespace={showWhitespace}
-                      lineEnding={info?.line_ending}
-                      onFocusLine={setFocusedLine}
-                      onInspectLine={openInspector}
-                      onLoadMoreLine={stableLoadMoreLine}
-                      onOpenContextMenu={openLineMenu}
-                      onToggleBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
-                      onToggleStackHead={handleToggleStackHead}
-                      onToggleContext={stableToggleContext}
-                      onMoreContext={stableMoreContext}
-                      onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
-                      onClearAllFilters={searchFilter.handleClearAllFilters}
-                    />
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {dragTargetLine !== null && (
-                <div
-                  data-testid="scroll-drag-target"
-                  role="status"
-                  className="ov-popover fixed end-6 top-24 z-30 rounded-full px-3 py-1 text-xs"
-                >
-                  <span className="ov-num font-mono">
-                    {t('text_viewer.drag_target_line', { line: dragTargetLine })}
-                  </span>
-                </div>
-              )}
-
-              {/* Smart Tail Auto-Paused Floating Resume Banner */}
-              {tail.tailEnabled && tail.tailPaused && (
-                <div
-                  data-testid="tail-paused-banner"
-                  className="ov-popover fixed end-6 bottom-9 z-30 flex items-center gap-2 rounded-full px-3 py-1 text-xs"
-                >
-                  <span>{t('text_viewer.tail_paused')}</span>
-                  {tail.pendingTailLines > 0 && (
-                    <span className="ov-num font-mono text-[11px] font-semibold">
-                      {t('text_viewer.tail_new_lines', { count: tail.pendingTailLines })} ·{' '}
-                      {tail.countIncomplete && '≥'}{t('text_viewer.tail_errors', { count: tail.pendingErrors })}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="tail-resume-btn"
-                    onClick={() => { searchFilter.cancelWindowAnchor(); tail.handleResumeTail(); }}
-                    className="rounded-full bg-[var(--ov-fg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ov-bg)] hover:opacity-85"
-                  >
-                    {t('text_viewer.tail_resume')}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {viewMode === 'source' &&
-              !searchFilter.isFilterActive &&
-              (adaptiveCaps.showLogMinimap || searchHitLines.length > 0) && (
-                <LogMinimapRuler
-                  minimap={timeline.minimap}
-                  currentStartLine={startLine}
-                  visibleRows={visibleRows}
-                  totalLines={totalLines}
-                  searchHitLines={searchHitLines}
-                  activeHitLine={searchFilter.activeHitLine}
-                  onJumpRatio={timeline.handleMinimapJumpRatio}
-                />
-              )}
-
-            {viewMode === 'source' && richViews.codeOutlineOpen && (
-              <CodeOutlinePanel
-                panelRef={outlinePanelRef}
-                variant={outlineVariant}
-                items={codeOutline?.items ?? []}
-                truncated={codeOutline?.truncated ?? false}
-                status={codeOutlineStatus}
-                activeLine={focusedLine?.line_number ?? startLine}
-                onJumpLine={(lineNum) => {
-                  setFocusedLine({
-                    line_number: lineNum,
-                    byte_offset: 0,
-                    text: '',
-                    truncated: false,
-                    total_line_bytes: 0,
-                  });
-                  jumpToLine(lineNum);
-                  // Narrow stage: the panel floats over the text, so a jump
-                  // collapses it and hands focus back to the toggle handle.
-                  if (
-                    outlinePanelRef.current &&
-                    window.getComputedStyle(outlinePanelRef.current).position === 'absolute'
-                  ) {
-                    closeCodeOutline();
-                  }
-                }}
-                onClose={closeCodeOutline}
-              />
-            )}
-
-            {inspectedLine && !inspectorRow && (
-              <aside className="flex w-80 shrink-0 flex-col border-s border-[var(--ov-border)] bg-[var(--ov-chrome)] p-2 text-xs">
-                <button type="button" className="ov-btn-ghost self-end" onClick={() => setInspectedLine(null)}
-                  aria-label={t('text_viewer.inspector_close')}><IconClose size={12} /></button>
-                <span role="status">{t('text_viewer.inspector_loading_full')}</span>
-              </aside>
-            )}
-            {inspectedLine && inspectorRow && (
-              <LogInspectorDrawer
-                key={`${tab.doc_id}:${searchFilter.drawerCacheEpoch}:${inspectorRow.line_number}:${inspectorRow.byte_offset}`}
-                docId={tab.doc_id}
-                line={inspectorRow}
-                sourceTitle={tab.metadata.title}
-                sourceUri={tab.uri}
-                onClose={() => setInspectedLine(null)}
-                onTrace={(selection) => {
-                  pendingLogEnd.current = null;
-                  captureRoundTrip('trace');
-                  if (tail.tailEnabled) tail.handleToggleTail();
-                  setInspectedLine(null);
-                  searchFilter.startTrace(selection);
-                }}
-                onIncludeField={(token, structured) => searchFilter.handleQuickFilter('include', token, structured)}
-                onExcludeField={(token, structured) => searchFilter.handleQuickFilter('exclude', token, structured)}
-                onHighlightField={searchFilter.handleAddHighlightRule}
-              />
-            )}
-          </div>
+          <TextSourceStage
+            docId={tab.doc_id}
+            title={tab.metadata.title}
+            uri={tab.uri}
+            tocSide={tocSide}
+            viewMode={viewMode}
+            info={info}
+            encoding={info?.encoding ?? ''}
+            csvDelimiter={csvDelimiter}
+            csv={csv}
+            scrollRef={scrollRef}
+            needsScrollSyncRef={needsScrollSyncRef}
+            scrollbarPointerDownRef={scrollbarPointerDownRef}
+            pendingWordSelection={pendingWordSelection}
+            pendingLogEnd={pendingLogEnd}
+            outlineToggleRef={outlineToggleRef}
+            outlinePanelRef={outlinePanelRef}
+            showCodeOutlineBtn={showCodeOutlineBtn}
+            codeOutlineOpen={richViews.codeOutlineOpen}
+            outlineVariant={outlineVariant}
+            codeOutlineItems={codeOutline?.items ?? []}
+            codeOutlineTruncated={codeOutline?.truncated ?? false}
+            codeOutlineStatus={codeOutlineStatus}
+            onToggleCodeOutline={richViews.handleToggleCodeOutline}
+            onCloseCodeOutline={closeCodeOutline}
+            showLineNumbers={showLineNumbers}
+            wrap={wrap}
+            logFixedPrefix={logFixedPrefix}
+            showWhitespace={showWhitespace}
+            fontSize={fontSize}
+            lineHeight={lineHeight}
+            viewportHeight={viewportHeight}
+            viewportWidth={viewportWidth}
+            needsVirtualScroll={needsVirtualScroll}
+            totalVirtualHeight={totalVirtualHeight}
+            activeStartRow={activeStartRow}
+            startLine={startLine}
+            visibleRows={visibleRows}
+            totalLines={totalLines}
+            sourceLocating={sourceLocating}
+            preview={preview}
+            wrapSubline={wrapSubline}
+            displayRows={displayRows}
+            isFilterActive={searchFilter.isFilterActive}
+            filterSummary={searchFilter.filterSummary}
+            activeHitLine={searchFilter.activeHitLine}
+            activeHit={searchFilter.activeHit ?? null}
+            searchHitLines={searchHitLines}
+            focusedLine={focusedLine}
+            setFocusedLine={setFocusedLine}
+            adaptiveCaps={adaptiveCaps}
+            syntaxLang={syntaxLang}
+            selectedWord={selectedWord}
+            setSelectedWord={setSelectedWord}
+            searchOpen={searchFilter.searchOpen}
+            searchQuery={searchFilter.searchQuery}
+            includeChips={searchFilter.includeChips}
+            caseSensitive={searchFilter.caseSensitive}
+            useRegex={searchFilter.useRegex}
+            effectiveHighlightRules={effectiveHighlightRules}
+            expandedContexts={searchFilter.expandedContexts}
+            resultsStale={searchFilter.resultsStale}
+            expandedLines={expandedLines}
+            bookmarks={bookmarkSuite.bookmarks}
+            bookmarksAvailable={bookmarkSuite.available}
+            dragTargetLine={dragTargetLine}
+            tailEnabled={tail.tailEnabled}
+            tailPaused={tail.tailPaused}
+            pendingTailLines={tail.pendingTailLines}
+            pendingErrors={tail.pendingErrors}
+            countIncomplete={tail.countIncomplete}
+            minimap={timeline.minimap}
+            drawerCacheEpoch={searchFilter.drawerCacheEpoch}
+            inspectedLine={inspectedLine}
+            inspectorRow={inspectorRow}
+            onScroll={handleScroll}
+            onJumpToLine={jumpToLine}
+            onInspectLine={openInspector}
+            onLoadMoreLine={stableLoadMoreLine}
+            onOpenContextMenu={openLineMenu}
+            onToggleBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
+            onToggleStackHead={handleToggleStackHead}
+            onToggleContext={stableToggleContext}
+            onMoreContext={stableMoreContext}
+            onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
+            onClearAllFilters={searchFilter.handleClearAllFilters}
+            onCancelWindowAnchor={searchFilter.cancelWindowAnchor}
+            onResumeTail={tail.handleResumeTail}
+            onMinimapJumpRatio={timeline.handleMinimapJumpRatio}
+            onCloseInspector={() => setInspectedLine(null)}
+            onCaptureTraceRoundTrip={() => captureRoundTrip('trace')}
+            onToggleTailForTrace={() => {
+              if (tail.tailEnabled) tail.handleToggleTail();
+            }}
+            onStartTrace={searchFilter.startTrace}
+            onQuickFilter={searchFilter.handleQuickFilter}
+            onHighlightField={searchFilter.handleAddHighlightRule}
+          />
         )}
 
         {bookmarkSuite.bookmarksOpen && (
@@ -4085,126 +2550,75 @@ export function TextViewer({
         onClose={() => searchFilter.setResultsDrawerOpen(false)}
       />
 
-      {/* Selection / Line Right-Click Quick Context Menu */}
-      <TextContextMenu
-        key={contextMenu?.line.line_number}
-        menu={contextMenu}
-        menuRef={contextMenuRef}
-        log={logToolbar}
+      <TextViewerModals
+        tab={tab}
+        info={info}
+        totalLines={totalLines}
+        isIndexingComplete={isIndexingComplete}
+        lines={lines}
+        contextMenu={contextMenu}
+        contextMenuRef={contextMenuRef}
+        logToolbar={logToolbar}
         wrap={wrap}
-        showNumbers={showLineNumbers}
-        onToggleNumbers={searchFilter.isFilterActive ? undefined : () => setShowLineNumbers(v => !v)}
-        onToggleWrap={() => { progress.accept(); setWrap(w => !w); }}
-        onFind={handleFindText}
-        onBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
-        onSelectAll={sourceSelectable && totalLines > 0 && !incompleteGzip ? sourceActions.selectAll : undefined}
+        showLineNumbers={showLineNumbers}
+        isFilterActive={searchFilter.isFilterActive}
+        sourceSelectable={sourceSelectable}
+        incompleteGzip={incompleteGzip}
+        bookmarks={bookmarkSuite.bookmarks}
+        bookmarksAvailable={bookmarkSuite.available}
+        filteredMatchedLines={searchFilter.filterSummary?.matched_lines}
+        filteredScopePartial={Boolean(
+          searchFilter.filterSummary?.scanning ||
+            searchFilter.filterSummary?.partial ||
+            searchFilter.filterSummary?.truncated,
+        )}
+        filteredStale={searchFilter.searchMode === 'filter' && searchFilter.resultsStale}
+        filterPreviewVersion={bookmarkSuite.filterPreviewVersion}
+        bookmarkPreviewVersion={bookmarkSuite.bookmarkPreviewVersion}
+        bookmarksNeedReview={bookmarkSuite.needsReviewCount}
+        exportOpen={bookmarkSuite.exportOpen}
+        exportStatusMsg={bookmarkSuite.exportStatusMsg}
+        diffPickerOpen={diffPickerOpen}
+        diffTabTargets={diffTabTargets}
+        gotoOpen={gotoOpen}
+        gotoError={gotoError}
+        propertiesOpen={propertiesOpen}
+        printOpen={printOpen}
+        printSelectedText={printSelectedText}
+        fileContextActions={fileContextActions}
+        onToggleLineNumbers={
+          searchFilter.isFilterActive ? undefined : () => setShowLineNumbers((v) => !v)
+        }
+        onToggleWrap={() => {
+          progress.accept();
+          setWrap((w) => !w);
+        }}
+        onFindText={handleFindText}
+        onToggleBookmark={bookmarkSuite.handleToggleBookmark}
+        onSelectAll={sourceActions.selectAll}
         onCopySelection={sourceActions.copy}
         onHighlightSelection={searchFilter.handleAddHighlightRule}
         onQuickFilter={searchFilter.handleQuickFilter}
         onInspectLine={openInspector}
-        onExcerptToCanvas={(txt, line) => {
-          const clean = txt.slice(0, 2000);
-          if (!clean.trim()) return;
-          const selection = contextMenu?.selection;
-          const point = (end: NonNullable<typeof selection>['start']) => {
-            const row = lines.find((r) => r.line_number === Number(end.row.dataset.sourceContent));
-            if (!row || row.text !== end.row.textContent) return null;
-            const bytes = lineByteRange(row, info?.encoding ?? '', end.offset, end.offset);
-            return bytes && { line: row.line_number, byte: bytes.start_byte };
-          };
-          const start = selection && point(selection.start);
-          const end = selection && point(selection.end);
-          const at = line.text.indexOf(txt);
-          const range = start && end && end.byte > start.byte
-            ? { start_byte: start.byte, end_byte: end.byte }
-            : lineByteRange(line, info?.encoding ?? '', at, at + txt.length);
-          const line0 = start?.line ?? line.line_number;
-          sendExcerpt(clean, line0,
-            range ? { kind: 'text_byte_range', ...range, line_hint: line0 } : textLineAnchor(line0));
+        onSendExcerpt={sendExcerpt}
+        onCloseContextMenu={() => setContextMenu(null)}
+        onPickDiffTab={(target) => {
+          setDiffPickerOpen(false);
+          setDiffTarget(target);
         }}
-        fileActions={fileContextActions}
-        onClose={() => setContextMenu(null)}
-      />
-
-      {diffPickerOpen && (
-        <TextDiffPicker
-          tabs={diffTabTargets}
-          onPick={(target) => {
-            setDiffPickerOpen(false);
-            setDiffTarget(target);
-          }}
-          onPickFile={() => void pickDiffFile()}
-          onClose={() => setDiffPickerOpen(false)}
-        />
-      )}
-
-      <GoToDialog
-        open={gotoOpen}
-        error={gotoError}
-        onSubmit={(q) => void handleGoToSubmit(q)}
-        onClose={() => {
+        onPickDiffFile={() => void pickDiffFile()}
+        onCloseDiffPicker={() => setDiffPickerOpen(false)}
+        onSubmitGoTo={(q) => void handleGoToSubmit(q)}
+        onCloseGoTo={() => {
           setGotoOpen(false);
           setGotoError(null);
         }}
-      />
-
-      <ExportExcerptDialog
-        open={bookmarkSuite.exportOpen}
-        defaultSource={
-          bookmarkSuite.bookmarks.length > 0 && !searchFilter.isFilterActive
-            ? 'bookmarks'
-            : 'filtered'
-        }
-        bookmarkCount={bookmarkSuite.bookmarks.length}
-        bookmarkLines={bookmarkSuite.bookmarks.map((b) => b.lineNumber)}
-        bookmarksStale={bookmarkSuite.bookmarks.some((b) => b.stale)}
-        bookmarksNeedReview={bookmarkSuite.needsReviewCount}
-        totalLines={totalLines}
-        indexingComplete={isIndexingComplete}
-        isFilterActive={searchFilter.isFilterActive}
-        filteredLineCount={searchFilter.filterSummary?.matched_lines}
-        filteredScopePartial={Boolean(searchFilter.filterSummary?.scanning || searchFilter.filterSummary?.partial || searchFilter.filterSummary?.truncated)}
-        filterPreviewVersion={bookmarkSuite.filterPreviewVersion}
-        bookmarkPreviewVersion={bookmarkSuite.bookmarkPreviewVersion}
-        onPreview={bookmarkSuite.handlePreviewExcerpt}
-        bookmarkSpanRange={
-          bookmarkSuite.bookmarks.length >= 2
-            ? `#${bookmarkSuite.bookmarks[0].lineNumber + 1} ~ #${bookmarkSuite.bookmarks[bookmarkSuite.bookmarks.length - 1].lineNumber + 1}`
-            : null
-        }
-        bookmarkSpanLines={
-          bookmarkSuite.bookmarks.length >= 2
-            ? bookmarkSuite.bookmarks[bookmarkSuite.bookmarks.length - 1].lineNumber -
-              bookmarkSuite.bookmarks[0].lineNumber +
-              1
-            : 0
-        }
-        statusMessage={bookmarkSuite.exportStatusMsg}
-        filteredStale={searchFilter.searchMode === 'filter' && searchFilter.resultsStale}
-        onCopy={(req) => void bookmarkSuite.handleCopyExcerpt(req)}
-        onSave={(req) => void bookmarkSuite.handleSaveExcerpt(req)}
-        onClose={() => bookmarkSuite.setExportOpen(false)}
-      />
-
-      <DocumentPropertiesModal
-        open={propertiesOpen}
-        tab={tab}
-        encoding={info?.encoding ?? null}
-        extraRows={
-          info?.total_lines !== undefined
-            ? [{ label: t('properties.extra_lines'), value: info.total_lines.toLocaleString() }]
-            : []
-        }
-        onClose={() => setPropertiesOpen(false)}
-      />
-
-      <TextPrintModal
-        open={printOpen}
-        onClose={() => setPrintOpen(false)}
-        docId={tab.doc_id}
-        title={tab.metadata.title}
-        totalLines={totalLines}
-        selectedText={printSelectedText}
+        onPreviewExcerpt={bookmarkSuite.handlePreviewExcerpt}
+        onCopyExcerpt={bookmarkSuite.handleCopyExcerpt}
+        onSaveExcerpt={bookmarkSuite.handleSaveExcerpt}
+        onCloseExport={() => bookmarkSuite.setExportOpen(false)}
+        onCloseProperties={() => setPropertiesOpen(false)}
+        onClosePrint={() => setPrintOpen(false)}
       />
     </div>
   );
