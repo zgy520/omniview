@@ -1589,6 +1589,14 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-image-pdf-decomposition"></a>
+## P2-86 · 图片与 PDF 查看器模块化拆分（零行为变更）
+
+对应[自测记录](phase2-roadmap.md#phase2-image-pdf-decomposition)（已完成自动化自测与隔离 Release WebView2 冒烟，未打标签、未发布；待用户集中验收签收）。
+
+- [ ] **图片查看器拆分后回归**：打开长图、多帧动图/TIFF、含 EXIF 照片与 SVG，分别验证工具栏旋转/翻转/像素网格/测距/吸管/幻灯片、滚轮缩放与拖拽/惯性、`Ctrl+C` 复制、`I` 展开直方图与 EXIF 边栏、上下文菜单及分屏同图对比（关闭联动后两侧独立缩放），确认全部交互与拆分前一致，无横向溢出。
+- [ ] **PDF 查看器拆分后回归**：打开多页含目录、链接与签名信息的 PDF，分别验证 `Ctrl+F`/`F3` 搜索、滚动条高亮标记与侧栏各面板、视图菜单（连续/跨页/封面/纸张色调/去白边）、区块复制、标尺导读、`Ctrl+G` 跳转、`Ctrl+P` 打印、属性/签名弹窗、右键菜单、悬停链接预览卡片、`F5` 全屏演示及双开分屏，确认全部交互与拆分前一致，无横向溢出。
+
 <a id="phase2-zoom-fit-capability"></a>
 ## P2-85 · CAP-03 跨格式缩放与适配能力独立化（按 `viewId` 路由）
 

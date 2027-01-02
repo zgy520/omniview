@@ -1,4 +1,3 @@
-import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
 import { consumePendingViewerJump, subscribeViewerJump, type ViewerJump } from '../utils/viewerJumpBus';
 import { contributeContextMenuItems } from '../utils/contextMenuContributions';
 import {
@@ -8,31 +7,28 @@ import {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent as ReactClipboardEvent,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
 import { useTranslation } from 'react-i18next';
 import { IconChevronLeft, IconChevronRight } from './Icons';
-import { PdfGoToPagePopover } from './pdf/PdfGoToPagePopover';
-import { PdfLinkPeekCard } from './pdf/PdfLinkPeekCard';
 import { PdfPageSurface, type PdfSurfaceHighlightRect } from './pdf/PdfPageSurface';
 import { PdfPasswordGate } from './pdf/PdfPasswordGate';
 import { PdfPluginInstallCard } from './pdf/PdfPluginInstallCard';
-import { PdfPresentationOverlay } from './pdf/PdfPresentationOverlay';
 import { PdfPageOverview } from './pdf/PdfPageOverview';
-import { PdfPropertiesModal } from './pdf/PdfPropertiesModal';
-import { PdfReadingGuideOverlay } from './pdf/PdfReadingGuideOverlay';
-import { PdfSearchBar } from './pdf/PdfSearchBar';
-import {
-  PdfSelectionContextMenu,
-  type PdfSelectionMenuState,
-} from './pdf/PdfSelectionContextMenu';
+import type { PdfSelectionMenuState } from './pdf/PdfSelectionContextMenu';
 import { PdfSidebarPanel, findActiveOutlineIndex } from './pdf/PdfSidebarPanel';
 import { PdfSplitPane } from './pdf/PdfSplitPane';
+import {
+  PdfSearchTrackMarkers,
+  PdfStageFloatingOverlays,
+  PdfViewerModalsAndFeedback,
+} from './pdf/PdfStageOverlays';
 import { usePdfBookmarks } from './pdf/usePdfBookmarks';
-import { addBookmarkCommand, isAddBookmarkShortcut } from '../viewers/bookmarkCapability';
+import { usePdfDocumentLoader } from './pdf/usePdfDocumentLoader';
+import { usePdfRegionCopy } from './pdf/usePdfRegionCopy';
+import { usePdfShortcuts } from './pdf/usePdfShortcuts';
+import { findRowAtOffset, usePdfStageInteractions } from './pdf/usePdfStageInteractions';
+import { addBookmarkCommand } from '../viewers/bookmarkCapability';
 import {
   notifyPrintCapabilityChanged,
   registerPrintCapability,
@@ -41,18 +37,13 @@ import { subscribeViewerEvents } from '../services/viewerEvents';
 import { PdfViewerControls, LAYOUT_BUTTONS } from './pdf/PdfViewerControls';
 import {
   PDF_CSS_PT_SCALE,
-  canCopyPdfDocument,
   clampPdfZoom,
   computeFullPageRenderScale,
   computeNormalizedViewportCrop,
-  computeRegionCopyPlan,
   useDevicePixelRatio,
   getRotatedPageCssSize,
   getRotatedPagePts,
   normalizeRotation,
-  parsePngIhdrDimensions,
-  PDF_REGION_MAX_DIM,
-  PDF_REGION_MAX_PIXELS,
   shouldReuseViewportCrop,
   shouldUseCropRendering,
   stepPdfZoom,
@@ -62,42 +53,29 @@ import {
   PDF_FAST_SCROLL_SETTLE_MS,
   createPdfScrollMotion,
   isPdfFastScrolling,
-  recordPdfScrollSample,
   type PdfScrollRenderHint,
   type ViewportBox,
 } from './pdf/pdfGeometry';
 import {
   buildSpreadRows,
-  extractPdfSelectionText,
-  pdfSelectionAnchor,
   findSpreadRowIndex,
   neighborPrefetchPages,
-  resolvePdfPaperVisual,
-  smartJoinPdfSelection,
   unifySpreadPairContentBoxes,
 } from './pdf/pdfReadingHelpers';
 import { PDFIUM_PLUGIN_ID, usePdfDocumentActions } from './pdf/usePdfDocumentActions';
 import { usePdfNavigation } from './pdf/usePdfNavigation';
 import { usePdfSearch } from './pdf/usePdfSearch';
-import { buildPdfPageAssetUrl, engineClient, nextEngineRequestId } from '../services/engineClient';
-import { notifyBlockedSourceFromResponse } from '../services/externalChangeRegistry';
-import { decodePdfSearchProgress, pdfClient } from '../services/pdfClient';
-import { isTauriRuntime } from '../services/transport';
+import { decodePdfSearchProgress } from '../services/pdfClient';
+import { engineClient, nextEngineRequestId } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import {
   DISMISS_PRIORITY,
-  isEditableTargetElement,
-  isZoomInShortcut,
-  isZoomOutShortcut,
-  isZoomResetShortcut,
   registerDismissible,
-  isPropertiesShortcut,
-  registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
-import { emitZoomFeedback, registerZoomFitCapability } from '../viewers/zoomFitCapability';
+import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -115,23 +93,6 @@ import type {
   PdfSidebarMode,
   PdfTabViewState,
 } from '../types/pdf';
-
-function findRowAtOffset(rowOffsets: number[], y: number): number {
-  if (rowOffsets.length === 0) return 0;
-  let lo = 0;
-  let hi = rowOffsets.length - 1;
-  let ans = 0;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (rowOffsets[mid] <= y) {
-      ans = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return ans;
-}
 
 const PAGE_GAP_PX = 16;
 const STAGE_PAD_PX = 20;
@@ -159,21 +120,6 @@ interface PendingZoomAnchor {
   continuous: boolean;
   anchorRowIdx: number;
   rowFracY: number;
-}
-
-function isInteractiveControlTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return true;
-  const role = target.getAttribute('role');
-  return (
-    role === 'button' ||
-    role === 'menuitem' ||
-    role === 'tab' ||
-    role === 'checkbox' ||
-    role === 'switch' ||
-    role === 'link'
-  );
 }
 
 function parsePersistedPdfState(
@@ -285,122 +231,10 @@ export function PdfViewer({
   const pendingZoomScrollRef = useRef<PendingZoomAnchor | null>(null);
   const prevLayoutRef = useRef<PdfLayoutMode | null>(null);
 
-  // Hand-panning pointer state
-  const panDragRef = useRef<{
-    active: boolean;
-    isMiddle: boolean;
-    moved: boolean;
-    pointerId: number;
-    startX: number;
-    startY: number;
-    startScrollLeft: number;
-    startScrollTop: number;
-  }>({
-    active: false,
-    isMiddle: false,
-    moved: false,
-    pointerId: -1,
-    startX: 0,
-    startY: 0,
-    startScrollLeft: 0,
-    startScrollTop: 0,
-  });
   // Middle-click auto-scroll state (PDF-02).
   const [autoScrollAnchor, setAutoScrollAnchor] = useState<{ x: number; y: number } | null>(null);
-  const [regionCopyMode, setRegionCopyMode] = useState(false);
-  const [regionCopyPending, setRegionCopyPending] = useState(false);
-  const regionCopyGenRef = useRef(0);
-  const regionCopyReqRef = useRef<number | null>(null);
-  const regionCopyPendingRef = useRef(false);
-  const autoScrollRef = useRef<{
-    active: boolean;
-    anchorX: number;
-    anchorY: number;
-    curX: number;
-    curY: number;
-    rafId: number | null;
-    lastTs: number;
-  }>({
-    active: false,
-    anchorX: 0,
-    anchorY: 0,
-    curX: 0,
-    curY: 0,
-    rafId: null,
-    lastTs: 0,
-  });
-  const stopAutoScroll = useCallback(() => {
-    const state = autoScrollRef.current;
-    if (!state.active && state.rafId === null) return;
-    state.active = false;
-    if (state.rafId !== null) {
-      window.cancelAnimationFrame(state.rafId);
-      state.rafId = null;
-    }
-    setAutoScrollAnchor(null);
-  }, []);
-  useEffect(() => {
-    return () => {
-      stopAutoScroll();
-    };
-  }, [tab.doc_id, stopAutoScroll]);
-  useEffect(() => {
-    if (!autoScrollAnchor) return;
-    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODE, () => {
-      stopAutoScroll();
-      return true;
-    });
-    const onGlobalPointerMove = (e: PointerEvent) => {
-      if (!autoScrollRef.current.active) return;
-      autoScrollRef.current.curX = e.clientX;
-      autoScrollRef.current.curY = e.clientY;
-    };
-    const onGlobalPointerDown = (e: PointerEvent) => {
-      if (!autoScrollRef.current.active) return;
-      if (e.button === 1) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      stopAutoScroll();
-    };
-    const step = (ts: number) => {
-      const state = autoScrollRef.current;
-      const el = stageRef.current;
-      if (!state.active || !el) {
-        state.rafId = null;
-        return;
-      }
-      const dt = state.lastTs > 0 ? Math.min(64, ts - state.lastTs) : 16;
-      state.lastTs = ts;
-      const dx = state.curX - state.anchorX;
-      const dy = state.curY - state.anchorY;
-      const deadzone = 12;
-      const vel = (delta: number) => {
-        const abs = Math.abs(delta);
-        if (abs <= deadzone) return 0;
-        const speed = Math.min(2400, (abs - deadzone) * 6);
-        return Math.sign(delta) * speed * (dt / 1000);
-      };
-      const sx = vel(dx);
-      const sy = vel(dy);
-      if (sx !== 0) el.scrollLeft += sx;
-      if (sy !== 0) el.scrollTop += sy;
-      state.rafId = window.requestAnimationFrame(step);
-    };
-    autoScrollRef.current.lastTs = 0;
-    autoScrollRef.current.rafId = window.requestAnimationFrame(step);
-    window.addEventListener('pointermove', onGlobalPointerMove);
-    window.addEventListener('pointerdown', onGlobalPointerDown, true);
-    return () => {
-      unregisterDismiss();
-      window.removeEventListener('pointermove', onGlobalPointerMove);
-      window.removeEventListener('pointerdown', onGlobalPointerDown, true);
-      if (autoScrollRef.current.rafId !== null) {
-        window.cancelAnimationFrame(autoScrollRef.current.rafId);
-        autoScrollRef.current.rafId = null;
-      }
-    };
-  }, [autoScrollAnchor, stopAutoScroll]);
+  const startAutoScrollLoopRef = useRef<(anchor: { x: number; y: number } | null) => void | (() => void)>(() => undefined);
+  useEffect(() => startAutoScrollLoopRef.current(autoScrollAnchor), [autoScrollAnchor]);
   const spaceHeldRef = useRef<boolean>(false);
   const spaceDraggedRef = useRef<boolean>(false);
   const spaceHoldTimerRef = useRef<number | null>(null);
@@ -587,186 +421,20 @@ export function PdfViewer({
     }, 1800);
   }, []);
 
-  const cancelRegionCopy = useCallback(() => {
-    regionCopyGenRef.current += 1;
-    const reqId = regionCopyReqRef.current;
-    regionCopyReqRef.current = null;
-    regionCopyPendingRef.current = false;
-    setRegionCopyPending(false);
-    if (reqId !== null) {
-      void engineClient.requestCancel(reqId).catch(() => {});
-    }
-  }, []);
-
-  useEffect(() => {
-    cancelRegionCopy();
-    setRegionCopyMode(false);
-  }, [tab.doc_id, cancelRegionCopy]);
-
-  // Rotating mid-copy invalidates the selection's meaning; cancel it.
-  useEffect(() => {
-    if (regionCopyPendingRef.current) cancelRegionCopy();
-  }, [rotation, cancelRegionCopy]);
-
-  // Esc / toggling the tool off while a copy is in flight cancels it.
-  // (Completion clears pending before leaving the mode, so it is unaffected.)
-  useEffect(() => {
-    if (!regionCopyMode && regionCopyPendingRef.current) cancelRegionCopy();
-  }, [regionCopyMode, cancelRegionCopy]);
-
-  useEffect(
-    () => () => {
-      regionCopyGenRef.current += 1;
-      const reqId = regionCopyReqRef.current;
-      regionCopyReqRef.current = null;
-      if (reqId !== null) {
-        void engineClient.requestCancel(reqId).catch(() => {});
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!regionCopyMode) return undefined;
-    return registerDismissible(DISMISS_PRIORITY.MODE, () => {
-      setRegionCopyMode(false);
-      return true;
-    });
-  }, [regionCopyMode]);
-
-  const clipboardImageWriteAvailable = useCallback(
-    () =>
-      typeof ClipboardItem !== 'undefined' &&
-      typeof navigator !== 'undefined' &&
-      Boolean(navigator.clipboard) &&
-      typeof navigator.clipboard.write === 'function',
-    [],
-  );
-
-  const handleToggleRegionCopy = useCallback(() => {
-    if (regionCopyMode) {
-      setRegionCopyMode(false);
-      return;
-    }
-    if (regionCopyPendingRef.current) return;
-    if (!detailsReady || !info) {
-      showToast(t('pdf_viewer.region_copy_failed'));
-      return;
-    }
-    if (!canCopyPdfDocument(info.metadata)) {
-      showToast(t('pdf_viewer.region_copy_denied'));
-      return;
-    }
-    if (!clipboardImageWriteAvailable()) {
-      showToast(t('pdf_viewer.region_copy_failed'));
-      return;
-    }
-    setRegionCopyMode(true);
-  }, [regionCopyMode, detailsReady, info, showToast, t, clipboardImageWriteAvailable]);
-
-  const handleRegionSelected = useCallback(
-    async (pageIndex: number, crop: PdfRenderCrop) => {
-      if (regionCopyPendingRef.current) return;
-      if (!info || !detailsReady) {
-        showToast(t('pdf_viewer.region_copy_failed'));
-        return;
-      }
-      if (!canCopyPdfDocument(info.metadata)) {
-        setRegionCopyMode(false);
-        showToast(t('pdf_viewer.region_copy_denied'));
-        return;
-      }
-      const metric = info.pages[pageIndex];
-      const plan = metric ? computeRegionCopyPlan(metric, rotation, crop) : null;
-      if (!plan || !plan.ok) {
-        showToast(
-          t(
-            plan?.reason === 'over_budget'
-              ? 'pdf_viewer.region_copy_over_budget'
-              : 'pdf_viewer.region_copy_invalid',
-          ),
-        );
-        return;
-      }
-      if (!clipboardImageWriteAvailable()) {
-        showToast(t('pdf_viewer.region_copy_failed'));
-        return;
-      }
-      const gen = regionCopyGenRef.current + 1;
-      regionCopyGenRef.current = gen;
-      const reqId = nextEngineRequestId();
-      regionCopyReqRef.current = reqId;
-      regionCopyPendingRef.current = true;
-      setRegionCopyPending(true);
-      const isCurrent = () => regionCopyGenRef.current === gen;
-      const finish = () => {
-        if (!isCurrent()) return;
-        regionCopyReqRef.current = null;
-        regionCopyPendingRef.current = false;
-        setRegionCopyPending(false);
-        setRegionCopyMode(false);
-      };
-      const url = buildPdfPageAssetUrl(tab.doc_id, pageIndex, plan.scale, reqId, {
-        rotation,
-        crop,
-        lossless: true,
-        purpose: 'region-copy',
-      });
-      try {
-        const res = await fetch(url, { cache: 'no-store' });
-        if (!isCurrent()) return;
-        if (!res.ok) {
-          const reason = res.headers?.get?.('x-omniview-error-reason');
-          finish();
-          if (res.status === 403 || reason === 'pdf_copy_restricted') {
-            showToast(t('pdf_viewer.region_copy_denied'));
-          } else if (res.status === 413 || reason === 'pdf_region_over_budget') {
-            showToast(t('pdf_viewer.region_copy_over_budget'));
-          } else {
-            notifyBlockedSourceFromResponse(tab.doc_id, res);
-            showToast(t('pdf_viewer.region_copy_failed'));
-          }
-          return;
-        }
-        const blob = await res.blob();
-        if (!isCurrent()) return;
-        const bytes = new Uint8Array(
-          typeof blob.arrayBuffer === 'function'
-            ? await blob.arrayBuffer()
-            : await new Promise<ArrayBuffer>((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = () => resolve(reader.result as ArrayBuffer);
-                reader.onerror = () => reject(reader.error);
-                reader.readAsArrayBuffer(blob);
-              }),
-        );
-        if (!isCurrent()) return;
-        const dims = parsePngIhdrDimensions(bytes);
-        if (
-          blob.type !== 'image/png' ||
-          !dims ||
-          dims.width > PDF_REGION_MAX_DIM ||
-          dims.height > PDF_REGION_MAX_DIM ||
-          dims.width * dims.height > PDF_REGION_MAX_PIXELS
-        ) {
-          finish();
-          showToast(t('pdf_viewer.region_copy_failed'));
-          return;
-        }
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        if (!isCurrent()) return;
-        finish();
-        showToast(
-          t('pdf_viewer.region_copy_done', { width: dims.width, height: dims.height }),
-        );
-      } catch {
-        if (!isCurrent()) return;
-        finish();
-        showToast(t('pdf_viewer.region_copy_failed'));
-      }
-    },
-    [info, detailsReady, rotation, showToast, t, tab.doc_id, clipboardImageWriteAvailable],
-  );
+  const {
+    regionCopyMode,
+    setRegionCopyMode,
+    regionCopyPending,
+    handleToggleRegionCopy,
+    handleRegionSelected,
+  } = usePdfRegionCopy({
+    docId: tab.doc_id,
+    info,
+    detailsReady,
+    rotation,
+    showToast,
+    t,
+  });
 
   const progress = useReadingProgress(tab.doc_id);
   const setSidebarTracked = useCallback((next: PdfSidebarMode) => {
@@ -819,129 +487,14 @@ export function PdfViewer({
     }
   }, []);
 
-  const detailsReqIdRef = useRef<number | null>(null);
-  const loadSeqRef = useRef(0);
-
-  const cancelPendingDetails = useCallback(() => {
-    const activeReqId = detailsReqIdRef.current;
-    if (activeReqId !== null) {
-      detailsReqIdRef.current = null;
-      void engineClient.requestCancel(activeReqId).catch(() => {});
-    }
-  }, []);
-
-  const applyLoadedInfo = useCallback(
-    (res: PdfDocumentInfo) => {
-      setInfo(res);
-      if (res.metadata?.encrypted && !res.password_required) {
-        useAppStore.getState().markDocProtected(tab.doc_id);
-      }
-      if (res.plugin_installed && !res.password_required && res.page_count > 0) {
-        setCurrentPage((p) => Math.min(p, res.page_count - 1));
-      }
-    },
-    [tab.doc_id],
-  );
-
-  const loadInfo = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    cancelPendingDetails();
-    setDetailsReady(false);
-    setLoadError(null);
-    const useProgressive =
-      isTauriRuntime() ||
-      engineClient.pdfGetInitialInfo !== pdfClient.pdfGetInitialInfo ||
-      engineClient.pdfGetInfo === pdfClient.pdfGetInfo;
-    try {
-      if (!useProgressive) {
-        const res = await engineClient.pdfGetInfo(tab.doc_id);
-        if (loadSeqRef.current !== seq) return;
-        applyLoadedInfo(res);
-        setDetailsReady(true);
-        return;
-      }
-
-      const init = await engineClient.pdfGetInitialInfo(tab.doc_id);
-      if (loadSeqRef.current !== seq) return;
-      const placeholderPages = [...init.initial_pages];
-      for (let i = placeholderPages.length; i < init.page_count; i += 1) {
-        placeholderPages.push({
-          page_index: i,
-          width_pt: 612,
-          height_pt: 792,
-          label: String(i + 1),
-        });
-      }
-      applyLoadedInfo({
-        plugin_installed: init.plugin_installed,
-        password_required: init.password_required,
-        page_count: init.page_count,
-        title: init.title,
-        pages: placeholderPages,
-        outline: [],
-        metadata: {
-          title: null,
-          author: null,
-          subject: null,
-          keywords: null,
-          creator: null,
-          producer: null,
-          creation_date: null,
-          mod_date: null,
-          pdf_version: null,
-          permissions: 0,
-          encrypted: init.encrypted,
-        },
-        attachments: [],
-      });
-
-      if (!init.plugin_installed || init.password_required) {
-        return;
-      }
-
-      const detailsReqId = nextEngineRequestId();
-      detailsReqIdRef.current = detailsReqId;
-      try {
-        const details = await engineClient.pdfGetDocumentDetails(tab.doc_id, detailsReqId);
-        if (loadSeqRef.current !== seq) return;
-        if (detailsReqIdRef.current === detailsReqId) {
-          detailsReqIdRef.current = null;
-        }
-        if (details.metadata?.encrypted) {
-          useAppStore.getState().markDocProtected(tab.doc_id);
-        }
-        setDetailsReady(true);
-        setInfo((prev) =>
-          prev
-            ? {
-                ...prev,
-                page_count: details.page_count,
-                pages: details.pages,
-                outline: details.outline,
-                metadata: details.metadata,
-                attachments: details.attachments,
-              }
-            : null,
-        );
-      } catch {
-        if (detailsReqIdRef.current === detailsReqId) {
-          detailsReqIdRef.current = null;
-        }
-      }
-    } catch {
-      if (loadSeqRef.current === seq) {
-        setLoadError(t('pdf_viewer.load_failed'));
-      }
-    }
-  }, [tab.doc_id, t, applyLoadedInfo, cancelPendingDetails]);
-
-  useEffect(() => {
-    void loadInfo();
-    return () => {
-      loadSeqRef.current += 1;
-      cancelPendingDetails();
-    };
-  }, [loadInfo, cancelPendingDetails]);
+  const { loadInfo } = usePdfDocumentLoader({
+    docId: tab.doc_id,
+    setInfo,
+    setDetailsReady,
+    setLoadError,
+    setCurrentPage,
+    t,
+  });
 
   // Spread rows for `spread` & `continuous_spread` (respecting Cover Page toggle)
   const spreadRows = useMemo(() => {
@@ -1520,84 +1073,6 @@ export function PdfViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDocReady, layout]);
 
-  // Ctrl + Wheel GPU composite preview zoom -> single high-res commit on settle, plus edge wheel turning
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el || !isDocReady) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) userScrollRef.current = progress.reserve();
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        const factor = Math.exp(-e.deltaY * 0.0018);
-        const clampedFactor = Math.min(1.35, Math.max(0.74, factor));
-        const zp = zoomPreviewRef.current;
-        const curBase = zp.active ? zp.baseZoom : latestRef.current.zoom;
-        const prevTarget = zp.active ? zp.targetZoom : curBase;
-        const nextTarget = clampPdfZoom(prevTarget * clampedFactor);
-        if (!zp.active) {
-          zp.active = true;
-          zp.baseZoom = curBase;
-          zp.anchor = { clientX: e.clientX, clientY: e.clientY };
-        }
-        zp.targetZoom = nextTarget;
-
-        const canvas = zoomCanvasRef.current;
-        if (canvas) {
-          const stageRect = el.getBoundingClientRect();
-          const originX = Math.max(
-            0,
-            el.scrollLeft + (zp.anchor.clientX - stageRect.left) - STAGE_PAD_PX,
-          );
-          const originY = Math.max(
-            0,
-            el.scrollTop + (zp.anchor.clientY - stageRect.top) - STAGE_PAD_PX,
-          );
-          const ratio = nextTarget / Math.max(0.01, zp.baseZoom);
-          canvas.style.willChange = 'transform';
-          canvas.style.transformOrigin = `${originX}px ${originY}px`;
-          canvas.style.transform = `scale(${ratio.toFixed(4)})`;
-        }
-
-        if (zp.timer !== null) {
-          window.clearTimeout(zp.timer);
-        }
-        const action = progress.reserve();
-        zp.timer = window.setTimeout(() => {
-          const committedTarget = zp.targetZoom;
-          const committedAnchor = zp.anchor;
-          const didChange = Math.abs(committedTarget - latestRef.current.zoom) >= 0.001;
-          clearZoomPreview();
-          if (didChange) {
-            applyZoom(committedTarget, committedAnchor, 'custom', action);
-          }
-        }, 120);
-        return;
-      }
-      const curLayout = latestRef.current.layout;
-      if (curLayout !== 'single' && curLayout !== 'spread') return;
-      if (Math.abs(e.deltaY) < 4 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
-      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-      const atTop = el.scrollTop <= 2;
-      if (e.deltaY > 0 && atBottom) {
-        e.preventDefault();
-        const now = Date.now();
-        if (now - wheelPageTurnCooldownRef.current >= 260) {
-          wheelPageTurnCooldownRef.current = now;
-          nav.stepPageRef.current(1);
-        }
-      } else if (e.deltaY < 0 && atTop) {
-        e.preventDefault();
-        const now = Date.now();
-        if (now - wheelPageTurnCooldownRef.current >= 260) {
-          wheelPageTurnCooldownRef.current = now;
-          nav.stepPageRef.current(-1);
-        }
-      }
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [isDocReady, applyZoom, clearZoomPreview, nav.stepPageRef]);
-
   // Visible rows & page indices (binary-search bounds)
   const visibleRowIndices = useMemo<number[]>(() => {
     if (!info || !isDocReady || info.pages.length === 0) return [];
@@ -1810,406 +1285,6 @@ export function PdfViewer({
     });
   }, [sidebar, zenMode, sidebarEscBlocked, closeSidebarPanel, tab.doc_id]);
 
-  // Keyboard shortcuts (Ctrl+F, F3, Ctrl+P, Ctrl+G, Ctrl+D, Alt+Left/Right, Ctrl+=/-/0, [/], H/V, G, F5, F11, Home/End, PageUp/Down, Space, Arrows)
-  useEffect(() => {
-    const unregisterKeys = registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
-      const lower = e.key.toLowerCase();
-      if (overviewOpen) return false;
-      if (lower === 'o' && !ctx.mod && !e.altKey && !e.shiftKey && !ctx.isEditable && latestRef.current.ready) {
-        if (presentationOpen || !info?.page_count) return false;
-        e.preventDefault();
-        if (!e.repeat) setOverviewOpen(true);
-        return true;
-      }
-
-      if (ctx.mod && lower === 'f') {
-        if (!latestRef.current.ready) return false;
-        e.preventDefault();
-        search.openSearchAndFocus();
-        return true;
-      }
-
-      if (e.key === 'F3' && !ctx.mod && !e.altKey) {
-        if (!latestRef.current.ready) return false;
-        e.preventDefault();
-        search.handleF3Step(e.shiftKey ? -1 : 1);
-        return true;
-      }
-
-      if (isPropertiesShortcut(e, ctx)) {
-        if (!latestRef.current.ready) return false;
-        e.preventDefault();
-        setPropertiesOpen((v) => !v);
-        return true;
-      }
-
-      if (ctx.mod && !e.shiftKey && !e.altKey && lower === 'p') {
-        if (!latestRef.current.ready) return false;
-        e.preventDefault();
-        void docActions.handlePrintPdf();
-        return true;
-      }
-
-      if (!latestRef.current.ready || ctx.isEditable) return false;
-
-      if (ctx.mod && !e.shiftKey && !e.altKey && lower === 'b') {
-        e.preventDefault();
-        toggleSidebar();
-        return true;
-      }
-
-      if (ctx.mod && lower === 'g') {
-        e.preventDefault();
-        setGotoOpen((open) => !open);
-        return true;
-      }
-
-      if (bookmarkRef.current.available && isAddBookmarkShortcut(e, ctx.mod)) {
-        e.preventDefault();
-        bookmarkRef.current.add();
-        return true;
-      }
-
-      if (e.altKey && !ctx.mod && e.key === 'ArrowLeft') {
-        e.preventDefault();
-        nav.goBack();
-        return true;
-      }
-
-      if (e.altKey && !ctx.mod && e.key === 'ArrowRight') {
-        e.preventDefault();
-        nav.goForward();
-        return true;
-      }
-
-      if (e.key === 'F5' && !ctx.mod && !e.altKey) {
-        e.preventDefault();
-        setPresentationOpen((v) => !v);
-        return true;
-      }
-
-      if (e.key === 'F11' && !ctx.mod && !e.altKey) {
-        e.preventDefault();
-        setZenMode(!useAppStore.getState().zenMode);
-        return true;
-      }
-
-      if (isZoomInShortcut(e)) {
-        e.preventDefault();
-        applyZoom(stepPdfZoom(latestRef.current.zoom, 1));
-        emitZoomFeedback(`${Math.round(latestRef.current.zoom * 100)}%`);
-        return true;
-      }
-      if (isZoomOutShortcut(e)) {
-        e.preventDefault();
-        applyZoom(stepPdfZoom(latestRef.current.zoom, -1));
-        emitZoomFeedback(`${Math.round(latestRef.current.zoom * 100)}%`);
-        return true;
-      }
-      if (isZoomResetShortcut(e)) {
-        e.preventDefault();
-        fitHandlersRef.current.resetZoom();
-        emitZoomFeedback(`${Math.round(latestRef.current.zoom * 100)}%`);
-        return true;
-      }
-
-      if (ctx.mod || e.altKey) return false;
-
-      const total = info?.page_count ?? 0;
-
-      if (e.key === '[' || e.key === '【' || e.code === 'BracketLeft') {
-        e.preventDefault();
-        rotateBy(-90);
-        return true;
-      }
-      if (e.key === ']' || e.key === '】' || e.code === 'BracketRight') {
-        e.preventDefault();
-        rotateBy(90);
-        return true;
-      }
-      if (lower === 'h' || e.code === 'KeyH') {
-        e.preventDefault();
-        setRegionCopyMode(false);
-        setInteractionMode('hand');
-        return true;
-      }
-      if (lower === 'v' || e.code === 'KeyV') {
-        e.preventDefault();
-        setRegionCopyMode(false);
-        setInteractionMode('select');
-        return true;
-      }
-      if (lower === 'g' || e.code === 'KeyG') {
-        e.preventDefault();
-        setReadingGuideOpen((v) => !v);
-        return true;
-      }
-      if (e.key === 'Home' && total > 0) {
-        e.preventDefault();
-        nav.navigateWithHistory(0);
-        return true;
-      }
-      if (e.key === 'End' && total > 0) {
-        e.preventDefault();
-        nav.navigateWithHistory(total - 1);
-        return true;
-      }
-      if (e.key === 'PageDown') {
-        e.preventDefault();
-        if (isContinuousLayout && stageRef.current) {
-          userScrollRef.current = progress.reserve();
-          stageRef.current.scrollTop += Math.max(
-            200,
-            Math.round(stageRef.current.clientHeight * 0.85),
-          );
-        } else {
-          nav.scrollOrStepPaged(1);
-        }
-        return true;
-      }
-      if (e.key === 'PageUp') {
-        e.preventDefault();
-        if (isContinuousLayout && stageRef.current) {
-          userScrollRef.current = progress.reserve();
-          stageRef.current.scrollTop -= Math.max(
-            200,
-            Math.round(stageRef.current.clientHeight * 0.85),
-          );
-        } else {
-          nav.scrollOrStepPaged(-1);
-        }
-        return true;
-      }
-      if (e.key === 'ArrowRight' && !isContinuousLayout) {
-        e.preventDefault();
-        nav.stepPage(1);
-        return true;
-      }
-      if (e.key === 'ArrowLeft' && !isContinuousLayout) {
-        e.preventDefault();
-        nav.stepPage(-1);
-        return true;
-      }
-      if (e.key === ' ' && !e.repeat && !isInteractiveControlTarget(ctx.originTarget)) {
-        e.preventDefault();
-        spaceHeldRef.current = true;
-        spaceDraggedRef.current = false;
-        if (spaceHoldTimerRef.current !== null) {
-          window.clearTimeout(spaceHoldTimerRef.current);
-        }
-        spaceHoldTimerRef.current = window.setTimeout(() => {
-          spaceHoldTimerRef.current = null;
-          if (spaceHeldRef.current) {
-            setSpaceHandActive(true);
-          }
-        }, 160);
-        return true;
-      }
-      if (e.key === ' ' && e.repeat && !isInteractiveControlTarget(ctx.originTarget)) {
-        e.preventDefault();
-        return true;
-      }
-      return false;
-    });
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === ' ' && spaceHeldRef.current) {
-        spaceHeldRef.current = false;
-        if (spaceHoldTimerRef.current !== null) {
-          window.clearTimeout(spaceHoldTimerRef.current);
-          spaceHoldTimerRef.current = null;
-        }
-        setSpaceHandActive(false);
-        if (
-          !spaceDraggedRef.current &&
-          latestRef.current.ready &&
-          !isEditableTargetElement(e.target) &&
-          !isInteractiveControlTarget(e.target)
-        ) {
-          if (isContinuousLayout && stageRef.current) {
-            userScrollRef.current = progress.reserve();
-            const delta = Math.max(200, Math.round(stageRef.current.clientHeight * 0.85));
-            stageRef.current.scrollTop += e.shiftKey ? -delta : delta;
-          } else {
-            nav.scrollOrStepPaged(e.shiftKey ? -1 : 1);
-          }
-        }
-        spaceDraggedRef.current = false;
-      }
-    };
-
-    const onBlur = () => {
-      if (spaceHeldRef.current) {
-        spaceHeldRef.current = false;
-        spaceDraggedRef.current = false;
-        if (spaceHoldTimerRef.current !== null) {
-          window.clearTimeout(spaceHoldTimerRef.current);
-          spaceHoldTimerRef.current = null;
-        }
-        setSpaceHandActive(false);
-      }
-    };
-
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      unregisterKeys();
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-    };
-  }, [
-    isDocReady,
-    overviewOpen,
-    presentationOpen,
-    isContinuousLayout,
-    search.openSearchAndFocus,
-    search.handleF3Step,
-    toggleSidebar,
-    nav.navigateWithHistory,
-    nav.goBack,
-    nav.goForward,
-    nav.stepPage,
-    nav.scrollOrStepPaged,
-    info?.page_count,
-    docActions.handlePrintPdf,
-    applyZoom,
-    rotateBy,
-    setZenMode,
-  ]);
-
-  function handleStagePointerDown(e: ReactPointerEvent<HTMLDivElement>) {
-    const el = stageRef.current;
-    if (!el) return;
-    if (e.target === el || e.pointerType === 'touch') userScrollRef.current = progress.reserve();
-    if (e.button === 3) {
-      e.preventDefault();
-      nav.goBack();
-      return;
-    }
-    if (e.button === 4) {
-      e.preventDefault();
-      nav.goForward();
-      return;
-    }
-    const isMiddle = e.button === 1;
-    const isPrimaryHand = e.button === 0 && (effectiveHandMode || spaceHeldRef.current);
-    if (!isMiddle && !isPrimaryHand) return;
-    if (panDragRef.current.active && panDragRef.current.pointerId !== e.pointerId) return;
-    if (isMiddle && autoScrollRef.current.active) {
-      e.preventDefault();
-      stopAutoScroll();
-      return;
-    }
-    if (spaceHeldRef.current && !spaceHandActive) {
-      if (spaceHoldTimerRef.current !== null) {
-        window.clearTimeout(spaceHoldTimerRef.current);
-        spaceHoldTimerRef.current = null;
-      }
-      setSpaceHandActive(true);
-    }
-
-    e.preventDefault();
-    panDragRef.current = {
-      active: true,
-      isMiddle,
-      moved: false,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      startScrollLeft: el.scrollLeft,
-      startScrollTop: el.scrollTop,
-    };
-    setIsDraggingPan(true);
-    try {
-      el.setPointerCapture(e.pointerId);
-    } catch {
-      // jsdom does not implement pointer capture
-    }
-  }
-
-  function handleStagePointerMove(e: ReactPointerEvent<HTMLDivElement>) {
-    const el = stageRef.current;
-    if (e.buttons && (e.target === el || e.pointerType === 'touch')) userScrollRef.current = progress.reserve();
-    if (readingGuideOpen && el && Number.isFinite(e.clientY)) {
-      const rect = el.getBoundingClientRect();
-      const nextY = Math.max(0, Math.min(rect.height || 640, e.clientY - rect.top));
-      readingGuideYRef.current = nextY;
-      const guideEl = readingGuideOverlayRef.current;
-      if (guideEl) {
-        guideEl.style.setProperty('--ov-guide-y', `${Math.round(nextY)}px`);
-        guideEl.setAttribute('data-center-y', String(Math.round(nextY)));
-      }
-    }
-    const drag = panDragRef.current;
-    if (!drag.active || !el || drag.pointerId !== e.pointerId) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
-      drag.moved = true;
-    }
-    if (spaceHeldRef.current && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
-      spaceDraggedRef.current = true;
-    }
-    el.scrollLeft = drag.startScrollLeft - dx;
-    userScrollRef.current = progress.reserve();
-    el.scrollTop = drag.startScrollTop - dy;
-  }
-
-  function endStagePan(e: ReactPointerEvent<HTMLDivElement>) {
-    const drag = panDragRef.current;
-    if (!drag.active || drag.pointerId !== e.pointerId) return;
-    panDragRef.current.active = false;
-    setIsDraggingPan(false);
-    try {
-      stageRef.current?.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore if not captured
-    }
-    // Middle-click without dragging toggles smooth auto-scroll anchored at the click point (PDF-02).
-    if (drag.isMiddle && !drag.moved && e.type === 'pointerup') {
-      autoScrollRef.current = {
-        active: true,
-        anchorX: drag.startX,
-        anchorY: drag.startY,
-        curX: drag.startX,
-        curY: drag.startY,
-        rafId: null,
-        lastTs: 0,
-      };
-      setAutoScrollAnchor({ x: drag.startX, y: drag.startY });
-    }
-  }
-
-  const handleSelectionContextMenu = useCallback(
-    (e: ReactMouseEvent<HTMLDivElement>, pageIndex: number) => {
-      const sel = window.getSelection();
-      const owner = e.currentTarget.closest<HTMLElement>('[data-pdf-reading-surface]');
-      if (owner && [sel?.anchorNode, sel?.focusNode].some(node => node && !owner.contains(node))) return;
-      const extracted = extractPdfSelectionText(sel, owner ?? e.currentTarget);
-      const selected = (extracted ?? sel?.toString() ?? '').trim();
-      if (!selected) return;
-      e.preventDefault();
-      e.stopPropagation();
-      setSelectionMenu({
-        x: e.clientX,
-        y: e.clientY,
-        text: selected,
-        pageIndex,
-        anchor: pdfSelectionAnchor(sel, owner ?? e.currentTarget, pageIndex),
-      });
-    },
-    [],
-  );
-
-  const handleStageCopy = useCallback((e: ReactClipboardEvent<HTMLDivElement>) => {
-    const sel = window.getSelection();
-    const extracted = extractPdfSelectionText(sel, e.currentTarget);
-    if (extracted !== null && e.clipboardData) {
-      e.preventDefault();
-      e.clipboardData.setData('text/plain', extracted);
-    }
-  }, []);
-
   async function writeClipboard(text: string, toastKey: string) {
     try {
       if (navigator.clipboard?.writeText) {
@@ -2219,70 +1294,6 @@ export function PdfViewer({
     } catch {
       // Fallback ignored in restricted environments
     }
-  }
-
-  function handleStageScroll() {
-    const el = stageRef.current;
-    if (!el) return;
-    const action = userScrollRef.current;
-    userScrollRef.current = 0;
-    const now = performance.now();
-    lastScrollTsRef.current = now;
-    recordPdfScrollSample(scrollMotionRef.current, el.scrollTop, now);
-    if (selectionMenu) setSelectionMenu(null);
-    if (nav.linkPeek) {
-      nav.dismissLinkPeek();
-    }
-
-    const flushViewportBox = () => {
-      scrollRafRef.current = null;
-      const curEl = stageRef.current;
-      if (!curEl) return;
-      setViewportBox((prev) =>
-        prev.scrollLeft === curEl.scrollLeft && prev.scrollTop === curEl.scrollTop
-          ? prev
-          : { ...prev, scrollLeft: curEl.scrollLeft, scrollTop: curEl.scrollTop },
-      );
-    };
-    if (typeof window.requestAnimationFrame === 'function') {
-      if (scrollRafRef.current === null) {
-        scrollRafRef.current = window.requestAnimationFrame(flushViewportBox);
-      }
-    } else {
-      flushViewportBox();
-    }
-
-    const atBottom =
-      el.scrollHeight > el.clientHeight && el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
-    const recentJump = nav.programmaticJumpRef.current;
-    if (recentJump && Date.now() - recentJump.ts < 250) {
-      if (
-        Math.abs(el.scrollTop - recentJump.scrollTop) < 4 ||
-        atBottom ||
-        (el.scrollTop === 0 && recentJump.scrollTop === 0)
-      ) {
-        if (recentJump.pageIndex !== currentPage) setCurrentPage(recentJump.pageIndex);
-        return;
-      }
-    }
-    nav.programmaticJumpRef.current = null;
-    if (action) progress.accept(action);
-    if (!isContinuousLayout || continuousRowLayout.rowOffsets.length === 0) return;
-
-    if (atBottom) {
-      const lastRow = continuousRowLayout.rows[continuousRowLayout.rows.length - 1];
-      const lastFirstPage = lastRow?.[0] ?? 0;
-      if (lastFirstPage !== currentPage) setCurrentPage(lastFirstPage);
-      return;
-    }
-
-    const probeY = Math.max(
-      0,
-      el.scrollTop - STAGE_PAD_PX + (el.clientHeight || viewportBox.height) * 0.35,
-    );
-    const foundRow = findRowAtOffset(continuousRowLayout.rowOffsets, probeY);
-    const firstPageInRow = continuousRowLayout.rows[foundRow]?.[0] ?? 0;
-    if (firstPageInRow !== currentPage) setCurrentPage(firstPageInRow);
   }
 
   function handleFitWidth() {
@@ -2336,6 +1347,98 @@ export function PdfViewer({
     openProperties: () => setPropertiesOpen(true),
     fitMode,
   };
+
+  usePdfShortcuts({
+    docId: tab.doc_id,
+    pageCount: info?.page_count,
+    isDocReady,
+    overviewOpen,
+    presentationOpen,
+    isContinuousLayout,
+    stageRef,
+    latestRef,
+    fitHandlersRef,
+    bookmarkRef,
+    userScrollRef,
+    spaceHeldRef,
+    spaceDraggedRef,
+    spaceHoldTimerRef,
+    progress,
+    setOverviewOpen,
+    setPropertiesOpen,
+    setGotoOpen,
+    setPresentationOpen,
+    setRegionCopyMode,
+    setInteractionMode,
+    setReadingGuideOpen,
+    setSpaceHandActive,
+    setZenMode,
+    toggleSidebar,
+    openSearchAndFocus: search.openSearchAndFocus,
+    handleF3Step: search.handleF3Step,
+    handlePrintPdf: docActions.handlePrintPdf,
+    goBack: nav.goBack,
+    goForward: nav.goForward,
+    navigateWithHistory: nav.navigateWithHistory,
+    stepPage: nav.stepPage,
+    scrollOrStepPaged: nav.scrollOrStepPaged,
+    applyZoom,
+    rotateBy,
+  });
+
+  const {
+    startAutoScrollLoop,
+    handleStagePointerDown,
+    handleStagePointerMove,
+    endStagePan,
+    handleSelectionContextMenu,
+    handleStageCopy,
+    handleStageScroll,
+    handleStageDoubleClick,
+  } = usePdfStageInteractions({
+    docId: tab.doc_id,
+    stagePadPx: STAGE_PAD_PX,
+    isDocReady,
+    currentPage,
+    isContinuousLayout,
+    effectiveHandMode,
+    spaceHandActive,
+    readingGuideOpen,
+    selectionMenu,
+    viewportBox,
+    continuousRowLayout,
+    stageRef,
+    zoomCanvasRef,
+    zoomPreviewRef,
+    readingGuideOverlayRef,
+    readingGuideYRef,
+    scrollRafRef,
+    userScrollRef,
+    lastScrollTsRef,
+    scrollMotionRef,
+    spaceHeldRef,
+    spaceDraggedRef,
+    spaceHoldTimerRef,
+    wheelPageTurnCooldownRef,
+    programmaticJumpRef: nav.programmaticJumpRef,
+    stepPageRef: nav.stepPageRef,
+    latestRef,
+    linkPeek: nav.linkPeek,
+    progress,
+    setSpaceHandActive,
+    setIsDraggingPan,
+    setAutoScrollAnchor,
+    setViewportBox,
+    setCurrentPage,
+    setSelectionMenu,
+    dismissLinkPeek: nav.dismissLinkPeek,
+    goBack: nav.goBack,
+    goForward: nav.goForward,
+    clearZoomPreview,
+    computeFitZoom,
+    applyZoom,
+  });
+  startAutoScrollLoopRef.current = startAutoScrollLoop;
 
   useEffect(() => {
     notifyPrintCapabilityChanged();
@@ -2430,24 +1533,6 @@ export function PdfViewer({
   useEffect(() => {
     return registerViewerCommandProvider(tab.doc_id, () => paletteCommandsRef.current());
   }, [tab.doc_id]);
-
-  function handleStageDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
-    if (!isDocReady) return;
-    const targetEl = e.target instanceof HTMLElement ? e.target : null;
-    if (targetEl?.closest('button, a, input, select, textarea')) return;
-    if (!effectiveHandMode) {
-      if (targetEl?.closest('[data-pdf-span="1"], .ov-pdf-text-layer')) return;
-      const sel = window.getSelection()?.toString();
-      if (sel && sel.trim().length > 0) return;
-    }
-    const fitW = computeFitZoom('fit_width') ?? 1.0;
-    if (latestRef.current.zoom > fitW * 1.15) {
-      applyZoom(fitW, undefined, 'fit_width');
-    } else {
-      const targetZoom = clampPdfZoom(Math.max(2.0, Number((fitW * 1.5).toFixed(2))));
-      applyZoom(targetZoom, { clientX: e.clientX, clientY: e.clientY }, 'custom');
-    }
-  }
 
   if (loadError && !info) {
     return (
@@ -2697,84 +1782,43 @@ export function PdfViewer({
         )}
 
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          {/* Floating Search Pill Overlay (Ctrl+F, never shifts canvas) */}
-          {search.searchOpen && (
-            <PdfSearchBar
-              searchInputRef={search.searchInputRef}
-              searchQuery={search.searchQuery}
-              searchCaseSensitive={search.searchCaseSensitive}
-              searchWholeWord={search.searchWholeWord}
-              searching={search.searching}
-              searchProgress={search.searchProgress}
-              searchMatchesCount={search.searchMatches.length}
-              searchTruncated={search.searchTruncated}
-              searchScannedNoText={search.searchScannedNoText}
-              activeMatchIdx={search.activeMatchIdx}
-              highlightsMuted={search.highlightsMuted}
-              sidebar={sidebar}
-              onQueryChange={search.handleQueryChange}
-              onEnter={search.handleSearchEnter}
-              onToggleCaseSensitive={search.toggleCaseSensitive}
-              onToggleWholeWord={search.toggleWholeWord}
-              onStopSearch={search.stopSearch}
-              onStepHit={search.stepSearchHit}
-              onToggleMuteHighlights={search.toggleMuteHighlights}
-              onOpenSearchSidebar={() => setSidebarTracked('search')}
-              onClose={search.closeSearchAndReset}
-            />
-          )}
-          {/* Contextual Navigation Back/Forward Floating Pill (visible when history exists) */}
-          {(nav.canGoBack || nav.canGoForward) && !zenMode && !presentationOpen && (
-            <div
-              data-testid="pdf-nav-pill"
-              className="absolute bottom-4 start-4 z-30 flex items-center gap-0.5 rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg-elevated,var(--ov-bg))]/95 p-0.5 shadow-lg backdrop-blur-md"
-            >
-              <button
-                type="button"
-                data-testid="pdf-nav-pill-back"
-                title={t('pdf_viewer.nav_back')}
-                aria-label={t('pdf_viewer.nav_back_short')}
-                disabled={!nav.canGoBack}
-                onClick={nav.goBack}
-                className="ov-btn-ghost h-6 w-6 justify-center rounded-full p-0 disabled:opacity-35"
-              >
-                <IconChevronLeft size={13} />
-              </button>
-              <button
-                type="button"
-                data-testid="pdf-nav-pill-forward"
-                title={t('pdf_viewer.nav_forward')}
-                aria-label={t('pdf_viewer.nav_forward_short')}
-                disabled={!nav.canGoForward}
-                onClick={nav.goForward}
-                className="ov-btn-ghost h-6 w-6 justify-center rounded-full p-0 disabled:opacity-35"
-              >
-                <IconChevronRight size={13} />
-              </button>
-            </div>
-          )}
-          {readingGuideOpen && (
-            <PdfReadingGuideOverlay
-              overlayRef={readingGuideOverlayRef}
-              initialY={readingGuideYRef.current}
-              bandHeightPx={readingGuideBandPx}
-              isDarkSurface={resolvePdfPaperVisual(paperTone, theme).isDarkSurface}
-            />
-          )}
-          {autoScrollAnchor && (
-            <div
-              data-testid="pdf-autoscroll-anchor"
-              aria-hidden="true"
-              style={{
-                left: `${autoScrollAnchor.x}px`,
-                top: `${autoScrollAnchor.y}px`,
-                transform: 'translate(-50%, -50%)',
-              }}
-              className="pointer-events-none fixed z-40 flex h-7 w-7 items-center justify-center rounded-full border border-[var(--ov-accent)] bg-[var(--ov-bg)]/90 text-[10px] font-bold text-[var(--ov-accent)] shadow-md"
-            >
-              ↕
-            </div>
-          )}
+          <PdfStageFloatingOverlays
+            searchOpen={search.searchOpen}
+            searchInputRef={search.searchInputRef}
+            searchQuery={search.searchQuery}
+            searchCaseSensitive={search.searchCaseSensitive}
+            searchWholeWord={search.searchWholeWord}
+            searching={search.searching}
+            searchProgress={search.searchProgress}
+            searchMatchesCount={search.searchMatches.length}
+            searchTruncated={search.searchTruncated}
+            searchScannedNoText={search.searchScannedNoText}
+            activeMatchIdx={search.activeMatchIdx}
+            highlightsMuted={search.highlightsMuted}
+            sidebar={sidebar}
+            onQueryChange={search.handleQueryChange}
+            onEnter={search.handleSearchEnter}
+            onToggleCaseSensitive={search.toggleCaseSensitive}
+            onToggleWholeWord={search.toggleWholeWord}
+            onStopSearch={search.stopSearch}
+            onStepHit={search.stepSearchHit}
+            onToggleMuteHighlights={search.toggleMuteHighlights}
+            onOpenSearchSidebar={() => setSidebarTracked('search')}
+            onCloseSearch={search.closeSearchAndReset}
+            canGoBack={nav.canGoBack}
+            canGoForward={nav.canGoForward}
+            zenMode={zenMode}
+            presentationOpen={presentationOpen}
+            onGoBack={nav.goBack}
+            onGoForward={nav.goForward}
+            readingGuideOpen={readingGuideOpen}
+            readingGuideOverlayRef={readingGuideOverlayRef}
+            readingGuideInitialY={readingGuideYRef.current}
+            readingGuideBandPx={readingGuideBandPx}
+            paperTone={paperTone}
+            theme={theme}
+            autoScrollAnchor={autoScrollAnchor}
+          />
           <div
             ref={stageRef}
             data-testid="pdf-viewport-stage"
@@ -2964,30 +2008,12 @@ export function PdfViewer({
               </div>
             )}
           </div>
-          {searchTrackMarkers.length > 0 && !presentationOpen && (
-            <div
-              data-testid="pdf-search-scrollbar-markers"
-              role="group"
-              aria-label={t('pdf_viewer.search_markers_label')}
-              className="pointer-events-none absolute inset-y-2 end-0.5 z-20 w-2.5"
-            >
-              {searchTrackMarkers.map((marker) => (
-                <button
-                  key={`${marker.matchIndex}-${marker.active ? 'a' : 'n'}`}
-                  type="button"
-                  data-testid={marker.active ? 'pdf-search-marker-active' : 'pdf-search-marker'}
-                  aria-label={t('pdf_viewer.page_number', { page: marker.pageIndex + 1 })}
-                  title={t('pdf_viewer.page_number', { page: marker.pageIndex + 1 })}
-                  onClick={() => search.focusSearchMatch(search.searchMatches, marker.matchIndex)}
-                  style={{ top: `${(marker.ratio * 100).toFixed(2)}%` }}
-                  className={`pointer-events-auto absolute inset-x-0 -translate-y-1/2 rounded-full transition-transform hover:scale-y-150 ${
-                    marker.active
-                      ? 'z-10 h-1.5 bg-[var(--ov-accent)]'
-                      : 'h-1 bg-amber-400/85 dark:bg-amber-300/80'
-                  }`}
-                />
-              ))}
-            </div>
+          {!presentationOpen && (
+            <PdfSearchTrackMarkers
+              markers={searchTrackMarkers}
+              searchMatches={search.searchMatches}
+              onFocusMatch={search.focusSearchMatch}
+            />
           )}
         </div>
 
@@ -3015,142 +2041,45 @@ export function PdfViewer({
         )}
       </div>
 
-      {/* Bottom 2px Reading Progress Micro-Indicator (physically separated from top tab strip) */}
-      <div
-        data-testid="pdf-progress-bar"
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={readingProgressPct}
-        title={`${readingProgressPct}%`}
-        className="h-[2px] w-full shrink-0 bg-[var(--ov-border-subtle)]/40"
-      >
-        <div
-          style={{ width: `${readingProgressPct}%` }}
-          className="h-full bg-[var(--ov-log-info)] transition-[width] duration-150"
-        />
-      </div>
-
-      {/* Immersive Fullscreen Presentation Mode (F5) */}
-      {presentationOpen && (
-        <PdfPresentationOverlay
-          docId={tab.doc_id}
-          pages={info.pages}
-          pageIndex={currentPage}
-          onPageChange={(next) => nav.jumpToPageDirect(next)}
-          onExit={handleExitPresentation}
-          rotation={rotation}
-          paperTone={paperTone}
-          theme={theme}
-          lossless={pdfLosslessRender}
-          nextReqId={nextReqId}
-          onExternalLinkClick={nav.handleExternalLinkClick}
-        />
-      )}
-
-      {/* Cross-Reference Hover Preview Card (Sioyek-style Peek / Portal) */}
-      <PdfLinkPeekCard
-        docId={tab.doc_id}
-        peek={nav.linkPeek}
+      <PdfViewerModalsAndFeedback
+        tab={tab}
+        info={info}
+        currentPage={currentPage}
+        currentMetric={currentMetric}
         rotation={rotation}
         paperTone={paperTone}
         theme={theme}
-        pageLabel={nav.linkPeek ? info.pages[nav.linkPeek.targetPage]?.label : null}
-        onMouseEnter={nav.handlePeekCardEnter}
-        onMouseLeave={nav.handlePeekCardLeave}
-        onJump={(targetPage, targetY) => {
-          nav.dismissLinkPeek();
-          nav.navigateWithHistory(targetPage, targetY, true);
-        }}
-        onOpenSplit={(targetPage) => {
-          nav.dismissLinkPeek();
+        lossless={pdfLosslessRender}
+        readingProgressPct={readingProgressPct}
+        presentationOpen={presentationOpen}
+        linkPeek={nav.linkPeek}
+        regionCopyMode={regionCopyMode}
+        regionCopyPending={regionCopyPending}
+        toastMessage={toastMessage}
+        selectionMenu={selectionMenu}
+        gotoOpen={gotoOpen}
+        propertiesOpen={propertiesOpen}
+        signatureInfo={signatureInfo}
+        signaturesLoading={signaturesLoading}
+        bookmarkAvailable={pdfBookmarks.available}
+        nextReqId={nextReqId}
+        onJumpDirect={nav.jumpToPageDirect}
+        onExitPresentation={handleExitPresentation}
+        onExternalLinkClick={nav.handleExternalLinkClick}
+        onPeekCardEnter={nav.handlePeekCardEnter}
+        onPeekCardLeave={nav.handlePeekCardLeave}
+        onDismissLinkPeek={nav.dismissLinkPeek}
+        onNavigateWithHistory={nav.navigateWithHistory}
+        onOpenSplitAtPage={(targetPage) => {
           setSplitOpen(true);
           setSplitPage(targetPage);
         }}
-      />
-
-      {regionCopyMode && (
-        <div
-          data-testid="pdf-region-copy-badge"
-          role="status"
-          aria-live="polite"
-          className="ov-popover pointer-events-none fixed bottom-20 start-1/2 z-50 -translate-x-1/2 rounded-full px-3 py-1 text-xs font-medium text-[var(--ov-popover-fg)]"
-        >
-          {t(
-            regionCopyPending
-              ? 'pdf_viewer.region_copy_pending'
-              : 'pdf_viewer.region_copy_active',
-          )}
-        </div>
-      )}
-
-      {/* Transient Feedback Toast */}
-      {toastMessage && (
-        <div
-          data-testid="pdf-toast"
-          role="status"
-          aria-live="polite"
-          className="ov-popover pointer-events-none fixed bottom-10 start-1/2 z-50 -translate-x-1/2 rounded-full px-3 py-1 text-xs font-medium text-[var(--ov-popover-fg)]"
-        >
-          {toastMessage}
-        </div>
-      )}
-
-      {/* Selection Right-Click Context Menu */}
-      <PdfSelectionContextMenu
-        menu={selectionMenu}
-        onCopyRaw={(txt) => void writeClipboard(txt, 'pdf_viewer.toast_copied')}
-        onCopySmart={(txt) =>
-          void writeClipboard(smartJoinPdfSelection(txt), 'pdf_viewer.toast_smart_copied')
-        }
-        onSearchSelection={(txt) => {
-          const clean = smartJoinPdfSelection(txt).replace(/\s+/g, ' ').slice(0, 120);
-          search.searchFromSelection(clean);
-        }}
-        onAddBookmark={pdfBookmarks.available ? (txt, pIdx) => {
-          const clean = smartJoinPdfSelection(txt).slice(0, 80);
-          pdfBookmarks.addSelection(pIdx, clean);
-        } : undefined}
-        onExcerptToCanvas={(txt, anchor) => {
-          const clean = smartJoinPdfSelection(txt).slice(0, 2000);
-          if (!clean.trim()) return;
-          void appendDocRefToCanvas({
-            title: tab.metadata.title,
-            ...excerptSource(tab),
-            sourceUri: tab.uri,
-            viewerKind: 'pdf',
-            excerpt: clean,
-            lineHint: anchor.page_index + 1,
-            anchor,
-            defaults: {
-              defaultNotebookTitle: t('notes.default_notebook'),
-              defaultSectionTitle: t('notes.default_section'),
-              defaultPageTitle: t('notes.default_page'),
-            },
-          });
-        }}
-        onClose={() => setSelectionMenu(null)}
-      />
-
-      {/* GoTo Page Popover (Ctrl+G or clicking page counter; supports Page Labels!) */}
-      <PdfGoToPagePopover
-        open={gotoOpen}
-        currentPage={currentPage}
-        pageCount={info.page_count}
-        pages={info.pages}
-        onJump={(target) => nav.navigateWithHistory(target)}
-        onClose={() => setGotoOpen(false)}
-      />
-
-      {/* Document Properties Modal */}
-      <PdfPropertiesModal
-        open={propertiesOpen}
-        info={info}
-        currentPageMetric={currentMetric}
-        fileSizeBytes={tab.metadata.size_bytes}
-        signatures={signatureInfo}
-        signaturesLoading={signaturesLoading}
-        onClose={() => setPropertiesOpen(false)}
+        onWriteClipboard={writeClipboard}
+        onSearchSelection={search.searchFromSelection}
+        onAddSelectionBookmark={pdfBookmarks.addSelection}
+        setSelectionMenu={setSelectionMenu}
+        setGotoOpen={setGotoOpen}
+        setPropertiesOpen={setPropertiesOpen}
       />
     </div>
   );
