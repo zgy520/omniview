@@ -12,7 +12,7 @@ import { engineClient } from '../../services/engineClient';
 import type { TextLineSlice, TextViewMode } from '../../types/engine';
 import type { LogFixedPrefix } from '../../types/text';
 import type { ReadingProgress } from '../../utils/readingProgress';
-import { emitZoomFeedback } from '../../utils/viewportFitRegistry';
+import { emitZoomFeedback } from '../../viewers/zoomFitCapability';
 import { readFixedLogCopy } from './utils/logFixedPrefix';
 import { advanceWrapSubline, mapRowToScrollTop, mapScrollTopToRow, type RafCoalescer } from './utils/scrollModel';
 import { readSourceSelection, type SourceSelection } from './utils/textSelectionStats';

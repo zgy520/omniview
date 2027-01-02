@@ -43,7 +43,7 @@ import {
 import { initI18nWithManifest } from '../i18n';
 import { buildPdfPageAssetUrl, engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 import { flushViewerState } from '../utils/viewerFlush';
 import type {
   DocOpenResponse,
@@ -439,7 +439,7 @@ describe('PdfViewer component', () => {
     const mounted = viewer(tab);
     const page = await screen.findByTestId('pdf-page-0');
     const stage = screen.getByTestId('pdf-viewport-stage');
-    const zoom = () => getViewportFitController(tab.doc_id)?.getZoomLabel?.();
+    const zoom = () => zoomFitCapability(`document:${tab.doc_id}`)?.getZoomLabel?.();
     expect(zoom()).toBe('500%');
     fireEvent.click(screen.getByTestId('docbar-zoom-in'));
     expect(page.style.width).toBe('11520px');
@@ -477,7 +477,7 @@ describe('PdfViewer component', () => {
     mounted.unmount();
     viewer({ ...tab, doc_id: 852, view_state: call[3]!, zoom_scale: call[2]! });
     expect(await screen.findByTestId('pdf-page-0')).toHaveStyle({width: '8064px'});
-    expect(getViewportFitController(852)?.getZoomLabel?.()).toBe('600%');
+    expect(zoomFitCapability('document:852')?.getZoomLabel?.()).toBe('600%');
   });
 
   it('caps split-pane and presentation fit at 500% even when the main document is at 600%', async () => {
@@ -498,7 +498,7 @@ describe('PdfViewer component', () => {
     fireEvent.keyDown(window, {key: 'F5'});
     const pres = await screen.findByTestId('pdf-presentation-overlay');
     expect(within(pres).getByTestId('pdf-page-0')).toHaveStyle({width: '320px'});
-    expect(getViewportFitController(853)?.getZoomLabel?.()).toBe('600%');
+    expect(zoomFitCapability('document:853')?.getZoomLabel?.()).toBe('600%');
   });
 
   it('shows on-demand PDFium install card when missing and transitions cleanly after install', async () => {
@@ -700,7 +700,7 @@ describe('PdfViewer component', () => {
     // Zoom to 400% via shell zoom controller -> triggers Scheme A cropped overlay without refetching page text
     const textCallsBeforeZoom = textSpy.mock.calls.length;
     act(() => {
-      const ctrl = getViewportFitController(33);
+      const ctrl = zoomFitCapability('document:33');
       for (let i = 0; i < 8; i += 1) ctrl?.zoomIn?.();
     });
     await act(async () => {
@@ -1222,7 +1222,7 @@ describe('PdfViewer component', () => {
     fireEvent.change(await screen.findByTestId('pdf-goto-input'), { target: { value: '101' } });
     fireEvent.click(screen.getByTestId('pdf-goto-submit'));
     act(() => {
-      const ctrl = getViewportFitController(38);
+      const ctrl = zoomFitCapability('document:38');
       for (let i = 0; i < 5; i += 1) ctrl?.zoomIn?.();
     });
     // Before zoom, viewport center (y=400) was 384px into Page 101 (1056px tall).
@@ -1237,7 +1237,7 @@ describe('PdfViewer component', () => {
     fireEvent.change(await screen.findByTestId('pdf-goto-input'), { target: { value: '150' } });
     fireEvent.click(screen.getByTestId('pdf-goto-submit'));
     act(() => {
-      const ctrl = getViewportFitController(38);
+      const ctrl = zoomFitCapability('document:38');
       ctrl?.actualSize?.();
       for (let i = 0; i < 5; i += 1) ctrl?.zoomOut?.();
     });
@@ -1346,7 +1346,7 @@ describe('PdfViewer component', () => {
     fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
     fireEvent.click(await screen.findByTestId('pdf-layout-single'));
     act(() => {
-      const ctrl = getViewportFitController(40);
+      const ctrl = zoomFitCapability('document:40');
       for (let i = 0; i < 5; i += 1) ctrl?.zoomIn?.();
     });
     const stage = screen.getByTestId('pdf-viewport-stage');
@@ -1610,7 +1610,7 @@ describe('PdfViewer component', () => {
     expect(screen.getByText('Page 3 / 4')).toBeInTheDocument();
 
     // 4) Shell zoom +/- uses logarithmic ZOOM_STEPS (100% -> 110% -> 125% -> 110%)
-    const pdfCtrl43 = getViewportFitController(43)!;
+    const pdfCtrl43 = zoomFitCapability('document:43')!;
     act(() => {
       pdfCtrl43.zoomIn?.();
     });
@@ -2135,7 +2135,7 @@ describe('PdfViewer component', () => {
     expect(screen.queryByTestId('pdf-link-peek')).not.toBeInTheDocument();
 
     // Double-clicking a gap inside the text layer in Select mode must NOT trigger 200% zoom
-    const ctrl99 = getViewportFitController(99)!;
+    const ctrl99 = zoomFitCapability('document:99')!;
     expect(ctrl99.getZoomLabel?.()).toBe('100%');
     fireEvent.doubleClick(textLayer);
     expect(ctrl99.getZoomLabel?.()).toBe('100%');
@@ -2615,7 +2615,7 @@ describe('PdfViewer component', () => {
       expect(screen.queryByTestId('pdf-trim-badge')).toBeNull();
 
       // Reserves Ctrl+1 / Ctrl+2 for shell tab switching; pointer tool & fit actions remain intact
-      const ctrl50 = getViewportFitController(50)!;
+      const ctrl50 = zoomFitCapability('document:50')!;
       expect(ctrl50.fitWidth).toBeTypeOf('function');
       expect(ctrl50.fitPage).toBeTypeOf('function');
       expect(ctrl50.actualSize).toBeTypeOf('function');
@@ -2816,7 +2816,7 @@ describe('PdfViewer component', () => {
     expect(settledWidthPx).toBeGreaterThan(origWidthPx);
 
     // 3) Interrupting an active wheel preview with Ctrl+0 cancels timer & clears transform cleanly
-    const ctrl51 = getViewportFitController(51)!;
+    const ctrl51 = zoomFitCapability('document:51')!;
     act(() => {
       stage.dispatchEvent(
         new WheelEvent('wheel', {

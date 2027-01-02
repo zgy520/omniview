@@ -17,7 +17,7 @@ import type { EpubBookInfo, EpubChapterContent } from '../types/epub';
 import type { OfficeDocumentInfo } from '../types/office';
 import type { PdfDocumentInfo } from '../types/pdf';
 import { frameWindows } from './support/frames';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 import { mockImageSiblings } from './support/imageSiblings';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
@@ -331,7 +331,7 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
 
     expect(await screen.findByText(/1200 × 800 · PNG/)).toBeInTheDocument();
     const parseZoomPct = () =>
-      parseInt(getViewportFitController(imageTab.doc_id)?.getZoomLabel?.()?.replace(/[^\d]/g, '') ?? '0', 10);
+      parseInt(zoomFitCapability(`document:${imageTab.doc_id}`)?.getZoomLabel?.()?.replace(/[^\d]/g, '') ?? '0', 10);
     const layer = screen.getByTestId('image-transform-layer');
     const initialTransform = layer.style.transform;
 
@@ -374,7 +374,7 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     );
 
     await screen.findByTestId('pdf-view-menu-btn');
-    const pdfCtrl = getViewportFitController(pdfTab.doc_id);
+    const pdfCtrl = zoomFitCapability(`document:${pdfTab.doc_id}`);
 
     // Ctrl+= zooms up from 100%, Ctrl+0 resets to 100% when defaultFitMode === 'actual_size'
     fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true });
@@ -444,7 +444,7 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     );
 
     expect(await screen.findByTestId('pptx-slide-stage')).toBeInTheDocument();
-    const pptxCtrl = getViewportFitController(officePptxTab.doc_id);
+    const pptxCtrl = zoomFitCapability(`document:${officePptxTab.doc_id}`);
     expect(pptxCtrl?.getZoomLabel?.()).toBe('100%');
 
     fireEvent.keyDown(window, { key: '+', code: 'NumpadAdd', ctrlKey: true });
@@ -507,7 +507,7 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
 
     await waitFor(() => expect(frameWindows().length).toBeGreaterThan(0));
     const frameWin = frameWindows()[0];
-    const epubCtrl = getViewportFitController(epubTab.doc_id);
+    const epubCtrl = zoomFitCapability(`document:${epubTab.doc_id}`);
     expect(epubCtrl?.getZoomLabel?.()).toBe('100%');
 
     fireEvent.keyDown(frameWin.document, { key: '=', code: 'Equal', ctrlKey: true });
@@ -536,7 +536,7 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     );
 
     await screen.findByTestId('epub-typography-btn');
-    const fxlCtrl = getViewportFitController(107);
+    const fxlCtrl = zoomFitCapability('document:107');
     expect(fxlCtrl?.getZoomLabel?.()).toBe('Fit');
 
     fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true });

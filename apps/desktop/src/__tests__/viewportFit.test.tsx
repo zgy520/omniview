@@ -10,12 +10,13 @@ import { engineClient } from '../services/engineClient';
 import { mockImageSiblings } from './support/imageSiblings';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
-import {
-  getViewportFitController,
-  invokeViewportFitAction,
-  registerViewportFitController,
-} from '../utils/viewportFitRegistry';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { printCapability } from '../viewers/printCapability';
+import {
+  invokeZoomFitAction,
+  registerZoomFitCapability,
+  zoomFitCapability,
+} from '../viewers/zoomFitCapability';
 
 function makeDoc(
   docId: number,
@@ -61,24 +62,24 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
     const onFitPage = vi.fn();
     const onActual = vi.fn();
 
-    const unregister = registerViewportFitController(99, {
+    const unregister = registerZoomFitCapability('document:99', {
       fitWidth: onFitWidth,
       fitPage: onFitPage,
       actualSize: onActual,
       getActiveMode: () => 'fit_width',
     });
 
-    expect(getViewportFitController(99)?.getActiveMode?.()).toBe('fit_width');
-    expect(invokeViewportFitAction(99, 'fit_width')).toBe(true);
-    expect(invokeViewportFitAction(99, 'fit_page')).toBe(true);
-    expect(invokeViewportFitAction(99, 'actual_size')).toBe(true);
+    expect(zoomFitCapability('document:99')?.getActiveMode?.()).toBe('fit_width');
+    expect(invokeZoomFitAction('document:99', 'fit_width')).toBe(true);
+    expect(invokeZoomFitAction('document:99', 'fit_page')).toBe(true);
+    expect(invokeZoomFitAction('document:99', 'actual_size')).toBe(true);
     expect(onFitWidth).toHaveBeenCalledTimes(1);
     expect(onFitPage).toHaveBeenCalledTimes(1);
     expect(onActual).toHaveBeenCalledTimes(1);
 
     unregister();
-    expect(getViewportFitController(99)).toBeNull();
-    expect(invokeViewportFitAction(99, 'fit_width')).toBe(false);
+    expect(zoomFitCapability('document:99')).toBeNull();
+    expect(invokeZoomFitAction('document:99', 'fit_width')).toBe(false);
   });
 
   it('exposes Fit Width on ImageViewer and registers system fit controller', async () => {
@@ -130,11 +131,12 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
 
     await screen.findByTestId('image-more-tools-btn');
     act(() => {
-      expect(invokeViewportFitAction(301, 'fit_width')).toBe(true);
+      expect(invokeZoomFitAction('document:301', 'fit_width')).toBe(true);
     });
+    const imgZoom = zoomFitCapability('document:301');
     const imgCtrl = getViewportFitController(301);
-    expect(imgCtrl?.getActiveMode?.()).toBe('fit_width');
-    expect(imgCtrl?.zoomIn).toBeTypeOf('function');
+    expect(imgZoom?.getActiveMode?.()).toBe('fit_width');
+    expect(imgZoom?.zoomIn).toBeTypeOf('function');
     expect(printCapability('document:301')?.print).toBeTypeOf('function');
     expect(imgCtrl?.openProperties).toBeTypeOf('function');
 
@@ -180,7 +182,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
     expect(article.className).toContain('max-w-5xl');
 
     act(() => {
-      expect(invokeViewportFitAction(302, 'fit_width')).toBe(true);
+      expect(invokeZoomFitAction('document:302', 'fit_width')).toBe(true);
     });
     expect(screen.getByTestId('docx-content-article').className).toContain('max-w-none');
 

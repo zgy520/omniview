@@ -9,9 +9,9 @@ import type { DocOpenResponse } from '../../types/engine';
 import type { ContextMenuContribution } from '../../utils/contextMenuContributions';
 import { ContextMenu, MenuGroup } from '../ContextMenu';
 import { collectViewerCommands } from '../../utils/commandRegistry';
-import { getViewportFitController } from '../../utils/viewportFitRegistry';
 import { findCapability } from '../../viewers/findCapability';
 import { printCapability } from '../../viewers/printCapability';
+import { zoomFitCapability } from '../../viewers/zoomFitCapability';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { isNonFileViewUri, resolveViewCapabilities } from '../../viewers/viewRegistry';
@@ -86,23 +86,23 @@ export function ShellFileContextMenu({
   const tabId = menu.origin === 'tab' ? targetDocId : null;
   if (targetDocId !== null && (!targetTab || targetTab.uri !== menu.uri)) return null;
   if (menu.origin === 'file' && isNonFile && !menu.viewerItems.length) return null;
-  const ctrl = body ? getViewportFitController(targetDocId) : null;
   const targetViewId =
     body && targetDocId !== null
       ? (useAppStore.getState().viewBindings[targetDocId]?.viewId ?? `document:${targetDocId}`)
       : null;
+  const zoomFitCap = body ? zoomFitCapability(targetViewId) : null;
   const findCap = body ? findCapability(targetViewId) : undefined;
   const printCap = body ? printCapability(targetViewId) : undefined;
   const onFind = findCap ? () => findCap.toggle() : undefined;
   const focusedObject = menu.viewerItems.some(action => action.objectOnly);
   const commands = body && !focusedObject ? collectViewerCommands(targetDocId) : [];
   const zoom = [
-    [t('menu.zoom_in'), ctrl?.zoomIn],
-    [t('menu.zoom_out'), ctrl?.zoomOut],
-    [t('menu.zoom_reset'), ctrl?.resetZoom],
-    [t(ctrl?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'), ctrl?.fitWidth],
-    [t(ctrl?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'), ctrl?.fitPage],
-    [t(ctrl?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'), ctrl?.actualSize],
+    [t('menu.zoom_in'), zoomFitCap?.zoomIn],
+    [t('menu.zoom_out'), zoomFitCap?.zoomOut],
+    [t('menu.zoom_reset'), zoomFitCap?.resetZoom],
+    [t(zoomFitCap?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'), zoomFitCap?.fitWidth],
+    [t(zoomFitCap?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'), zoomFitCap?.fitPage],
+    [t(zoomFitCap?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'), zoomFitCap?.actualSize],
   ] as const;
   const item = (id: string, label: string, run?: () => void, shortcut?: string) => run && (
     <button key={id} type="button" role="menuitem" data-testid={id}

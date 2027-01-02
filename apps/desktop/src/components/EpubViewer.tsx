@@ -14,6 +14,7 @@ import {
 import { registerPrintCapability } from '../viewers/printCapability';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -422,9 +423,9 @@ export function EpubViewer({
     });
   }, [epubViewId, hasChapter]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const fitFixedPage = () => view.applyFxlZoom('fit');
-    return registerViewportFitController(tab.doc_id, {
+    return registerZoomFitCapability(epubViewId, {
       ...(isFixedLayout
         ? {
             fitPage: fitFixedPage,
@@ -468,15 +469,17 @@ export function EpubViewer({
                 Math.round((view.fontSizeRef.current / DEFAULT_EPUB_FONT_SIZE) * 100),
               ),
           }),
-      ...(hasBook
-        ? {
-            openProperties: () => shellCtrlRef.current.openProperties(),
-            propertiesLabelKey: 'epub_viewer.properties_title',
-          }
-        : {}),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.doc_id, isFixedLayout, hasBook, hasChapter, isFxlFit, isFxlActual, i18n.language, t]);
+  }, [epubViewId, isFixedLayout, hasChapter, isFxlFit, isFxlActual, i18n.language, t]);
+
+  useEffect(() => {
+    if (!hasBook) return;
+    return registerViewportFitController(tab.doc_id, {
+      openProperties: () => shellCtrlRef.current.openProperties(),
+      propertiesLabelKey: 'epub_viewer.properties_title',
+    });
+  }, [tab.doc_id, hasBook]);
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {

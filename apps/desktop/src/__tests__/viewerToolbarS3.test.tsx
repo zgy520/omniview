@@ -17,6 +17,7 @@ import type { DocOpenResponse } from '../types/engine';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { findCapability } from '../viewers/findCapability';
 import { printCapability } from '../viewers/printCapability';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 import { frameScreen } from './support/frames';
 import { mockImageSiblings } from './support/imageSiblings';
 
@@ -344,8 +345,9 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(within(imgSpecific).queryByTestId('image-info-btn')).not.toBeInTheDocument();
     expect(within(imgSpecific).queryByTestId('image-print-btn')).not.toBeInTheDocument();
     expect(within(imgSpecific).queryByTestId('image-zen-btn')).not.toBeInTheDocument();
+    const imgZoom = zoomFitCapability('document:901');
     const imgCtrl = getViewportFitController(901);
-    expect(imgCtrl?.zoomIn).toBeTypeOf('function');
+    expect(imgZoom?.zoomIn).toBeTypeOf('function');
     expect(printCapability('document:901')?.print).toBeTypeOf('function');
     expect(imgCtrl?.openProperties).toBeTypeOf('function');
     assertSingleSourceTooltips(imgSpecific);
@@ -418,7 +420,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
       expect(within(officeSpecific).queryByTestId('office-search-toggle-btn')).not.toBeInTheDocument();
       expect(within(officeSpecific).queryByTestId('office-open-default-btn')).not.toBeInTheDocument();
       expect(within(officeBar).getByTestId('docbar-find-btn')).toBeInTheDocument();
-      const ctrl = getViewportFitController(902);
+      const ctrl = zoomFitCapability('document:902');
       expect(findCapability('document:902')?.toggle).toBeTypeOf('function');
       if (kind === 'docx') {
         expect(within(officeSpecific).queryByTestId('docx-zoom-trigger')).not.toBeInTheDocument();
@@ -509,8 +511,9 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(within(epubSpecific).queryByText('Scroll')).not.toBeInTheDocument();
     expect(within(epubStatus).getByTestId('epub-prev-page-btn')).toBeInTheDocument();
     expect(within(epubStatus).getByTestId('epub-next-page-btn')).toBeInTheDocument();
+    const epubZoom = zoomFitCapability('document:903');
     const epubCtrl = getViewportFitController(903);
-    expect(epubCtrl?.zoomIn).toBeTypeOf('function');
+    expect(epubZoom?.zoomIn).toBeTypeOf('function');
     expect(findCapability('document:903')?.toggle).toBeTypeOf('function');
     expect(printCapability('document:903')?.print).toBeTypeOf('function');
     expect(epubCtrl?.openProperties).toBeTypeOf('function');

@@ -9,7 +9,7 @@ import { docClient } from '../services/docClient';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload } from '../types/engine';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 
 const baseTab: DocOpenResponse = {
   doc_id: 1,
@@ -260,7 +260,7 @@ describe('TextViewer component', () => {
     expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument();
     expect(screen.getByTestId('bookmarks-toggle-btn')).toBeInTheDocument();
 
-    const ctrl = getViewportFitController(baseTab.doc_id);
+    const ctrl = zoomFitCapability(`document:${baseTab.doc_id}`);
     expect(ctrl?.getZoomLabel?.()).toBe('100%');
 
     act(() => {

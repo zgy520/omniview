@@ -4,15 +4,19 @@ import { subscribeNotesToast } from '../services/notesBridge';
 import { useAppStore } from '../store/appStore';
 import {
   getViewportFitController,
-  invokeViewportFitAction,
   subscribeViewportFitRegistry,
-  subscribeZoomFeedback,
-  type ViewportFitAction,
 } from '../utils/viewportFitRegistry';
 import {
   printCapability,
   subscribePrintCapability,
 } from '../viewers/printCapability';
+import {
+  invokeZoomFitAction,
+  subscribeZoomFeedback,
+  subscribeZoomFitCapability,
+  zoomFitCapability,
+  type ViewportFitAction,
+} from '../viewers/zoomFitCapability';
 
 export interface UseShellViewportAndToastsOptions {
   focusedDocId: number | null;
@@ -35,6 +39,12 @@ export function useShellViewportAndToasts({
   const [zoomToast, setZoomToast] = useState<string | null>(null);
   const zoomToastTimerRef = useRef<number | null>(null);
   const lastSnapshotTriggerSeqRef = useRef<number>(snapshotTriggerSeq);
+
+  const focusedViewId = useAppStore((s) =>
+    focusedDocId !== null
+      ? (s.viewBindings[focusedDocId]?.viewId ?? `document:${focusedDocId}`)
+      : null,
+  );
 
   const showShellToast = useCallback((message: string) => {
     setShellToast(message);
@@ -67,6 +77,8 @@ export function useShellViewportAndToasts({
   // so the shell never re-renders on live zoom or viewport changes.
   const focusedDocIdRef = useRef(focusedDocId);
   focusedDocIdRef.current = focusedDocId;
+  const focusedViewIdRef = useRef(focusedViewId);
+  focusedViewIdRef.current = focusedViewId;
   const fitSignatureRef = useRef('');
   useEffect(() => {
     let cancelled = false;
@@ -76,25 +88,23 @@ export function useShellViewportAndToasts({
       if (cancelled) return;
       const docId = focusedDocIdRef.current;
       const ctrl = getViewportFitController(docId);
-      const viewId =
-        docId !== null
-          ? (useAppStore.getState().viewBindings[docId]?.viewId ?? `document:${docId}`)
-          : null;
+      const viewId = focusedViewIdRef.current;
+      const zoomFit = zoomFitCapability(viewId);
       const printCap = printCapability(viewId);
       const signature = [
-        ctrl?.fitWidth,
-        ctrl?.fitPage,
-        ctrl?.actualSize,
-        ctrl?.documentActionsInMenu,
-        ctrl?.zoomIn,
-        ctrl?.zoomOut,
-        ctrl?.resetZoom,
-        ctrl?.openProperties,
-        printCap,
-        printCap?.isPrinting?.(),
-      ]
-        .map(Boolean)
-        .join('|');
+        docId ?? '',
+        viewId ?? '',
+        Boolean(zoomFit?.fitWidth),
+        Boolean(zoomFit?.fitPage),
+        Boolean(zoomFit?.actualSize),
+        Boolean(zoomFit?.documentActionsInMenu),
+        Boolean(zoomFit?.zoomIn),
+        Boolean(zoomFit?.zoomOut),
+        Boolean(zoomFit?.resetZoom),
+        Boolean(ctrl?.openProperties),
+        Boolean(printCap),
+        Boolean(printCap?.isPrinting?.()),
+      ].join('|');
       if (signature === fitSignatureRef.current) return;
       fitSignatureRef.current = signature;
       setFitRegistryVersion((v) => v + 1);
@@ -106,13 +116,15 @@ export function useShellViewportAndToasts({
     };
     check();
     const unsubscribeFit = subscribeViewportFitRegistry(schedule);
+    const unsubscribeZoomFit = subscribeZoomFitCapability(schedule);
     const unsubscribePrint = subscribePrintCapability(schedule);
     return () => {
       cancelled = true;
       unsubscribeFit();
+      unsubscribeZoomFit();
       unsubscribePrint();
     };
-  }, [focusedDocId]);
+  }, [focusedDocId, focusedViewId]);
 
   useEffect(() => {
     const unsubscribe = subscribeZoomFeedback((label) => {
@@ -136,16 +148,21 @@ export function useShellViewportAndToasts({
 
   const handleViewportFitAction = useCallback(
     (action: ViewportFitAction) => {
-      invokeViewportFitAction(focusedDocId, action);
+      invokeZoomFitAction(focusedViewId, action);
       setViewMenuOpen(false);
     },
-    [focusedDocId, setViewMenuOpen],
+    [focusedViewId, setViewMenuOpen],
   );
 
   const activeFitCtrl = useMemo(() => {
     void fitRegistryVersion;
     return getViewportFitController(focusedDocId);
   }, [focusedDocId, fitRegistryVersion]);
+
+  const activeZoomFitCap = useMemo(() => {
+    void fitRegistryVersion;
+    return zoomFitCapability(focusedViewId);
+  }, [focusedViewId, fitRegistryVersion]);
 
   const triggerWindowSnapshot = useCallback(async () => {
     closeAllMenusAndPalette();
@@ -175,6 +192,7 @@ export function useShellViewportAndToasts({
 
   return {
     activeFitCtrl,
+    activeZoomFitCap,
     handleViewportFitAction,
     shellToast,
     showShellToast,

@@ -32,7 +32,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, ImageDocumentInfo } from '../types/engine';
-import { getViewportFitController, invokeViewportFitAction } from '../utils/viewportFitRegistry';
+import { invokeZoomFitAction, zoomFitCapability } from '../viewers/zoomFitCapability';
 import { mockImageSiblings, wholeDirectory } from './support/imageSiblings';
 
 const baseImageTab: DocOpenResponse = {
@@ -264,13 +264,13 @@ describe('ImageViewer component', () => {
 
     // Fit Width <-> Fit Window via shell ViewportFit registry
     act(() => {
-      expect(invokeViewportFitAction(baseImageTab.doc_id, 'fit_width')).toBe(true);
+      expect(invokeZoomFitAction(`document:${baseImageTab.doc_id}`, 'fit_width')).toBe(true);
     });
-    expect(getViewportFitController(baseImageTab.doc_id)?.getActiveMode?.()).toBe('fit_width');
+    expect(zoomFitCapability(`document:${baseImageTab.doc_id}`)?.getActiveMode?.()).toBe('fit_width');
     act(() => {
-      expect(invokeViewportFitAction(baseImageTab.doc_id, 'fit_page')).toBe(true);
+      expect(invokeZoomFitAction(`document:${baseImageTab.doc_id}`, 'fit_page')).toBe(true);
     });
-    expect(getViewportFitController(baseImageTab.doc_id)?.getActiveMode?.()).toBe('fit_page');
+    expect(zoomFitCapability(`document:${baseImageTab.doc_id}`)?.getActiveMode?.()).toBe('fit_page');
 
     // Open Filmstrip, Info sidebar (via Alt+Enter), and pick Dark backdrop
     fireEvent.click(screen.getByTestId('image-filmstrip-toggle'));
@@ -405,7 +405,7 @@ describe('ImageViewer component', () => {
     // Mid-zoom (~51%) selects z=1 half-res tiles so intermediate zooms stay crisp without exceeding tile cap
     fireEvent.keyDown(window, { key: '1' });
     act(() => {
-      const ctrl = getViewportFitController(11);
+      const ctrl = zoomFitCapability('document:11');
       ctrl?.zoomOut?.();
       ctrl?.zoomOut?.();
       ctrl?.zoomOut?.();
@@ -825,7 +825,7 @@ describe('ImageViewer component', () => {
       const beforeScrollTransform = layer.style.transform;
       fireEvent.wheel(screen.getByTestId('image-stage'), { deltaY: 120 });
       expect(layer.style.transform).not.toBe(beforeScrollTransform);
-      expect(getViewportFitController(50)?.getActiveMode?.()).toBe('fit_width');
+      expect(zoomFitCapability('document:50')?.getActiveMode?.()).toBe('fit_width');
 
       // Rotate, flip, change backdrop, lock eyedropper -> Esc exits eyedropper
       fireEvent.keyDown(window, { key: 'r' });
@@ -846,7 +846,7 @@ describe('ImageViewer component', () => {
       fireEvent.click(screen.getByTestId('image-more-tools-btn'));
       fireEvent.click(screen.getByTestId('image-reset-view-btn'));
       expect(layer.style.transform).toContain('scale(1, 1) rotate(0deg)');
-      expect(getViewportFitController(50)?.getActiveMode?.()).not.toBe('fit_width');
+      expect(zoomFitCapability('document:50')?.getActiveMode?.()).not.toBe('fit_width');
 
       // Image decode error displays clean fallback message
       const img = layer.querySelector('img');
@@ -1094,7 +1094,7 @@ describe('ImageViewer component', () => {
     expect(await screen.findByText(/1920 × 1080 · SVG/)).toBeInTheDocument();
     fireEvent.keyDown(window, { key: '1' });
     act(() => {
-      const ctrl = getViewportFitController(201);
+      const ctrl = zoomFitCapability('document:201');
       for (let i = 0; i < 4; i += 1) ctrl?.zoomIn?.();
     });
     const svgLayer = screen.getByTestId('image-transform-layer');

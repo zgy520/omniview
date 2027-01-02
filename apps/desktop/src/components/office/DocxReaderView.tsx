@@ -15,7 +15,8 @@ import {
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
-import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { emitZoomFeedback, registerZoomFitCapability } from '../../viewers/zoomFitCapability';
 import {
   notifyFindCapabilityChanged,
   registerFindCapability,
@@ -591,8 +592,8 @@ export function DocxReaderView({
     });
   }, [docxViewId]);
 
-  useEffect(() => {
-    return registerViewportFitController(docId, {
+  useLayoutEffect(() => {
+    return registerZoomFitCapability(docxViewId, {
       fitLabelKeys: {
         fit_width: 'text_viewer.md_width_full',
         fit_page: 'text_viewer.md_width_wide',
@@ -622,14 +623,16 @@ export function DocxReaderView({
         shellCtrlRef.current.onZoomChange(1);
       },
       getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
-      ...(onOpenProperties
-        ? {
-            openProperties: onOpenProperties,
-            propertiesLabelKey: 'menu.document_properties',
-          }
-        : {}),
     });
-  }, [docId, docxWidthMode, onOpenProperties]);
+  }, [docxViewId, docxWidthMode]);
+
+  useEffect(() => {
+    if (!onOpenProperties) return;
+    return registerViewportFitController(docId, {
+      openProperties: onOpenProperties,
+      propertiesLabelKey: 'menu.document_properties',
+    });
+  }, [docId, onOpenProperties]);
 
   const docxCmdRef = useRef({
     outlineOpen,

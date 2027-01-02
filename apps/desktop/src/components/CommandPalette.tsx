@@ -20,12 +20,10 @@ import {
   subscribeLoadedFiles,
   type LoadedFileEntry,
 } from './explorer/loadedFiles';
-import {
-  getViewportFitController,
-  type ViewportFitAction,
-} from '../utils/viewportFitRegistry';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { findCapability } from '../viewers/findCapability';
 import { printCapability } from '../viewers/printCapability';
+import { zoomFitCapability, type ViewportFitAction } from '../viewers/zoomFitCapability';
 
 /** One character would match nearly every card. */
 const MIN_NOTES_QUERY_CHARS = 2;
@@ -405,6 +403,7 @@ function CommandPaletteDialog({
       const ctrl = getViewportFitController(activeDocId);
       const activeViewId =
         useAppStore.getState().viewBindings[activeDocId]?.viewId ?? `document:${activeDocId}`;
+      const zoomFitCap = zoomFitCapability(activeViewId);
       const findCap = findCapability(activeViewId);
       const onFind = findCap ? () => findCap.toggle() : undefined;
       if (onFind) {
@@ -417,41 +416,41 @@ function CommandPaletteDialog({
           run: onFind,
         });
       }
-      if (ctrl?.zoomIn) {
+      if (zoomFitCap?.zoomIn) {
         out.push({
           id: 'viewer-zoom-in',
           group: viewerGroup,
           label: t('menu.zoom_in'),
           shortcut: 'Ctrl++',
           keywords: 'zoom in enlarge',
-          run: ctrl.zoomIn,
+          run: zoomFitCap.zoomIn,
         });
       }
-      if (ctrl?.zoomOut) {
+      if (zoomFitCap?.zoomOut) {
         out.push({
           id: 'viewer-zoom-out',
           group: viewerGroup,
           label: t('menu.zoom_out'),
           shortcut: 'Ctrl+-',
           keywords: 'zoom out shrink',
-          run: ctrl.zoomOut,
+          run: zoomFitCap.zoomOut,
         });
       }
-      if (ctrl?.resetZoom) {
+      if (zoomFitCap?.resetZoom) {
         out.push({
           id: 'viewer-zoom-reset',
           group: viewerGroup,
           label: t('menu.zoom_reset'),
           shortcut: 'Ctrl+0',
           keywords: 'zoom reset 100%',
-          run: ctrl.resetZoom,
+          run: zoomFitCap.resetZoom,
         });
       }
       if (onViewportFit && fitCapabilities?.fitWidth) {
         out.push({
           id: 'action-fit-width',
           group: viewerGroup,
-          label: t(ctrl?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'),
+          label: t(zoomFitCap?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'),
           run: () => onViewportFit('fit_width'),
         });
       }
@@ -459,7 +458,7 @@ function CommandPaletteDialog({
         out.push({
           id: 'action-fit-page',
           group: viewerGroup,
-          label: t(ctrl?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'),
+          label: t(zoomFitCap?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'),
           run: () => onViewportFit('fit_page'),
         });
       }
@@ -467,7 +466,7 @@ function CommandPaletteDialog({
         out.push({
           id: 'action-actual-size',
           group: viewerGroup,
-          label: t(ctrl?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'),
+          label: t(zoomFitCap?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'),
           run: () => onViewportFit('actual_size'),
         });
       }

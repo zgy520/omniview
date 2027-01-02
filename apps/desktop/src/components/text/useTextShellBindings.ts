@@ -35,7 +35,8 @@ import {
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
-import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { emitZoomFeedback, registerZoomFitCapability } from '../../viewers/zoomFitCapability';
 import { bookmarkCommands, bookmarkShortcut } from '../../viewers/bookmarkCapability';
 import {
   notifyFindCapabilityChanged,
@@ -275,7 +276,7 @@ export function useTextShellBindings({
     });
   }, [textViewId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const fitProps =
       viewMode === 'csv_table'
         ? {}
@@ -298,17 +299,22 @@ export function useTextShellBindings({
                   | 'fit_width'
                   | 'actual_size',
             };
-    return registerViewportFitController(tab.doc_id, {
+    return registerZoomFitCapability(textViewId, {
       ...fitProps,
       zoomIn: () => shellCtrlRef.current.adjustFontSize(1),
       zoomOut: () => shellCtrlRef.current.adjustFontSize(-1),
       resetZoom: () => shellCtrlRef.current.resetFontSize(),
       getZoomLabel: () => `${Math.round((fontSizeRef.current / defaultFontSize) * 100)}%`,
-      openProperties: () => shellCtrlRef.current.openProperties(),
-      propertiesLabelKey: 'menu.document_properties',
       documentActionsInMenu: logToolbar,
     });
-  }, [tab.doc_id, viewMode, mdWidthMode, wrap, isMarkdownDoc, logToolbar, progress, setWrap, fontSizeRef, defaultFontSize]);
+  }, [textViewId, viewMode, mdWidthMode, wrap, isMarkdownDoc, logToolbar, progress, setWrap, fontSizeRef, defaultFontSize]);
+
+  useEffect(() => {
+    return registerViewportFitController(tab.doc_id, {
+      openProperties: () => shellCtrlRef.current.openProperties(),
+      propertiesLabelKey: 'menu.document_properties',
+    });
+  }, [tab.doc_id]);
 
   // Listen to background sparse index completion and streaming search hits
   useEffect(() => {

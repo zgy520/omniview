@@ -23,7 +23,7 @@ import {
   isPropertiesShortcut,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
-import { emitZoomFeedback } from '../../utils/viewportFitRegistry';
+import { emitZoomFeedback } from '../../viewers/zoomFitCapability';
 import { isAddBookmarkShortcut } from '../../viewers/bookmarkCapability';
 import { isElementNode, ownerDocumentOf } from './epubDom';
 import type { FxlSpreadSlot } from './epubFxlSpread';

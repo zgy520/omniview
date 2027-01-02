@@ -5,7 +5,6 @@ import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import {
   getViewportFitController,
   subscribeViewportFitRegistry,
-  type ViewportFitAction,
 } from '../utils/viewportFitRegistry';
 import {
   findCapability,
@@ -15,6 +14,11 @@ import {
   printCapability,
   subscribePrintCapability,
 } from '../viewers/printCapability';
+import {
+  subscribeZoomFitCapability,
+  zoomFitCapability,
+  type ViewportFitAction,
+} from '../viewers/zoomFitCapability';
 import { IconInfo, IconPrint, IconSearch } from './Icons';
 import { ViewerZoomCapsule, type ZoomFitOption } from './ViewerZoomCapsule';
 
@@ -58,18 +62,20 @@ export function ViewerDocumentBar({
   const zoomWrapRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
-    if (docId === undefined) return;
+    if (docId === undefined && !viewId) return;
     const bump = () => setRegistryVersion((v) => v + 1);
     const unsubFit = subscribeViewportFitRegistry(bump);
+    const unsubZoomFit = subscribeZoomFitCapability(bump);
     const unsubFind = subscribeFindCapability(bump);
     const unsubPrint = subscribePrintCapability(bump);
     bump();
     return () => {
       unsubFit();
+      unsubZoomFit();
       unsubFind();
       unsubPrint();
     };
-  }, [docId]);
+  }, [docId, viewId]);
 
   useEffect(() => {
     if (!zoomMenuOpen) return;
@@ -92,6 +98,7 @@ export function ViewerDocumentBar({
   void registryVersion;
   void zoomTick;
   const ctrl = docId !== undefined ? getViewportFitController(docId) : null;
+  const zoomFitCap = zoomFitCapability(viewId);
   const findCap = findCapability(viewId);
   const printCap = printCapability(viewId);
   const onFind = findCap ? () => findCap.toggle() : undefined;
@@ -99,61 +106,62 @@ export function ViewerDocumentBar({
 
   const hasFind = Boolean(onFind);
   // Capability remains registered even when this viewer prefers the app menus.
-  const inMenu = Boolean(ctrl?.documentActionsInMenu);
-  const hasZoom = !inMenu && Boolean(ctrl?.zoomIn && ctrl?.zoomOut);
-  const hasFit = !inMenu && Boolean(ctrl?.fitWidth || ctrl?.fitPage || ctrl?.actualSize);
+  const inMenu = Boolean(zoomFitCap?.documentActionsInMenu);
+  const hasZoom = !inMenu && Boolean(zoomFitCap?.zoomIn && zoomFitCap?.zoomOut);
+  const hasFit =
+    !inMenu && Boolean(zoomFitCap?.fitWidth || zoomFitCap?.fitPage || zoomFitCap?.actualSize);
   const hasPrint = !inMenu && Boolean(printCap);
   const hasProperties = !inMenu && Boolean(ctrl?.openProperties);
   const hasCommonTools = hasFind || hasZoom || hasFit || hasPrint || hasProperties;
 
-  const activeFitMode: ViewportFitAction | 'custom' = ctrl?.getActiveMode?.() ?? 'custom';
-  const zoomLabel = ctrl?.getZoomLabel?.() ?? '100%';
+  const activeFitMode: ViewportFitAction | 'custom' = zoomFitCap?.getActiveMode?.() ?? 'custom';
+  const zoomLabel = zoomFitCap?.getZoomLabel?.() ?? '100%';
 
   const fitOptions: ZoomFitOption[] = [];
-  if (ctrl?.fitWidth) {
+  if (zoomFitCap?.fitWidth) {
     fitOptions.push({
       id: 'fit_width',
-      label: t(ctrl?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'),
+      label: t(zoomFitCap.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'),
       active: activeFitMode === 'fit_width',
       testId: 'docbar-fit-width',
       onSelect: () => {
-        ctrl.fitWidth?.();
+        zoomFitCap.fitWidth?.();
         setZoomTick((v) => v + 1);
       },
     });
   }
-  if (ctrl?.fitPage) {
+  if (zoomFitCap?.fitPage) {
     fitOptions.push({
       id: 'fit_page',
-      label: t(ctrl?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'),
+      label: t(zoomFitCap.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'),
       active: activeFitMode === 'fit_page',
       testId: 'docbar-fit-page',
       onSelect: () => {
-        ctrl.fitPage?.();
+        zoomFitCap.fitPage?.();
         setZoomTick((v) => v + 1);
       },
     });
   }
-  if (ctrl?.actualSize) {
+  if (zoomFitCap?.actualSize) {
     fitOptions.push({
       id: 'actual_size',
-      label: t(ctrl?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'),
+      label: t(zoomFitCap.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'),
       active: activeFitMode === 'actual_size',
       testId: 'docbar-actual-size',
       onSelect: () => {
-        ctrl.actualSize?.();
+        zoomFitCap.actualSize?.();
         setZoomTick((v) => v + 1);
       },
     });
   }
-  if (ctrl?.resetZoom) {
+  if (zoomFitCap?.resetZoom) {
     fitOptions.push({
       id: 'reset_zoom',
       label: t('menu.zoom_reset'),
       shortcut: 'Ctrl+0',
       testId: 'docbar-zoom-reset',
       onSelect: () => {
-        ctrl.resetZoom?.();
+        zoomFitCap.resetZoom?.();
         setZoomTick((v) => v + 1);
       },
     });
@@ -198,11 +206,11 @@ export function ViewerDocumentBar({
             zoomInTitle={`${t('menu.zoom_in')} (Ctrl++)`}
             zoomOutTitle={`${t('menu.zoom_out')} (Ctrl+-)`}
             onZoomIn={() => {
-              ctrl?.zoomIn?.();
+              zoomFitCap?.zoomIn?.();
               setZoomTick((v) => v + 1);
             }}
             onZoomOut={() => {
-              ctrl?.zoomOut?.();
+              zoomFitCap?.zoomOut?.();
               setZoomTick((v) => v + 1);
             }}
             fitOptions={fitOptions}
@@ -217,43 +225,43 @@ export function ViewerDocumentBar({
 
         {!hasZoom && hasFit && (
           <div className="flex shrink-0 items-center gap-0.5">
-            {ctrl?.fitWidth && (
+            {zoomFitCap?.fitWidth && (
               <button
                 type="button"
                 data-testid="docbar-fit-width"
                 onClick={() => {
-                  ctrl.fitWidth?.();
+                  zoomFitCap.fitWidth?.();
                   setZoomTick((v) => v + 1);
                 }}
                 className={`ov-btn-ghost ${activeFitMode === 'fit_width' ? 'ov-btn-ghost-active' : ''}`}
               >
-                {t(ctrl?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width')}
+                {t(zoomFitCap.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width')}
               </button>
             )}
-            {ctrl?.fitPage && (
+            {zoomFitCap?.fitPage && (
               <button
                 type="button"
                 data-testid="docbar-fit-page"
                 onClick={() => {
-                  ctrl.fitPage?.();
+                  zoomFitCap.fitPage?.();
                   setZoomTick((v) => v + 1);
                 }}
                 className={`ov-btn-ghost ${activeFitMode === 'fit_page' ? 'ov-btn-ghost-active' : ''}`}
               >
-                {t(ctrl?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page')}
+                {t(zoomFitCap.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page')}
               </button>
             )}
-            {ctrl?.actualSize && (
+            {zoomFitCap?.actualSize && (
               <button
                 type="button"
                 data-testid="docbar-actual-size"
                 onClick={() => {
-                  ctrl.actualSize?.();
+                  zoomFitCap.actualSize?.();
                   setZoomTick((v) => v + 1);
                 }}
                 className={`ov-btn-ghost ${activeFitMode === 'actual_size' ? 'ov-btn-ghost-active' : ''}`}
               >
-                {t(ctrl?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size')}
+                {t(zoomFitCap.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size')}
               </button>
             )}
           </div>

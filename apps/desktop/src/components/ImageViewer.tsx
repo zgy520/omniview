@@ -101,6 +101,7 @@ import {
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -1320,8 +1321,8 @@ export function ImageViewer({
     });
   }, [imageViewId]);
 
-  useEffect(() => {
-    return registerViewportFitController(tab.doc_id, {
+  useLayoutEffect(() => {
+    return registerZoomFitCapability(imageViewId, {
       fitLabelKeys: {
         fit_page: 'image_viewer.fit_window',
         actual_size: 'viewport_fit.default_actual_size',
@@ -1340,10 +1341,15 @@ export function ImageViewer({
       resetZoom: () => shellCtrlRef.current.resetZoom(),
       getZoomLabel: () =>
         t('image_viewer.zoom_percent', { zoom: Math.round(latestRef.current.scale * 100) }),
+    });
+  }, [imageViewId, fitKind, t]);
+
+  useEffect(() => {
+    return registerViewportFitController(tab.doc_id, {
       openProperties: () => shellCtrlRef.current.toggleInfo(),
       propertiesLabelKey: 'image_viewer.info_toggle',
     });
-  }, [tab.doc_id, fitKind, t]);
+  }, [tab.doc_id]);
 
   const rotateBy = useCallback(
     (deltaDeg: number) => {

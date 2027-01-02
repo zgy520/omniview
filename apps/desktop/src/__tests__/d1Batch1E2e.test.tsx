@@ -14,7 +14,7 @@ import { useAppStore } from '../store/appStore';
 import { collectViewerCommands } from '../utils/commandRegistry';
 import { registerShellKeyHandlers } from '../utils/shortcut';
 import { flushViewerState } from '../utils/viewerFlush';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 import { printCapability } from '../viewers/printCapability';
 import { createD1E2eFixtures, type D1E2eFixtures } from './support/d1E2eFixtures.mjs';
 import {
@@ -719,7 +719,7 @@ describe('D1 Batch 1 full-stack E2E (real React UI -> IPC -> Rust Engine -> VFS 
       const beforeReflowTop = screen.getByTestId('md-chunked-scroller').scrollTop;
       act(() => {
         fireEvent.keyDown(window, { key: '=', ctrlKey: true });
-        getViewportFitController(mdDoc.doc_id)?.fitWidth?.();
+        zoomFitCapability(`document:${mdDoc.doc_id}`)?.fitWidth?.();
       });
       await new Promise((r) => setTimeout(r, 80));
       expect(screen.getByTestId('md-chunked-scroller').scrollTop).toBeGreaterThan(beforeReflowTop * 0.5);

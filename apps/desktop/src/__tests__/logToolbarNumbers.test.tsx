@@ -7,7 +7,7 @@ import { initI18nWithManifest, defaultManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { docClient } from '../services/docClient';
 import { useAppStore } from '../store/appStore';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 import { createLogNumberFormat } from '../components/text/utils/logNumbers';
 import type { DocOpenResponse, TextFilterSummary } from '../types/engine';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
@@ -111,8 +111,8 @@ describe('LOG-32: menu placement and wheel zoom', () => {
     expect(within(plainBar).getByTestId('docbar-properties-btn')).toBeInTheDocument();
 
     const [logScroller, plainScroller] = screen.getAllByTestId('text-virtual-scroller');
-    const logZoom = () => getViewportFitController(logTab.doc_id)?.getZoomLabel?.();
-    const plainZoom = () => getViewportFitController(plainTab.doc_id)?.getZoomLabel?.();
+    const logZoom = () => zoomFitCapability(`document:${logTab.doc_id}`)?.getZoomLabel?.();
+    const plainZoom = () => zoomFitCapability(`document:${plainTab.doc_id}`)?.getZoomLabel?.();
     expect(logZoom()).toBe('100%');
     expect(plainZoom()).toBe('100%');
 

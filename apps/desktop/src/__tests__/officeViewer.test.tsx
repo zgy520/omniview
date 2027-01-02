@@ -25,7 +25,7 @@ import { useAppStore } from '../store/appStore';
 import { printCapability } from '../viewers/printCapability';
 import type { DocOpenResponse } from '../types/engine';
 import type { OfficeDocumentInfo, SheetRangeResponse } from '../types/office';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 import { flushViewerState } from '../utils/viewerFlush';
 
 const baseOfficeTab: DocOpenResponse = {
@@ -437,7 +437,7 @@ describe('OfficeViewer component', () => {
     // Font zoom in via Ctrl+= and shell View controller reset
     fireEvent.keyDown(window, { key: '=', ctrlKey: true });
     expect(parseFloat(article.style.fontSize)).toBeCloseTo(15.4, 2);
-    const docxCtrl = getViewportFitController(41);
+    const docxCtrl = zoomFitCapability('document:41');
     expect(docxCtrl?.getZoomLabel?.()).toBe('110%');
     act(() => {
       docxCtrl?.resetZoom?.();
@@ -517,7 +517,7 @@ describe('OfficeViewer component', () => {
     expect(screen.getByText('Slide 1 / 2')).toBeInTheDocument();
 
     // Shell zoom controller & zoom shortcut
-    const pptxCtrl = getViewportFitController(42);
+    const pptxCtrl = zoomFitCapability('document:42');
     expect(pptxCtrl?.getZoomLabel?.()).toBe('100%');
     act(() => {
       pptxCtrl?.zoomIn?.();
@@ -1862,7 +1862,7 @@ describe('OfficeViewer component', () => {
     });
 
     // Zoom via Ctrl+=, Ctrl+wheel, and Ctrl+0 reset (50% - 200%)
-    const ctrl = getViewportFitController(87);
+    const ctrl = zoomFitCapability('document:87');
     expect(ctrl?.getZoomLabel?.()).toBe('100%');
     fireEvent.keyDown(window, { key: '=', ctrlKey: true });
     expect(ctrl?.getZoomLabel?.()).toBe('110%');

@@ -20,8 +20,14 @@ import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { THEME_SWATCHES } from '../../utils/themeSwatches';
-import { emitZoomFeedback, getViewportFitController, type ViewportFitAction, type ViewportFitController } from '../../utils/viewportFitRegistry';
+import { getViewportFitController, type ViewportFitController } from '../../utils/viewportFitRegistry';
 import { printCapability } from '../../viewers/printCapability';
+import {
+  emitZoomFeedback,
+  zoomFitCapability as getZoomFitCapability,
+  type ViewportFitAction,
+  type ZoomFitCapability,
+} from '../../viewers/zoomFitCapability';
 import { collectViewerCommands } from '../../utils/commandRegistry';
 
 export type ShellTopMenuId = 'file' | 'view' | 'help';
@@ -48,6 +54,7 @@ export interface ShellTopMenubarProps {
   activeTab: DocOpenResponse | null;
   directoryActive?: boolean;
   documentMenuController?: ViewportFitController;
+  zoomFitCap?: ZoomFitCapability;
   onViewportFit: (action: ViewportFitAction) => void;
   onCloseActiveTab?: () => void;
   zenMode: boolean;
@@ -96,6 +103,7 @@ export function ShellTopMenubar({
   activeTab,
   directoryActive,
   documentMenuController,
+  zoomFitCap,
   onViewportFit,
   onCloseActiveTab,
   zenMode,
@@ -129,13 +137,13 @@ export function ShellTopMenubar({
   const printCap = printCapability(activeViewId);
   const reloadable = activeTab !== null && resolveViewCapabilities(activeTab).hasDiskFile;
   const ctrl = documentMenuController;
-  const showZoom = ctrl?.zoomIn || ctrl?.zoomOut || ctrl?.resetZoom;
-  const resetLabel = ctrl?.resetZoom === ctrl?.fitPage ? 'viewport_fit.fit_page' : 'menu.zoom_reset';
-  const activeMode = viewMenuOpen ? ctrl?.getActiveMode?.() : undefined;
+  const showZoom = zoomFitCap?.zoomIn || zoomFitCap?.zoomOut || zoomFitCap?.resetZoom;
+  const resetLabel = zoomFitCap?.resetZoom === zoomFitCap?.fitPage ? 'viewport_fit.fit_page' : 'menu.zoom_reset';
+  const activeMode = viewMenuOpen ? zoomFitCap?.getActiveMode?.() : undefined;
   const fits: ViewportFitAction[] = [];
-  if (ctrl?.fitWidth) fits.push('fit_width');
-  if (ctrl?.fitPage && ctrl.fitPage !== ctrl.resetZoom) fits.push('fit_page');
-  if (ctrl?.actualSize && ctrl.actualSize !== ctrl.resetZoom) fits.push('actual_size');
+  if (zoomFitCap?.fitWidth) fits.push('fit_width');
+  if (zoomFitCap?.fitPage && zoomFitCap.fitPage !== zoomFitCap.resetZoom) fits.push('fit_page');
+  if (zoomFitCap?.actualSize && zoomFitCap.actualSize !== zoomFitCap.resetZoom) fits.push('actual_size');
 
   const invokePrintAction = () => {
     const cap = printCapability(activeViewId);
@@ -147,14 +155,20 @@ export function ShellTopMenubar({
   const invokeDocumentAction = (action: 'openProperties' | 'zoomIn' | 'zoomOut' | 'resetZoom') => {
     // Resolve again on invocation: a pane may have changed its presentation
     // policy or unmounted since the menu opened.
-    const controller = getViewportFitController(activeTab?.doc_id ?? null);
-    if (!controller?.[action]) return;
-    setTopMenu(null);
-    controller[action]();
-    if (action === 'zoomIn' || action === 'zoomOut' || action === 'resetZoom') {
-      const display = controller.getZoomLabel?.();
-      if (display) emitZoomFeedback(display);
+    if (action === 'openProperties') {
+      const controller = getViewportFitController(activeTab?.doc_id ?? null);
+      if (!controller?.openProperties) return;
+      setTopMenu(null);
+      controller.openProperties();
+      return;
     }
+    const cap = getZoomFitCapability(activeViewId);
+    const handler = cap?.[action];
+    if (!handler) return;
+    setTopMenu(null);
+    handler();
+    const display = cap.getZoomLabel?.();
+    if (display) emitZoomFeedback(display);
   };
 
   return (
@@ -561,23 +575,23 @@ export function ShellTopMenubar({
             data-testid="view-menu-popover"
             className="ov-popover ov-top-menu absolute start-0 top-full z-40 mt-1 rounded-lg p-1 text-xs"
           >
-            {showZoom && documentMenuController && (
+            {showZoom && zoomFitCap && (
               <>
-                {documentMenuController.zoomIn && (
+                {zoomFitCap.zoomIn && (
                   <button type="button" role="menuitem" data-testid="view-menu-zoom-in-btn"
                     className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('zoomIn')}>
                     <span className="min-w-0">{t('menu.zoom_in')}</span>
                     <kbd className="ov-kbd">Ctrl++</kbd>
                   </button>
                 )}
-                {documentMenuController.zoomOut && (
+                {zoomFitCap.zoomOut && (
                   <button type="button" role="menuitem" data-testid="view-menu-zoom-out-btn"
                     className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('zoomOut')}>
                     <span className="min-w-0">{t('menu.zoom_out')}</span>
                     <kbd className="ov-kbd">Ctrl+-</kbd>
                   </button>
                 )}
-                {documentMenuController.resetZoom && (
+                {zoomFitCap.resetZoom && (
                   <button type="button" role="menuitem" data-testid="view-menu-zoom-reset-btn"
                     className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('resetZoom')}>
                     <span className="min-w-0">{t(resetLabel)}</span>
@@ -599,7 +613,7 @@ export function ShellTopMenubar({
                     className="ov-menu-item justify-between"
                     onClick={() => onViewportFit(action)}
                   >
-                    {t(ctrl?.fitLabelKeys?.[action] ?? `viewport_fit.${action}`)}
+                    {t(zoomFitCap?.fitLabelKeys?.[action] ?? `viewport_fit.${action}`)}
                     {activeMode === action && <IconCheck size={12} className="shrink-0" />}
                   </button>
                 ))}

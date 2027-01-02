@@ -1589,6 +1589,14 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-zoom-fit-capability"></a>
+## P2-85 · CAP-03 跨格式缩放与适配能力独立化（按 `viewId` 路由）
+
+对应[自测记录](phase2-roadmap.md#phase2-zoom-fit-capability)（已完成自动化自测与隔离 Release WebView2 冒烟，未打标签、未发布；待用户集中验收签收）。
+
+- [ ] **同文件双开分屏独立缩放与适配**：分别将 PDF 与长文本/图片在分屏双开为 `#1` / `#2`（图片需关闭底部「联动对比」开关），在文档栏点击放大/缩小、切换「视图 → 适应页宽 / 适应整页 / 实际大小」、使用正文右键缩放与 `Ctrl+K` 命令面板重置缩放，确认仅当前聚焦分屏的缩放比例与排版变化，另一侧 `#1`/`#2` 保持不变。
+- [ ] **全格式缩放与速查表一致性**：依次打开图片、PDF、EPUB（流式与固定版式）、DOCX、PPTX、XLSX、文本/Markdown、轻量编辑与自由记事画布，验证工具栏缩放胶囊、视图菜单（含日志工具外置到菜单场景）及 `Ctrl+/` 快捷键速查表中的缩放条目可用、反馈浮标正常且无外层横向溢出。
+
 <a id="phase2-explorer-text-decomposition"></a>
 ## P2-84 · 资源管理器与文本查看器模块化拆分（零行为变更）
 

@@ -96,7 +96,8 @@ import {
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
-import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
+import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { emitZoomFeedback, registerZoomFitCapability } from '../viewers/zoomFitCapability';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -2347,8 +2348,8 @@ export function PdfViewer({
     });
   }, [pdfViewId]);
 
-  useEffect(() => {
-    return registerViewportFitController(tab.doc_id, {
+  useLayoutEffect(() => {
+    return registerZoomFitCapability(pdfViewId, {
       fitLabelKeys: {
         fit_width: 'pdf_viewer.fit_width',
         fit_page: 'pdf_viewer.fit_page',
@@ -2362,10 +2363,15 @@ export function PdfViewer({
       zoomOut: () => fitHandlersRef.current.zoomOut(),
       resetZoom: () => fitHandlersRef.current.resetZoom(),
       getZoomLabel: () => `${Math.round(latestRef.current.zoom * 100)}%`,
+    });
+  }, [pdfViewId, fitMode]);
+
+  useEffect(() => {
+    return registerViewportFitController(tab.doc_id, {
       openProperties: () => fitHandlersRef.current.openProperties(),
       propertiesLabelKey: 'pdf_viewer.properties_title',
     });
-  }, [tab.doc_id, fitMode]);
+  }, [tab.doc_id]);
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {

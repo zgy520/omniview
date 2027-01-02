@@ -7,6 +7,7 @@ import type { ViewportFitController } from '../utils/viewportFitRegistry';
 import { bookmarkCapability, commandsForBookmarkCapability } from '../viewers/bookmarkCapability';
 import { commandsForFindCapability, findCapability } from '../viewers/findCapability';
 import { printCapability } from '../viewers/printCapability';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 
 interface ShortcutEntry {
   keys: string;
@@ -103,6 +104,7 @@ export function ShortcutCheatsheetModal({
   ];
   const findCap = viewId ? findCapability(viewId) : undefined;
   const printCap = viewId ? printCapability(viewId) : undefined;
+  const zoomFitCap = viewId ? zoomFitCapability(viewId) : undefined;
   {
     const isEditorKind = activeViewerKind === 'editor_draft' || activeViewerKind === 'editor';
     const isCanvasKind = activeViewerKind === 'canvas_page';
@@ -120,8 +122,8 @@ export function ShortcutCheatsheetModal({
         entries.push({ keys: cmd.shortcut, labelKey: cmd.label });
       }
     }
-    if (controller?.zoomIn && controller.zoomOut && !isCanvasKind) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
-    if (controller?.resetZoom && !isCanvasKind) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
+    if (zoomFitCap?.zoomIn && zoomFitCap.zoomOut && !isCanvasKind) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
+    if (zoomFitCap?.resetZoom && !isCanvasKind) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
     if (printCap && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
     if (controller?.openProperties) entries.push({ keys: getEffectiveShortcut('properties', shortcutOverrides), labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
     if (entries.length) groups.push({

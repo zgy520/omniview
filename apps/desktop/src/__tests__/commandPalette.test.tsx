@@ -10,6 +10,7 @@ import { SpreadsheetCanvasView } from '../components/office/SpreadsheetCanvasVie
 import { engineClient } from '../services/engineClient';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import { registerFindCapability } from '../viewers/findCapability';
+import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 
 describe('CommandPalette and SettingsModal components', () => {
   it('filters commands and switches theme via keyboard in CommandPalette', async () => {
@@ -166,7 +167,7 @@ describe('CommandPalette and SettingsModal components', () => {
       toggle: onToggleFind,
       close: vi.fn(),
     });
-    const unregisterCtrl = registerViewportFitController(42, {
+    const unregisterCtrl = registerZoomFitCapability('document:42', {
       zoomIn: vi.fn(),
     });
 

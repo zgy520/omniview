@@ -33,7 +33,7 @@ import { CodeOutlinePanel } from '../components/text/CodeOutlinePanel';
 import { PdfSidebarPanel } from '../components/pdf/PdfSidebarPanel';
 import { BookmarkList } from '../features/bookmarks/BookmarkList';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 import { flushViewerState } from '../utils/viewerFlush';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
@@ -880,7 +880,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(article.style.fontSize).toBe('26px');
     assertNoLayoutViolations();
     // Registry exposes the clamped zoom percentage at the 26px upper bound.
-    expect(getViewportFitController(524)?.getZoomLabel?.()).toBe('186%');
+    expect(zoomFitCapability('document:524')?.getZoomLabel?.()).toBe('186%');
 
     for (let i = 0; i < 16; i++) expect(wheel(article, 3, { deltaMode: 1 })).toBe(false);
     expect(article.style.fontSize).toBe('11px');
@@ -1547,7 +1547,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
     fireEvent.click(tocToggle);
     expect(await screen.findByTestId('pdf-outline-item-0')).toHaveTextContent(LONG_KEY);
-    const pdfZoom = getViewportFitController(pdfTab.doc_id)!;
+    const pdfZoom = zoomFitCapability(`document:${pdfTab.doc_id}`)!;
     act(() => { for (let n = 0; n < 16; n++) pdfZoom.zoomIn?.(); });
     expect(pdfZoom.getZoomLabel?.()).toBe('600%');
     assertNoLayoutViolations();

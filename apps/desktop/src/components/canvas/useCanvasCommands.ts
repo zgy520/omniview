@@ -3,12 +3,12 @@ import type { TFunction } from 'i18next';
 import type { CanvasBlockDto, CanvasViewport } from '../../generated/core';
 import { contributeViewerCommands } from '../../utils/commandRegistry';
 import { registerDocumentKeyHandler } from '../../utils/shortcut';
-import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import {
   notifyFindCapabilityChanged,
   registerFindCapability,
 } from '../../viewers/findCapability';
 import { registerPrintCapability } from '../../viewers/printCapability';
+import { registerZoomFitCapability } from '../../viewers/zoomFitCapability';
 import type { PaperStyle } from './CanvasToolbar';
 
 export interface UseCanvasCommandsOptions {
@@ -124,6 +124,17 @@ export function useCanvasCommands({
     });
   }, [viewId, searchInputRef, setSearchOpen]);
 
+  useLayoutEffect(() => {
+    return registerZoomFitCapability(viewId, {
+      fitPage: fitView,
+      fitLabelKeys: { fit_page: 'notes.fit_view' },
+      zoomIn: () => zoomAt(viewportRef.current.zoom * 1.2),
+      zoomOut: () => zoomAt(viewportRef.current.zoom / 1.2),
+      resetZoom: () => zoomAt(1),
+      getZoomLabel: () => `${Math.round(viewportRef.current.zoom * 100)}%`,
+    });
+  }, [fitView, viewId, viewportRef, zoomAt]);
+
   useEffect(() => {
     if (docId === undefined) return;
     const openFind = () => {
@@ -133,14 +144,6 @@ export function useCanvasCommands({
         searchInputRef.current?.select();
       });
     };
-    const unregFit = registerViewportFitController(docId, {
-      fitPage: fitView,
-      fitLabelKeys: { fit_page: 'notes.fit_view' },
-      zoomIn: () => zoomAt(viewportRef.current.zoom * 1.2),
-      zoomOut: () => zoomAt(viewportRef.current.zoom / 1.2),
-      resetZoom: () => zoomAt(1),
-      getZoomLabel: () => `${Math.round(viewportRef.current.zoom * 100)}%`,
-    });
     const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
       if (e.defaultPrevented || e.isComposing) return false;
       if (
@@ -299,7 +302,6 @@ export function useCanvasCommands({
       },
     ]);
     return () => {
-      unregFit();
       unregKey();
       unregCmd();
     };

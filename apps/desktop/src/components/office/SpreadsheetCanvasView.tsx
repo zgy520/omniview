@@ -16,7 +16,8 @@ import {
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
-import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { emitZoomFeedback, registerZoomFitCapability } from '../../viewers/zoomFitCapability';
 import { useAppStore } from '../../store/appStore';
 import {
   notifyFindCapabilityChanged,
@@ -1073,20 +1074,22 @@ export function SpreadsheetCanvasView({
     });
   }, [sheetViewId]);
 
-  useEffect(() => {
-    return registerViewportFitController(docId, {
+  useLayoutEffect(() => {
+    return registerZoomFitCapability(sheetViewId, {
       zoomIn: () => applySheetZoom(zoomRef.current + SHEET_ZOOM_STEP, false),
       zoomOut: () => applySheetZoom(zoomRef.current - SHEET_ZOOM_STEP, false),
       resetZoom: () => applySheetZoom(1, false),
       getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
-      ...(onOpenProperties
-        ? {
-            openProperties: onOpenProperties,
-            propertiesLabelKey: 'menu.document_properties',
-          }
-        : {}),
     });
-  }, [docId, applySheetZoom, onOpenProperties]);
+  }, [sheetViewId, applySheetZoom]);
+
+  useEffect(() => {
+    if (!onOpenProperties) return;
+    return registerViewportFitController(docId, {
+      openProperties: onOpenProperties,
+      propertiesLabelKey: 'menu.document_properties',
+    });
+  }, [docId, onOpenProperties]);
 
   const isCellNonEmpty = useCallback((r: number, c: number): boolean | null => {
     const chunk = chunkCacheRef.current.getChunk(

@@ -10,6 +10,7 @@ import {
   getViewportFitControllerByView,
   registerViewportFitController,
 } from '../utils/viewportFitRegistry';
+import { registerZoomFitCapability, zoomFitCapability } from '../viewers/zoomFitCapability';
 
 function makeDoc(docId: number, uri: string): DocOpenResponse {
   return {
@@ -117,30 +118,35 @@ describe('viewIdentity (WS-05 / ADR-012)', () => {
     useAppStore.getState().openTab(makeDoc(30, 'file:///D:/docs/a.txt'));
     const viewId = useAppStore.getState().activeViewId!;
 
-    const ctrl1 = { zoomIn: vi.fn(), zoomOut: vi.fn(), resetZoom: vi.fn(), getZoomLabel: () => '100%' };
+    const ctrl1 = { openProperties: vi.fn(), propertiesLabelKey: 'menu.document_properties' };
     const unregFit1 = registerViewportFitController(30, ctrl1);
+    const zoom1 = { zoomIn: vi.fn(), zoomOut: vi.fn(), resetZoom: vi.fn(), getZoomLabel: () => '100%' };
+    const unregZoom1 = registerZoomFitCapability(viewId, zoom1);
     const unregCmd1 = registerViewerCommandProvider(30, () => [
       { id: 'cmd-1', label: 'First', keywords: 'first', run: vi.fn() },
     ]);
 
     expect(getViewportFitControllerByView(useAppStore.getState().viewBindings, viewId)).toBe(ctrl1);
+    expect(zoomFitCapability(viewId)).toBe(zoom1);
     expect(collectViewerCommandsByView(useAppStore.getState().viewBindings, viewId)).toHaveLength(1);
 
     // Reload swaps doc_id 30 -> 41 while viewId stays constant.
     unregFit1();
     unregCmd1();
     useAppStore.getState().replaceTab(30, makeDoc(41, 'file:///D:/docs/a.txt'));
-    const ctrl2 = { zoomIn: vi.fn(), zoomOut: vi.fn(), resetZoom: vi.fn(), getZoomLabel: () => '120%' };
+    const ctrl2 = { openProperties: vi.fn(), propertiesLabelKey: 'menu.document_properties' };
     const unregFit2 = registerViewportFitController(41, ctrl2);
     const unregCmd2 = registerViewerCommandProvider(41, () => [
       { id: 'cmd-2', label: 'Second', keywords: 'second', run: vi.fn() },
     ]);
 
     expect(getViewportFitControllerByView(useAppStore.getState().viewBindings, viewId)).toBe(ctrl2);
+    expect(zoomFitCapability(viewId)).toBe(zoom1);
     expect(collectViewerCommandsByView(useAppStore.getState().viewBindings, viewId)[0].id).toBe(
       'cmd-2',
     );
     unregFit2();
+    unregZoom1();
     unregCmd2();
   });
 });

@@ -8,7 +8,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
-import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { registerZoomFitCapability } from '../viewers/zoomFitCapability';
 import { getViewerComponent, registerViewer, type ViewerHostProps } from '../viewers/registry';
 
 /**
@@ -248,7 +248,8 @@ describe('shell and viewer re-renders', () => {
 
   it('re-renders the shell for viewport-fit changes only when the capabilities or the mode change', async () => {
     await renderApp();
-    let unregister = registerViewportFitController(first.doc_id, { fitWidth: () => {} });
+    const viewId = `document:${first.doc_id}`;
+    let unregister = registerZoomFitCapability(viewId, { fitWidth: () => {} });
     await settle();
     expect.soft(renders.app).toBeGreaterThan(0);
     expect.soft(renders.viewer).toBe(0);
@@ -258,7 +259,7 @@ describe('shell and viewer re-renders', () => {
     for (let i = 0; i < 5; i++) {
       act(() => {
         unregister();
-        unregister = registerViewportFitController(first.doc_id, { fitWidth: () => {} });
+        unregister = registerZoomFitCapability(viewId, { fitWidth: () => {} });
       });
     }
     await settle();
@@ -266,7 +267,7 @@ describe('shell and viewer re-renders', () => {
 
     act(() => {
       unregister();
-      unregister = registerViewportFitController(first.doc_id, { fitWidth: () => {}, fitPage: () => {} });
+      unregister = registerZoomFitCapability(viewId, { fitWidth: () => {}, fitPage: () => {} });
     });
     await settle();
     expect.soft(renders.app).toBeGreaterThan(0);

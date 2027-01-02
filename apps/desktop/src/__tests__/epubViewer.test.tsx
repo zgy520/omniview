@@ -17,7 +17,7 @@ import {
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
-import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { zoomFitCapability } from '../viewers/zoomFitCapability';
 import type { DocOpenResponse } from '../types/engine';
 import type {
   EpubBookInfo,
@@ -2432,7 +2432,7 @@ describe('EpubViewer component', () => {
 
     expect(await frameScreen.findByText('FXL Spread Page 1')).toBeInTheDocument();
     // Zoom in FXL page from Fit -> 125% via shell View controller
-    const fxlCtrl43 = getViewportFitController(43);
+    const fxlCtrl43 = zoomFitCapability('document:43');
     act(() => {
       fxlCtrl43?.zoomIn?.();
     });
@@ -2859,7 +2859,7 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
     expect(await frameScreen.findByText('固定版式页面')).toBeInTheDocument();
-    const fxlCtrl68 = getViewportFitController(68);
+    const fxlCtrl68 = zoomFitCapability('document:68');
     expect(fxlCtrl68?.getZoomLabel?.()).toBe('适应');
     act(() => {
       fxlCtrl68?.zoomIn?.();

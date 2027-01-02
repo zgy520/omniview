@@ -22,7 +22,8 @@ import { ShellTopMenubar, type ShellTopMenuId } from './ShellTopMenubar';
 import type { DirectoryTab, ThemePreference } from '../../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../../types/engine';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
-import type { ViewportFitAction, ViewportFitController } from '../../utils/viewportFitRegistry';
+import type { ViewportFitController } from '../../utils/viewportFitRegistry';
+import type { ViewportFitAction, ZoomFitCapability } from '../../viewers/zoomFitCapability';
 import { engineClient } from '../../services/engineClient';
 
 export interface ShellTitleBarProps {
@@ -62,6 +63,7 @@ export interface ShellTitleBarProps {
   hasPreviousLocation: boolean;
   isHomeForeground: boolean;
   activeFitCtrl: ViewportFitController | null;
+  activeZoomFitCap?: ZoomFitCapability | null;
   alwaysOnTop: boolean;
   themePreference: ThemePreference;
   snapshotShortcut: string;
@@ -131,6 +133,7 @@ export function ShellTitleBar({
   hasPreviousLocation,
   isHomeForeground,
   activeFitCtrl,
+  activeZoomFitCap,
   alwaysOnTop,
   themePreference,
   snapshotShortcut,
@@ -202,6 +205,7 @@ export function ShellTitleBar({
           activeTab={focusedTab}
           directoryActive={focusedDirectoryTab !== null}
           documentMenuController={activeFitCtrl ?? undefined}
+          zoomFitCap={activeZoomFitCap ?? undefined}
           onViewportFit={onViewportFit}
           onCloseActiveTab={closeActiveTab}
           zenMode={zenMode}

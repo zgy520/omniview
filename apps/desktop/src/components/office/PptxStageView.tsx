@@ -12,7 +12,8 @@ import {
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
-import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { emitZoomFeedback, registerZoomFitCapability } from '../../viewers/zoomFitCapability';
 import {
   notifyFindCapabilityChanged,
   registerFindCapability,
@@ -341,9 +342,9 @@ export function PptxStageView({
     });
   }, [pptxViewId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const fitSlide = () => setZoomFactor(1);
-    return registerViewportFitController(docId, {
+    return registerZoomFitCapability(pptxViewId, {
       fitPage: fitSlide,
       actualSize: fitSlide,
       getActiveMode: () => (Math.abs(zoomFactorRef.current - 1) < 0.01 ? 'fit_page' : 'custom'),
@@ -357,14 +358,16 @@ export function PptxStageView({
       },
       resetZoom: fitSlide,
       getZoomLabel: () => `${Math.round(zoomFactorRef.current * 100)}%`,
-      ...(onOpenProperties
-        ? {
-            openProperties: onOpenProperties,
-            propertiesLabelKey: 'menu.document_properties',
-          }
-        : {}),
     });
-  }, [docId, isDefaultZoom, setZoomFactor, onOpenProperties]);
+  }, [pptxViewId, isDefaultZoom, setZoomFactor]);
+
+  useEffect(() => {
+    if (!onOpenProperties) return;
+    return registerViewportFitController(docId, {
+      openProperties: onOpenProperties,
+      propertiesLabelKey: 'menu.document_properties',
+    });
+  }, [docId, onOpenProperties]);
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => [

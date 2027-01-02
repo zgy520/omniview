@@ -18,6 +18,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
+- [CAP-03 跨格式缩放与适配能力独立化](#phase2-zoom-fit-capability)（`P2-85`）已实施并自测，已完成 AI 隔离 Windows Release 真机 WebView2 冒烟验证（未打标签、未发布），[人工 QA](manual-qa.md#phase2-zoom-fit-capability) 仍待用户集中验收签收。
 - [资源管理器与文本查看器模块化拆分](#phase2-explorer-text-decomposition)（`P2-84`）已提交（`422f3e47`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，3/3 通过，未打标签、未发布）。
 - [CAP-02 跨格式打印能力独立化](#phase2-print-capability)（`P2-83`）已提交（`98257376`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（5/5 通过，未打标签、未发布）。
 - [CAP-01 全格式查找收口与 2 处真机体验修复](#phase2-find-cap-closeout)（`P2-82`）已提交（`4ef551ef`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（未打标签、未发布）。
@@ -26,6 +27,25 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [轻量编辑器与无限画布体验及性能深化](#phase2-editor-canvas-perf-052)（`P2-79`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
 - [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已提交并推送 `master`（未打标签、未发布），已补齐 AI 隔离 Windows Release 真机 WebView2 复验，待用户签收。
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
+
+<a id="phase2-zoom-fit-capability"></a>
+### P2-85 · CAP-03 跨格式缩放与适配能力独立化（按 `viewId` 路由）（2027-01-02，已完成自测与 AI 真机冒烟，待人工 QA 签收）
+
+按已批准选项 A 抽离独立 `CAP-03` 缩放与适配能力模块（`viewers/zoomFitCapability.ts`），将全部 9 个视图与 7 个外壳消费入口统一按 `viewId` 路由，彻底移除 `ViewportFitController` 中的缩放/适配/`documentActionsInMenu` 字段，并修复分屏同型视图切换时的能力签名缓存问题（**不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，[人工复验](manual-qa.md#phase2-zoom-fit-capability)。
+
+- **关键结构**：
+  - 新增 `viewers/zoomFitCapability.ts`（`ViewportFitAction`、`ZoomFitCapability`、`registerZoomFitCapability`、`zoomFitCapability`、`subscribeZoomFitCapability`、`notifyZoomFitCapabilityChanged`、`emitZoomFeedback`、`subscribeZoomFeedback`、`invokeZoomFitAction`）。
+  - 迁入全部 9 个视图：`ImageViewer.tsx`、`PdfViewer.tsx`、`EpubViewer.tsx`、`useTextShellBindings.ts`、`LightweightTextEditor.tsx`、`useCanvasCommands.ts`、`DocxReaderView.tsx`、`PptxStageView.tsx`、`SpreadsheetCanvasView.tsx`（全部于 `useLayoutEffect` 按各自 `viewId` 注册）。
+  - 迁移全部 7 个外壳消费端：`useShellViewportAndToasts.ts`（在 `fitSignatureRef` 纳入 `docId`/`viewId` 以防同型分屏签名碰撞导致视图菜单漏刷新）、`ViewerDocumentBar.tsx`、`ShellTopMenubar.tsx`、`ShellTitleBar.tsx`、`CommandPalette.tsx`、`ShellFileContextMenu.tsx`、`ShortcutCheatsheetModal.tsx`、`App.tsx`；同步将 `viewportFitRegistry.ts` 收敛为仅管理 `openProperties` 与 `propertiesLabelKey`。
+- **ADR-010** 01/04/07/10/11/15：缩放与适配状态严格按 `viewId` 路由并归属视图本身；同文件分屏双开互不串扰；纯查看路径零额外开销。
+- **自测结果**：
+  - `python tests/scripts/check_architecture.py`（0 违规）、`test_*.py`（40/40）、`cargo fmt --check`、3 组 `cargo clippy -- -D warnings`、`cargo test --workspace`（0 失败）：全部通过。
+  - `pnpm.cmd typecheck`（0 错误）、`pnpm.cmd ipc:check`（8+4 文件）、Vitest（`--maxWorkers=3 --minWorkers=1`）：**190 文件 1,965/1,965 通过**（迁改 14 个既有测试并新增 `zoomFitCapability.test.tsx`）。
+  - 定向 E2E（12/12 通过）：`same-file-independent`、`split-sheet-tools`、`split-status-owner`、`shell-navigation`、`pdf-page-search`、`epub-navigation`、`docx-outline`、`slide-presentation`、`phase2-editor-lifecycle`、`phase2-notes-canvas`、`top-menu-navigation`、`context-menu-targets`（`navigationToInteractive` P50 `248.4 ms` / P95 `259.9 ms`）。
+- **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p285`、标识 `com.omniview.p285.qa`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop` 或 `com.omniview.p237.qa`）：
+  - **体积与分块**：`check_fitness.py` 通过——Release EXE `22.74 MB`（LZMA `7.11 MB`）、PDFium `7.50 MB`（LZMA `2.91 MB`）、组合 LZMA **`10.02 MB`**、NSIS `OmniView_0.5.0_x64-setup.exe` **`10.32 MB`**；Vite 懒加载分块独立（`App` `370.53 KB`、`TextViewer` `451.31 KB`、`NotesCanvasWorkspace` `319.34 KB`、`EpubViewer` `255.01 KB`、`ExplorerView` `218.97 KB`、`PdfViewer` `165.35 KB`、`LightweightTextEditor` `154.36 KB`、`OfficeViewer` `113.37 KB`、`ImageViewer` `89.84 KB`）。
+  - **WebView2 双开独立性冒烟**：PDF 同文件分屏双开（`110%`）仅操作 `#2` 放大至 `150%`、`视图 → 适应页宽` 与命令面板重置为 `100%`，全程 `#1` 保持 `110%`；图片分屏双开解除对比联动后仅操作 `#1` 放大（`55% → 69%`），`#2` 保持 `55%`；2 张截图核对正常且无外层横向溢出。
+  - **清理**：已清理 `target/review-p285/release/{build,incremental,omniview_desktop.pdb}`，保留可执行与 NSIS 验收入口。
 
 <a id="phase2-explorer-text-decomposition"></a>
 ### P2-84 · 资源管理器与文本查看器模块化拆分（零行为变更）（2027-01-02，已提交 `422f3e47`，AI 授权模拟人工验收通过）

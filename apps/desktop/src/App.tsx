@@ -382,6 +382,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
   const {
     activeFitCtrl,
+    activeZoomFitCap,
     handleViewportFitAction,
     shellToast,
     showShellToast,
@@ -950,6 +951,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           hasPreviousLocation={hasPreviousLocation}
           isHomeForeground={foreground === null}
           activeFitCtrl={activeFitCtrl}
+          activeZoomFitCap={activeZoomFitCap}
           alwaysOnTop={alwaysOnTop}
           themePreference={themePreference}
           snapshotShortcut={snapshotShortcut}
@@ -1292,9 +1294,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           snapshotShortcut={snapshotShortcut}
           shortcutOverrides={shortcutOverrides}
           fitCapabilities={{
-            fitWidth: Boolean(activeFitCtrl?.fitWidth),
-            fitPage: Boolean(activeFitCtrl?.fitPage),
-            actualSize: Boolean(activeFitCtrl?.actualSize),
+            fitWidth: Boolean(activeZoomFitCap?.fitWidth),
+            fitPage: Boolean(activeZoomFitCap?.fitPage),
+            actualSize: Boolean(activeZoomFitCap?.actualSize),
           }}
           onViewportFit={handleViewportFitAction}
         />
