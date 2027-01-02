@@ -18,7 +18,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
-- [CAP-01 全格式查找收口与 2 处真机体验修复](#phase2-find-cap-closeout)（`P2-82`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
+- [CAP-01 全格式查找收口与 2 处真机体验修复](#phase2-find-cap-closeout)（`P2-82`）已提交（`4ef551ef`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（未打标签、未发布）。
 - [大文件模块化拆分](#phase2-large-file-decomposition)（`P2-81`）已提交（`3620de45`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，未打标签、未发布）。
 - [CAP-01 跨格式查找能力样板](#phase2-find-capability-pilot)（`P2-80`）已提交（`cb9eefb1`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（未打标签、未发布）。
 - [轻量编辑器与无限画布体验及性能深化](#phase2-editor-canvas-perf-052)（`P2-79`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
@@ -26,7 +26,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
 
 <a id="phase2-find-cap-closeout"></a>
-### P2-82 · CAP-01 全格式查找收口与 2 处真机体验修复（2027-01-02，自测与 AI 真机复验通过，待用户签收）
+### P2-82 · CAP-01 全格式查找收口与 2 处真机体验修复（2027-01-02，已提交 `4ef551ef`，AI 授权模拟人工验收通过）
 
 按已批准选项 A 完成 `CAP-01` 跨格式查找彻底收口并修复 `P2-80`/`P2-81` 真机复验中发现的 2 处交互细节（**不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，[人工复验](manual-qa.md#phase2-find-cap-closeout)。
 
@@ -45,7 +45,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p282`、标识 `com.omniview.p282.qa`，WebView2 `Edg/159.0.4402.78`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop` 或 `com.omniview.p237.qa`）：
   - **体积与分块**：`check_fitness.py` 通过——Release EXE `22.73 MB`（LZMA `7.10 MB`）、PDFium `7.50 MB`（LZMA `2.91 MB`）、组合 LZMA **`10.01 MB`**、NSIS `OmniView_0.5.0_x64-setup.exe` **`10.32 MB`**；Vite 懒加载保持独立（`App` 360.6 KB、`NotesCanvasWorkspace` 311.8 KB、`LightweightTextEditor` 150.7 KB、`OfficeViewer` 110.4 KB）。
   - **清理**：确认无 `review-p282` 进程后，仅删除 `target/review-p282/release/{build,incremental,omniview_desktop.pdb}`，保留 `omniview-desktop.exe`、`resources/pdfium.dll`、`locales/` 与 `bundle/nsis/OmniView_0.5.0_x64-setup.exe`。
-  - **真机用例**（6/6 通过）：`p282-docbar-pdf`（296 ms）、`p282-docbar-epub`（278 ms）、`p282-docbar-text`（268 ms）、`p282-office-docx`（254 ms）、`p282-office-xlsx`（297 ms）均验证 `docbar-find-btn` 开启时 `aria-expanded="true"` 且 `::after` 悬停气泡为 `none`、`Escape` 后复位为 `"false"`；`p282-canvas-west-resize`（270 ms）验证 `37 px` 单行文本框左侧 `canvas-resize-w`（高 `31 px`）上沿拖宽 `+93 px` 且 `0` 条连线误生成，而居中左侧端口仍正常拉出连线（`1` 条）。（脚本末尾日志行 `qa.report` 未导出不影响 6/6 用例与 `report.json` 通过结果。）
+  - **授权模拟人工验收**（`manual-qa.md` 3 项已勾选 `[x]`，8/8 通过）：`p282-docbar-{pdf,epub,text}` 与 `p282-office-{docx,xlsx}`（257–278 ms）均验证 `docbar-find-btn` 开启时 `aria-expanded="true"` 且 `::after` 悬停气泡为 `none`、`Escape` 复位 `"false"`；`p282-editor-find-and-shortcuts`（270 ms，`Ctrl+F` 与顶栏 `⌘` 命令面板开启，速查表 `allCtrlF: 1`、`docHasCtrlF: false`）；`p282-canvas-find-and-shortcuts`（267 ms，`Ctrl+F` 与 `Ctrl+K` 命令面板开启，速查表 `findKbds: 1`、`docHasCtrlF: false`）；`p282-canvas-west-resize`（270 ms，`37 px` 单行文本框左侧 `31 px` 抓手上沿 `+60 px`、下沿 `+48 px` 且连线 `0` 条，居中端口仍拉出连线 `1` 条）。5 张截图核对正常且无外层横向溢出。
 
 <a id="phase2-large-file-decomposition"></a>
 ### P2-81 · 大文件模块化拆分（零行为变更）（2027-01-02，已提交 `3620de45`，AI 授权模拟人工验收通过）

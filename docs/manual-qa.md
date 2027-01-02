@@ -1592,16 +1592,18 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 <a id="phase2-find-cap-closeout"></a>
 ## P2-82 · CAP-01 全格式查找收口与 2 处真机体验修复
 
-对应[自测记录](phase2-roadmap.md#phase2-find-cap-closeout)（未打标签、未发布，待用户签收）。
+对应[自测记录](phase2-roadmap.md#phase2-find-cap-closeout)（未打标签、未发布；用户授权 AI 按人为操作模拟完成验收）。
 
-- [ ] **全格式统一查找与悬停气泡隐藏**：分别打开 PDF、EPUB、TXT、DOCX、XLSX，鼠标停留在文档栏放大镜按钮上点击开启查找并保持光标悬停，确认 `查找` 悬停气泡不再遮挡搜索框左侧；按 `Escape` 关闭后恢复。
-- [ ] **轻量编辑与画布单源查找**：在轻量编辑与无限画布中验证 `Ctrl+F` 与命令面板 `Ctrl+K` 查找入口正常，且快捷键速查表无重复条目。
-- [ ] **画布单行文本框左侧缩放热区**：在画布双击新建单行文本框并选中，拖拽左侧边框上/下端应顺滑调宽且不误拉出连线；拖拽左侧居中端口圆点仍正常拉出连线。
+- [x] **全格式统一查找与悬停气泡隐藏**：分别打开 PDF、EPUB、TXT、DOCX、XLSX，鼠标停留在文档栏放大镜按钮上点击开启查找并保持光标悬停，确认 `查找` 悬停气泡不再遮挡搜索框左侧；按 `Escape` 关闭后恢复。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p282.qa`）
+- [x] **轻量编辑与画布单源查找**：在轻量编辑与无限画布中验证 `Ctrl+F` 与命令面板查找入口正常，且快捷键速查表无重复条目。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p282.qa`；注：Markdown 编辑态 `Ctrl+K` 为插入链接，命令面板经顶栏 `⌘` 按钮开启）
+- [x] **画布单行文本框左侧缩放热区**：在画布双击新建单行文本框并选中，拖拽左侧边框上/下端应顺滑调宽且不误拉出连线；拖拽左侧居中端口圆点仍正常拉出连线。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p282.qa`）
 
-**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p282.qa`，WebView2 `Edg/159.0.4402.78`，不代替以上勾选）：
-- `p282-docbar-pdf`（296 ms）、`p282-docbar-epub`（278 ms）、`p282-docbar-text`（268 ms）、`p282-office-docx`（254 ms）、`p282-office-xlsx`（297 ms）通过：悬停点击 `docbar-find-btn` 后 `aria-expanded="true"` 且 `::after` 为 `none`（气泡隐藏），`Escape` 后复位为 `"false"`。
-- `p282-canvas-west-resize`（270 ms）通过：`37 px` 高单行文本框左侧 `canvas-resize-w` 高 `31 px`，上沿拖宽 `+93 px` 且连线数为 `0`；居中左侧端口仍正常拉出连线（`1` 条）。
-- 截图核对：`p282-docbar-tooltip.png`、`p282-office-find.png`、`p282-canvas-west-resize.png` 视觉排版正常。
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p282.qa`，WebView2 `Edg/159.0.4402.78`，8/8 通过，按用户明确授权签收）：
+- `p282-docbar-pdf`（271 ms）、`p282-docbar-epub`（267 ms）、`p282-docbar-text`（272 ms）、`p282-office-docx`（278 ms）、`p282-office-xlsx`（257 ms）：悬停点击 `docbar-find-btn` 后 `aria-expanded="true"` 且 `::after` 悬停气泡为 `none`（完全隐藏），`Escape` 后复位为 `"false"`。
+- `p282-editor-find-and-shortcuts`（270 ms）：`Ctrl+F` 与顶栏 `⌘` 命令面板均能开启 `.cm-search` 并由 `Escape` 关闭；`帮助 → 快捷键` 速查表中 `文档通用` 无重复 `Ctrl+F`，`轻量编辑` 仅 1 条（`allCtrlF: 1`）。
+- `p282-canvas-find-and-shortcuts`（267 ms）：`Ctrl+F` 与命令面板 `Ctrl+K` 均能开启 `canvas-search-bar` 并由 `Escape` 关闭；`帮助 → 快捷键` 速查表中 `文档通用` 无重复 `Ctrl+F`，`自由记事画布` 仅 1 条（`findKbds: 1`）。
+- `p282-canvas-west-resize`（270 ms）：`37 px` 高单行文本框左侧 `canvas-resize-w` 高 `31 px`；上沿（`r.top + 3`）拖宽 `+60 px`、下沿（`r.bottom - 3`）拖宽 `+48 px`，两次均无连线误生成（`0` 条）；居中左侧端口仍正常拉出连线与续写节点（`1` 条）。
+- 截图核对：`p282-docbar-tooltip.png`、`p282-office-find.png`、`p282-editor-shortcuts.png`、`p282-canvas-shortcuts.png`、`p282-canvas-west-resize-both.png` 视觉排版正常。
 - 安装包体积：`OmniView_0.5.0_x64-setup.exe` **10.32 MB**，组合 LZMA **10.01 MB**（`check_fitness.py` 通过）。
 
 <a id="phase2-large-file-decomposition"></a>
