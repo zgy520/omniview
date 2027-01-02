@@ -1592,27 +1592,31 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 <a id="phase2-large-file-decomposition"></a>
 ## P2-81 · 大文件模块化拆分（零行为变更）
 
-对应[自测记录](phase2-roadmap.md#phase2-large-file-decomposition)（未打标签、未发布，待用户签收）。
+对应[自测记录](phase2-roadmap.md#phase2-large-file-decomposition)（未打标签、未发布；用户授权 AI 按人为操作模拟完成验收）。
 
-- [ ] **轻量编辑器拆分后回归**：打开 Markdown 与代码文件进入编辑，依次验证编辑、`Ctrl+S` 保存、撤销/重做、工具栏格式化、`Ctrl+F`/`Ctrl+H`/`Ctrl+G`、右键菜单、状态栏指标与返回只读均与拆分前一致，无横向溢出。
-- [ ] **无限画布拆分后回归**：打开画布页面验证点阵/横线/方格/纯白背景绘制、双击或工具栏添加文本块并自动保存、拖拽移动/缩放/框选、连线、右键菜单、更多/导出菜单与撤销/重做均与拆分前一致，无横向溢出。
+- [x] **轻量编辑器拆分后回归**：打开 Markdown 与代码文件进入编辑，依次验证编辑、`Ctrl+S` 保存、撤销/重做、工具栏格式化、`Ctrl+F`/`Ctrl+H`/`Ctrl+G`、右键菜单、状态栏指标与返回只读均与拆分前一致，无横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p281.qa`）
+- [x] **无限画布拆分后回归**：打开画布页面验证点阵/横线/方格/纯白背景绘制、双击或工具栏添加文本块并自动保存、拖拽移动/缩放/框选、连线、右键菜单、更多/导出菜单与撤销/重做均与拆分前一致，无横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p281.qa`）
 
-**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p281.qa`，WebView2 `Edg/159.0.4402.78`，不代替以上勾选）：
-- `p281-editor-smoke` 通过（304 ms）：`text-edit-btn` 进入编辑、写入并 `Ctrl+S` 落盘、`Ctrl+F` 查找框、`Ctrl+G` 跳转框与右键菜单均正常。
-- `p281-canvas-smoke` 通过（281 ms）：点阵背景、页面标题栏、浮动工具栏、右键菜单、更多/导出菜单与自动保存状态 `"已自动保存"` 均正常。
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p281.qa`，WebView2 `Edg/159.0.4402.78`，按用户明确授权模拟真实键鼠操作签收）：
+- `p281-editor-full`（Markdown，`245 ms`）通过：`text-edit-btn` 进入编辑、`editor-format-bar` 与状态栏（`UTF-8`、`LF`、`Markdown`、`第 4 行，第 1 列 · 共 8 行 · 138 字节`）正常；键入并 `Ctrl+S` 落盘；工具栏撤销/重做、加粗、无序列表、大纲与分屏预览切换正常；`Ctrl+F` 查找、`Ctrl+H` 替换（`replace_token → REPLACED_OK`）、`Ctrl+G` 跳转至第 4 行正常；右键菜单完整（含撤销/查找/跳转/软换行/保存/返回只读）并切换软换行；`editor-back-readonly-btn` 干净返回只读。
+- `p281-editor-json-full`（JSON，`282 ms`）通过：不渲染 Markdown 格式栏，显示 `editor-json-format-btn` 与 `语法正常`；格式化为 7 行并 `Ctrl+S` 落盘；`Ctrl+Z` / `Ctrl+Y` 撤销/重做正常；`Ctrl+F` / `Ctrl+H` / `Ctrl+G` 正常；右键菜单含 `格式化`；干净返回只读。
+- `p281-canvas-full`（`270 ms`）通过：4 种背景像素采样 `dots: 232`、`lines: 3,085`、`grid: 5,903`、`blank: 0`；双击空白处与点击工具栏按钮分别创建文本块 `Alpha Canvas Block` 与 `Beta Target Block`（`Escape` 提交，均达 `"已自动保存"`）；拖拽移动（`dx: +98, dy: +38`）、拖拽东侧可见宽度手柄缩放（`dw: +92`）、框选双块弹出 `canvas-multi-align-bar`、绘制贝塞尔连线（`0 → 1`）、工具栏撤销/重做连线（`1 → 0 → 1`）、空白处与块上右键菜单、更多/导出菜单与自动保存状态 `"已自动保存"` 均正常，无外层横向溢出且正常退出。
+- 截图核对：`p281-editor-md.png`、`p281-editor-json.png`、`p281-canvas-full.png` 视觉排版正常。
+- 备注（非本次回归，属既有设计/交互观察）：单行 44 px 高文本块的左侧 `canvas-resize-w`（`inset-y-3`）与居中 `h-4` 连接端口重叠，需通过右侧可见宽度手柄或块体更高时拖拽调整宽度。
 - 安装包体积与懒加载：`OmniView_0.5.0_x64-setup.exe` **10.32 MB**，组合 LZMA **10.01 MB**（`check_fitness.py` 通过）；`NotesCanvasWorkspace-Bv9WvF5e.js`（311.0 KB）与 `LightweightTextEditor-D7xnhsiu.js`（150.4 KB）保持独立懒加载分块。
 
 <a id="phase2-find-capability-pilot"></a>
 ## P2-80 · CAP-01 跨格式查找能力样板（PDF + EPUB）
 
-对应[自测记录](phase2-roadmap.md#phase2-find-capability-pilot)（已提交 `cb9eefb1`，未打标签、未发布，待用户签收）。
+对应[自测记录](phase2-roadmap.md#phase2-find-capability-pilot)（已提交 `cb9eefb1`，未打标签、未发布；用户授权 AI 按人为操作模拟完成验收）。
 
-- [ ] **PDF 查找统一入口**：从文档栏放大镜按钮、`Ctrl+F`、右键菜单与命令面板 `Ctrl+K` 分别唤起 PDF 查找，验证 `F3` / `Shift+F3` 步进、快速切换查询词结果收敛、同文件双开独立会话及 `Escape` 关闭。
-- [ ] **EPUB 跨章查找统一入口**：从文档栏放大镜按钮、`Ctrl+F` 与命令面板 `Ctrl+K` 分别唤起 EPUB 查找，验证跨章节检索、`F3` / `Shift+F3` 步进、快速切换查询词结果收敛及 `Escape` 关闭。
+- [x] **PDF 查找统一入口**：从文档栏放大镜按钮、`Ctrl+F`、右键菜单与命令面板 `Ctrl+K` 分别唤起 PDF 查找，验证 `F3` / `Shift+F3` 步进、快速切换查询词结果收敛、同文件双开独立会话及 `Escape` 关闭。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p281.qa`）
+- [x] **EPUB 跨章查找统一入口**：从文档栏放大镜按钮、`Ctrl+F` 与命令面板 `Ctrl+K` 分别唤起 EPUB 查找，验证跨章节检索、`F3` / `Shift+F3` 步进、快速切换查询词结果收敛及 `Escape` 关闭。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p281.qa`）
 
-**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p281.qa`，WebView2 `Edg/159.0.4402.78`，不代替以上勾选）：
-- `p280-pdf-find` 通过（273 ms）：`docbar-find-btn` → `"第 1 / 5 处"` → `F3` `"第 2 / 5 处"` → `Shift+F3` `"第 1 / 5 处"` → 快速改词 `"第 1 / 1 处"` → `Escape` 关闭 → `Ctrl+K` 命令面板重开。
-- `p280-epub-find` 通过（277 ms）：`Ctrl+F` 跨章查询 `章` → `"1 / 2"` → `F3` `"2 / 2"` → `Shift+F3` `"1 / 2"` → 快速改词 `包內` → `外部` 收敛 `"1 / 2"` → `Escape` 关闭 → `docbar-find-btn` 与 `Ctrl+K` 命令面板重开。
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p281.qa`，WebView2 `Edg/159.0.4402.78`，按用户明确授权模拟真实键鼠操作签收）：
+- `p280-pdf-full`（`263 ms`）通过：`docbar-find-btn`、`Ctrl+F`、正文右键 `ctx-find`、命令面板 `Ctrl+K` 全部 4 个入口均能唤起并由 `Escape` 关闭；`OmniViewPage` 命中 `"第 1 / 5 处"` → `F3` `"第 2 / 5 处"` → `Shift+F3` `"第 1 / 5 处"`；快速改词 `Token` → `OmniViewPage003` 收敛为 `"第 1 / 1 处"`；同文件分屏双开后左 `#1` 查 `OmniViewPage001`（`第 1 / 1 处`）、右 `#2` 查 `OmniViewPage004`（`第 1 / 1 处`），会话完全独立，`Escape` 仅关闭右侧查找栏而保留左侧。
+- `p280-epub-full`（`267 ms`）通过：`docbar-find-btn`、`Ctrl+F`、命令面板 `Ctrl+K` 全部 3 个入口均能唤起并由 `Escape` 关闭；跨章查询 `章` 在第 1 章命中 `"1 / 2"` → `F3` 跳至第 2 章 `"2 / 2"` → `Shift+F3` 返回第 1 章 `"1 / 2"`；快速改词 `包內` → `外部` 收敛于第 2 章 `"1 / 2"`。
+- 截图核对：`p280-pdf-full.png`、`p280-epub-full.png` 视觉排版正常。
 
 <a id="phase2-editor-canvas-perf-052"></a>
 ## P2-79 · 轻量编辑器与无限画布体验及性能深化
