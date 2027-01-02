@@ -18,7 +18,8 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
-- [资源管理器索引内存透明度、`Space` 解耦快速预览与临时集合批量协同](#phase2-explorer-deepening)（`P2-89`）已实施并完成定向自动化验证与 AI 隔离 Windows Release 真机人工模拟验收（3/3 通过，未打标签、未发布）。
+- [电子表格画布与文本搜索筛选超大模块拆分](#phase2-spreadsheet-search-decomposition)（`P2-90`）已实施并完成定向自动化验证与 AI 隔离 Windows Release 真机人工模拟验收（3/3 通过，未打标签、未发布）。
+- [资源管理器索引内存透明度、`Space` 解耦快速预览与临时集合批量协同](#phase2-explorer-deepening)（`P2-89`）已提交（`14d7a1fe`）、自测并通过 AI 隔离 Windows Release 真机人工模拟验收（3/3 通过，未打标签、未发布）。
 - [画布阶段拆分、低缩放 LOD、选区导出与摘录智能排布](#phase2-canvas-deepening-perf)（`P2-88`）已提交（`acfb6089`）、自测并通过 AI 隔离 Windows Release 真机人工模拟验收（3/3 通过，未打标签、未发布）。
 - [CAP-04 文内导航历史与 CAP-07 属性入口收口](#phase2-navigation-properties-capability)（`P2-87`）已实施并完成自测与 AI 隔离 Windows Release 真机人工模拟验收（彻底退役 `viewportFitRegistry.ts`，2/2 通过，未打标签、未发布）。
 - [图片与 PDF 查看器模块化拆分](#phase2-image-pdf-decomposition)（`P2-86`）已提交（`8940692f`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，2/2 通过，未打标签、未发布）。
@@ -31,6 +32,30 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - [轻量编辑器与无限画布体验及性能深化](#phase2-editor-canvas-perf-052)（`P2-79`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（未打标签、未发布，待用户签收）。
 - [v0.5.1 稳态与性能诊断修复](#phase2-stability-051)（`P2-78`）已提交并推送 `master`（未打标签、未发布），已补齐 AI 隔离 Windows Release 真机 WebView2 复验，待用户签收。
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
+
+<a id="phase2-spreadsheet-search-decomposition"></a>
+### P2-90 · 电子表格画布与文本搜索筛选超大模块拆分（2027-01-02，AI 授权模拟人工验收通过）
+
+在不改变既有交互语义与性能基线的前提下，将最后两处 `> 2,500` 行核心查看器/交互单文件收敛至 `< 2,000` 行（**不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更，[人工复验](manual-qa.md#phase2-spreadsheet-search-decomposition)。
+
+- **关键结构**：
+  - **电子表格画布拆分（`SpreadsheetCanvasView.tsx`：2,751 → 1,919 行，`-832` 行 / `-30.2%`）**：
+    - `paintSpreadsheetCanvas.ts`：纯 2D Canvas 网格绘制与合并/选中/命中/冻结分隔线渲染；同步新增 `paintSpreadsheetCanvas.test.ts` 验证筛选后物理行号映射到表头行号槽、高亮查找命中与冻结线绘制。
+    - `useSpreadsheetDataCache.ts`：视口分块加载、请求序号防重入与单元格缓存查找（`ingestChunk` / `fetchChunk` / `lookupCell`）。
+    - `useSpreadsheetSearch.ts`：当前表与跨表异步搜索流状态、取消与工作表切换协同（`applySheetSwitch` / `showSearchHit` / `runSearch` / `jumpHit`）。
+  - **文本查找与过滤拆分（`useTextSearchFilter.ts`：3,151 → 1,979 行，`-1,172` 行 / `-37.2%`）**：
+    - `useTextFilterContextActions.ts`：搜索历史提交/置顶/循环、预设条件、展开上下文抽屉（`handleToggleContext` / `handleMoreContext`）与回跳源码行（`handleJumpFromFilteredToSource`）。
+    - `useTextSearchHighlightAndChips.ts`：日志高亮规则与过滤条件标签（Include/Exclude Chips、`Alt+L`、快速过滤）联动。
+    - `useTextSearchLifecycle.ts`：查找/过滤模式切换、查询防抖输入、扫描停止以及切文档状态快照捕获/恢复（`captureSearchSnapshot` / `restoreSearchSnapshot`）。
+- **ADR-010** 01/04/05/10/11：同目录按渲染/缓存/搜索/生命周期正交拆分，不增加跨层依赖或状态重复，不改变既有命令契约与外部接口。
+- **自测结果**（遵守每日全量频率限制，执行定向严格验证）：
+  - `python tests/scripts/check_architecture.py`（0 违规）、Python `test_*.py`（40/40）、`pnpm.cmd --dir apps/desktop typecheck`（0 错误）。
+  - 定向 Vitest 18 文件（含 `officeViewer.test.tsx`、`csvAnalysis.test.tsx`、`textSearchT1.test.tsx`、`logAnalysisP0~P3`、`markdown*` 及新增 `paintSpreadsheetCanvas.test.ts`）：**170/170 通过**。
+  - 定向 E2E 7 项（`log-filter-roundtrip`、`log-field-filter`、`log-filter`、`unicode-find`、`markdown-deep`、`bookmark-csv-window`、`text-source-copy`）：**7/7 通过**（`navigationToInteractive` P50 `250.3 ms` / P95 `253.9 ms`）。
+- **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p290`、标识 `com.omniview.p290.qa`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop`）：
+  - **体积**：`check_fitness.py` 通过——Release EXE `22.75 MB`（LZMA `7.13 MB`）、PDFium `7.50 MB`（LZMA `2.91 MB`）、组合 LZMA **`10.03 MB`**、NSIS `OmniView_0.5.0_x64-setup.exe` **`10.34 MB`**。
+  - **授权模拟人工验收**（`manual-qa.md` 3 项已勾选 `[x]`，3/3 通过，冷启动交互 `271 ms`）：日志过滤与上下文抽屉展开/回跳源码、`.xlsx` 名称框选列过滤与跨表搜索+还原、Markdown 表格渲染与文本定位（`1/1`）；3 张截图核对清晰且全流程零横向溢出。
+  - **清理**：已清理 `target/review-p290/release/{build,incremental,omniview_desktop.pdb}`。
 
 <a id="phase2-explorer-deepening"></a>
 ### P2-89 · 资源管理器索引内存透明度、`Space` 解耦快速预览与临时集合批量协同（2027-01-02，AI 授权模拟人工验收通过）

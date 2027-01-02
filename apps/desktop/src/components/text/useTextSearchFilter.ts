@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
@@ -30,16 +29,13 @@ import type {
 import type { HighlightRule, HighlightSlot } from './utils/logHighlight';
 import { isValidReaderRegex } from './utils/readerSearch';
 import {
-  clearUnpinnedHistory,
   loadSearchHistory,
-  recordSearchHistory,
-  removeHistoryItem,
-  saveSearchHistory,
-  togglePinHistoryItem,
   type SearchHistoryItem,
-  type SearchPreset,
 } from './utils/searchHistory';
 import type { FilterChipItem } from './utils/textViewerHelpers';
+import { useTextFilterContextActions } from './useTextFilterContextActions';
+import { useTextSearchHighlightAndChips } from './useTextSearchHighlightAndChips';
+import { useTextSearchLifecycle } from './useTextSearchLifecycle';
 import type { LatestTaskCoalescer } from './utils/viewportCoalescer';
 import { WindowCache, windowFetchRows } from './utils/windowCache';
 import {
@@ -84,7 +80,6 @@ export interface RunSearchOrFilterOptions {
 export const CONTEXT_PAGE_LINES = 20;
 export const CONTEXT_MAX_LINES = 211;
 export const CONTEXT_MAX_OPEN = 8;
-const CONTEXT_MAX_INFLIGHT = 4;
 export interface ExpandedContext {
   lines: TextLineSlice[];
   status: 'loading' | 'ready' | 'error' | 'busy';
@@ -817,79 +812,90 @@ export function useTextSearchFilter({
     }
   }, []);
 
-  const commitHistoryEntry = useCallback(
-    (
-      entry: {
-        mode: 'find' | 'filter';
-        query: string;
-        exclude: string;
-        includeTerms?: FilterChipItem[];
-        excludeTerms?: FilterChipItem[];
-        combineMode?: FilterCombineMode;
-        caseSens: boolean;
-        regex: boolean;
-        levels: string[];
-      },
-      forcePinned?: boolean,
-    ) => {
-      const incTerms = (entry.includeTerms ?? [])
-        .filter((c) => c.enabled && c.term.trim().length > 0)
-        .map((c) => c.term.trim());
-      const excTerms = (entry.excludeTerms ?? [])
-        .filter((c) => c.enabled && c.term.trim().length > 0)
-        .map((c) => c.term.trim());
-      const fieldTerms = [...(entry.includeTerms ?? []), ...(entry.excludeTerms ?? [])]
-        .filter((c) => c.enabled && c.field).map((c) => c.term);
-      setSearchHistory((prev) => {
-        const next = recordSearchHistory(prev, {
-          query: entry.query,
-          fieldTerms,
-          exclude: entry.exclude,
-          ...(incTerms.length > 0 ? { includeTerms: incTerms } : {}),
-          ...(excTerms.length > 0 ? { excludeTerms: excTerms } : {}),
-          ...(entry.combineMode === 'any' ? { includeMode: 'any' } : {}),
-          mode: entry.mode,
-          caseSensitive: entry.caseSens,
-          useRegex: entry.regex,
-          levels: entry.levels,
-          ...(forcePinned !== undefined ? { forcePinned } : {}),
-        });
-        saveSearchHistory(next);
-        return next;
-      });
+  const upsertChipList = useCallback(
+    (existing: FilterChipItem[], termsToAdd: string[], fields: string[] = []): FilterChipItem[] => {
+      const next = existing.map((c) => ({ ...c }));
+      for (const raw of termsToAdd) {
+        const clean = raw.trim();
+        if (!clean) continue;
+        const found = next.find((c) => c.term === clean);
+        if (found) {
+          found.enabled = true;
+          if (fields.includes(clean)) found.field = true;
+        } else {
+          next.push({
+            id: `fc-${filterChipSeqRef.current++}`,
+            term: clean,
+            ...(fields.includes(clean) ? { field: true } : {}),
+            enabled: true,
+          });
+        }
+      }
+      return next;
     },
     [],
   );
 
-  const scheduleHistoryCommit = useCallback(
-    (entry: {
-      mode: 'find' | 'filter';
-      query: string;
-      exclude: string;
-      includeTerms?: FilterChipItem[];
-      excludeTerms?: FilterChipItem[];
-      combineMode?: FilterCombineMode;
-      caseSens: boolean;
-      regex: boolean;
-      levels: string[];
-    }) => {
-      if (historyCommitTimerRef.current !== null) {
-        window.clearTimeout(historyCommitTimerRef.current);
-        historyCommitTimerRef.current = null;
-      }
-      const hasChips =
-        (entry.includeTerms ?? []).some((c) => c.enabled && c.term.trim().length > 0) ||
-        (entry.excludeTerms ?? []).some((c) => c.enabled && c.term.trim().length > 0);
-      if (!entry.query.trim() && !entry.exclude.trim() && entry.levels.length === 0 && !hasChips) {
-        return;
-      }
-      historyCommitTimerRef.current = window.setTimeout(() => {
-        historyCommitTimerRef.current = null;
-        commitHistoryEntry(entry);
-      }, 1200);
-    },
-    [commitHistoryEntry],
-  );
+  const {
+    commitHistoryEntry,
+    scheduleHistoryCommit,
+    handleApplyPreset,
+    handleApplyHistoryItem,
+    handleCycleHistory,
+    handleToggleHistoryPin,
+    handleRemoveHistoryItem,
+    handleSaveCurrentHistory,
+    handleClearRecentHistory,
+    handleToggleContext,
+    handleMoreContext,
+    handleJumpFromFilteredToSource,
+  } = useTextFilterContextActions({
+    docId,
+    maxCols,
+    viewMode,
+    setViewMode,
+    searchQuery,
+    excludeQuery,
+    searchHistory,
+    historyCycleIdx,
+    searchMode,
+    includeChips,
+    excludeChips,
+    includeMode,
+    caseSensitive,
+    useRegex,
+    selectedLevels,
+    searchInputRef,
+    needsScrollSyncRef,
+    actionsRef,
+    historyCommitTimerRef,
+    activeFilterIdRef,
+    filterReadyRef,
+    contextGenerationRef,
+    pendingContextRef,
+    activeContextReadsRef,
+    expandedContextsRef,
+    contentEpochRef,
+    contextTotalsRef,
+    sourceReturnRef,
+    runSearchOrFilterRef,
+    replaceContexts,
+    cancelPendingSearchTimers,
+    upsertChipList,
+    setSearchHistory,
+    setSearchOpen,
+    setSearchMode,
+    setSearchQuery,
+    setExcludeQuery,
+    setIncludeChips,
+    setExcludeChips,
+    setIncludeMode,
+    setCaseSensitive,
+    setUseRegex,
+    setSelectedLevels,
+    setHistoryOpen,
+    setHistoryCycleIdx,
+  });
 
   const resetBackendFilterIfActive = useCallback(
     (wasActive: boolean) => {
@@ -1467,30 +1473,6 @@ export function useTextSearchFilter({
     [cancelPendingSearchTimers, progress],
   );
 
-  const upsertChipList = useCallback(
-    (existing: FilterChipItem[], termsToAdd: string[], fields: string[] = []): FilterChipItem[] => {
-      const next = existing.map((c) => ({ ...c }));
-      for (const raw of termsToAdd) {
-        const clean = raw.trim();
-        if (!clean) continue;
-        const found = next.find((c) => c.term === clean);
-        if (found) {
-          found.enabled = true;
-          if (fields.includes(clean)) found.field = true;
-        } else {
-          next.push({
-            id: `fc-${filterChipSeqRef.current++}`,
-            term: clean,
-            ...(fields.includes(clean) ? { field: true } : {}),
-            enabled: true,
-          });
-        }
-      }
-      return next;
-    },
-    [],
-  );
-
   const jumpAndRevealSearchLine = useCallback(
     (
       lineNum: number,
@@ -1594,140 +1576,6 @@ export function useTextSearchFilter({
     [actionsRef, activeHitIdx, jumpAndRevealSearchLine, searchHits, searchMode, searchQuery, excludeQuery, caseSensitive, useRegex, selectedLevels, viewMode],
   );
 
-  const handleApplyPreset = useCallback(
-    (preset: SearchPreset) => {
-      cancelPendingSearchTimers();
-      setSearchOpen(true);
-      setSearchMode('filter');
-      setSearchQuery(preset.query);
-      setExcludeQuery(preset.exclude);
-      setIncludeChips([]);
-      setExcludeChips([]);
-      setIncludeMode('all');
-      setCaseSensitive(preset.caseSensitive);
-      setUseRegex(preset.useRegex);
-      setSelectedLevels(preset.levels);
-      setHistoryOpen(false);
-      searchInputRef.current?.focus();
-      setHistoryCycleIdx(-1);
-      if (viewMode !== 'source') {
-        needsScrollSyncRef.current = true;
-        setViewMode('source');
-      }
-      void runSearchOrFilter({
-        mode: 'filter',
-        query: preset.query,
-        exclude: preset.exclude,
-        includeTerms: [],
-        excludeTerms: [],
-        combineMode: 'all',
-        caseSens: preset.caseSensitive,
-        regex: preset.useRegex,
-        levels: preset.levels,
-        commitHistoryMode: 'immediate',
-      });
-    },
-    [cancelPendingSearchTimers, needsScrollSyncRef, runSearchOrFilter, setViewMode, viewMode],
-  );
-
-  const handleApplyHistoryItem = useCallback(
-    (item: SearchHistoryItem) => {
-      cancelPendingSearchTimers();
-      const restoredInc = upsertChipList([], item.includeTerms ?? [], item.fieldTerms);
-      const restoredExc = upsertChipList([], item.excludeTerms ?? [], item.fieldTerms);
-      const restoredCombine: FilterCombineMode = item.includeMode === 'any' ? 'any' : 'all';
-      setSearchOpen(true);
-      setSearchMode(item.mode);
-      setSearchQuery(item.query);
-      setExcludeQuery(item.exclude);
-      setIncludeChips(restoredInc);
-      setExcludeChips(restoredExc);
-      setIncludeMode(restoredCombine);
-      setCaseSensitive(item.caseSensitive);
-      setUseRegex(item.useRegex);
-      setSelectedLevels(item.levels);
-      setHistoryOpen(false);
-      searchInputRef.current?.focus();
-      if (item.mode === 'filter' && viewMode !== 'source') {
-        needsScrollSyncRef.current = true;
-        setViewMode('source');
-      }
-      void runSearchOrFilter({
-        mode: item.mode,
-        query: item.query,
-        exclude: item.exclude,
-        includeTerms: restoredInc,
-        excludeTerms: restoredExc,
-        combineMode: restoredCombine,
-        caseSens: item.caseSensitive,
-        regex: item.useRegex,
-        levels: item.levels,
-        commitHistoryMode: 'immediate',
-      });
-    },
-    [
-      cancelPendingSearchTimers,
-      needsScrollSyncRef,
-      runSearchOrFilter,
-      setViewMode,
-      upsertChipList,
-      viewMode,
-    ],
-  );
-
-  const handleCycleHistory = useCallback(
-    (delta: number) => {
-      if (searchHistory.length === 0) return;
-      const nextIdx =
-        historyCycleIdx < 0
-          ? delta > 0
-            ? 0
-            : searchHistory.length - 1
-          : (historyCycleIdx + delta + searchHistory.length) % searchHistory.length;
-      setHistoryCycleIdx(nextIdx);
-      const chosen = searchHistory[nextIdx];
-      const restoredInc = upsertChipList([], chosen.includeTerms ?? [], chosen.fieldTerms);
-      const restoredExc = upsertChipList([], chosen.excludeTerms ?? [], chosen.fieldTerms);
-      const restoredCombine: FilterCombineMode = chosen.includeMode === 'any' ? 'any' : 'all';
-      cancelPendingSearchTimers();
-      setSearchMode(chosen.mode);
-      setSearchQuery(chosen.query);
-      setExcludeQuery(chosen.exclude);
-      setIncludeChips(restoredInc);
-      setExcludeChips(restoredExc);
-      setIncludeMode(restoredCombine);
-      setCaseSensitive(chosen.caseSensitive);
-      setUseRegex(chosen.useRegex);
-      setSelectedLevels(chosen.levels);
-      if (chosen.mode === 'filter' && viewMode !== 'source') {
-        needsScrollSyncRef.current = true;
-        setViewMode('source');
-      }
-      void runSearchOrFilter({
-        mode: chosen.mode,
-        query: chosen.query,
-        exclude: chosen.exclude,
-        includeTerms: restoredInc,
-        excludeTerms: restoredExc,
-        combineMode: restoredCombine,
-        caseSens: chosen.caseSensitive,
-        regex: chosen.useRegex,
-        levels: chosen.levels,
-        commitHistoryMode: 'none',
-      });
-    },
-    [
-      cancelPendingSearchTimers,
-      historyCycleIdx,
-      needsScrollSyncRef,
-      runSearchOrFilter,
-      searchHistory,
-      setViewMode,
-      upsertChipList,
-      viewMode,
-    ],
-  );
-
   const handleToggleLevel = useCallback(
     (levelKey: string) => {
       cancelPendingSearchTimers();
@@ -1791,1181 +1639,160 @@ export function useTextSearchFilter({
     useRegex,
   ]);
 
-  const handleContextRead = useCallback(
-    async (lineNum: number, mode: 'toggle' | 'more') => {
-      const existing = expandedContextsRef.current[lineNum];
-      // A second click on the ± button always closes, including while the
-      // initial/next page is resolving. Losing the per-line token cancels
-      // publication without needing a separate context IPC.
-      if (mode === 'toggle' && existing) {
-        pendingContextRef.current.delete(lineNum);
-        const next = { ...expandedContextsRef.current };
-        delete next[lineNum];
-        replaceContexts(next);
-        return;
-      }
-      if (!filterReadyRef.current || pendingContextRef.current.has(lineNum)) return;
-      if (!existing && Object.keys(expandedContextsRef.current).length >= CONTEXT_MAX_OPEN) return;
-      const previous = existing?.lines ?? [];
-      const remaining = Math.min(CONTEXT_PAGE_LINES, CONTEXT_MAX_LINES - previous.length);
-      const append = previous.length > 0;
-      const last = previous.at(-1)?.line_number;
-      const nextLine = append ? last! + 1 : lineNum;
-      const totals = contextTotalsRef.current;
-      if (append && (remaining <= 0 || (totals.indexingComplete && nextLine >= totals.totalLines))) return;
-      if (activeContextReadsRef.current >= CONTEXT_MAX_INFLIGHT) {
-        replaceContexts({
-          ...expandedContextsRef.current,
-          [lineNum]: { lines: previous, status: 'busy' },
-        });
-        return;
-      }
-      activeContextReadsRef.current += 1;
-      const before = append ? 0 : 5;
-      const after = append ? remaining - 1 : 5;
-      const lower = Math.max(0, nextLine - before);
-      const upper = nextLine + after;
-      const generation = contextGenerationRef.current;
-      const filterRequest = activeFilterIdRef.current;
-      const revision = contentEpochRef.current;
-      const token = {};
-      pendingContextRef.current.set(lineNum, token);
-      const current = () =>
-        generation === contextGenerationRef.current &&
-        filterRequest === activeFilterIdRef.current &&
-        revision === contentEpochRef.current &&
-        pendingContextRef.current.get(lineNum) === token;
-      replaceContexts({
-        ...expandedContextsRef.current,
-        [lineNum]: { lines: previous, status: 'loading' },
-      });
-      try {
-        const response = await engineClient.textReadContextLines(
-          docId, nextLine, before, after, 0, maxCols,
-        );
-        if (!current()) return;
-        // The native helper saturates its start at zero; strictly trim
-        // to the requested original-line interval. Always keep original
-        // order, regardless of newest-first ordering in the filter.
-        const rows = Array.from(new Map(
-          response.filter((row) => row.line_number >= lower && row.line_number <= upper)
-            .map((row) => [row.line_number, row]),
-        ).values()).sort((a, b) => a.line_number - b.line_number);
-        // A short prefix while indexing is fine, but never skip a gap or
-        // advance after a failed read. Retrying starts at the same next row.
-        if (!rows.length || rows[0].line_number !== lower ||
-            (!append && !rows.some((row) => row.line_number === lineNum)) ||
-            rows.some((row, idx) => idx > 0 && row.line_number !== rows[idx - 1].line_number + 1)) {
-          throw new Error('context range unavailable');
-        }
-        replaceContexts({
-          ...expandedContextsRef.current,
-          [lineNum]: { lines: [...previous, ...rows], status: 'ready' },
-        });
-      } catch {
-        if (current()) {
-          replaceContexts({
-            ...expandedContextsRef.current,
-            [lineNum]: { lines: previous, status: 'error' },
-          });
-        }
-      } finally {
-        activeContextReadsRef.current -= 1;
-        if (pendingContextRef.current.get(lineNum) === token) pendingContextRef.current.delete(lineNum);
-      }
-    },
-    [docId, maxCols, replaceContexts],
-  );
-
-  const handleToggleContext = useCallback(
-    (lineNum: number) => handleContextRead(lineNum, 'toggle'),
-    [handleContextRead],
-  );
-  const handleMoreContext = useCallback(
-    (lineNum: number) => handleContextRead(lineNum, 'more'),
-    [handleContextRead],
-  );
-
-  const handleJumpFromFilteredToSource = useCallback(
-    (lineNum: number) => {
-      cancelPendingSearchTimers();
-      // Keep this session's result index, scroll position and open context
-      // while inspecting a source line. A new search invalidates the return.
-      sourceReturnRef.current = {
-        docId, request: activeFilterIdRef.current, query: searchQuery, exclude: excludeQuery,
-        lineNum,
-      };
-      setSearchMode('find');
-      setViewMode('source');
-      needsScrollSyncRef.current = true;
-      actionsRef.current.jumpToLine(lineNum);
-    },
-    [actionsRef, cancelPendingSearchTimers, docId, excludeQuery, needsScrollSyncRef, searchQuery, setViewMode],
-  );
-
-  const handleAddHighlightRule = useCallback((rawPattern: string) => {
-    const trimmed = rawPattern.trim();
-    if (!trimmed) return;
-    setHighlightRules((prev) => {
-      if (prev.some((r) => r.pattern === trimmed)) {
-        return prev.map((r) => (r.pattern === trimmed ? { ...r, enabled: true } : r));
-      }
-      if (prev.length >= 5) return prev;
-      const used = new Set(prev.map((r) => r.slot));
-      const freeSlot = ([0, 1, 2, 3, 4] as HighlightSlot[]).find((s) => !used.has(s)) ?? 0;
-      return [
-        ...prev,
-        {
-          id: `${freeSlot}-${Date.now()}`,
-          pattern: trimmed,
-          slot: freeSlot,
-          enabled: true,
-          caseSensitive: false,
-        },
-      ];
-    });
-  }, []);
-
-  const handleToggleHighlightRule = useCallback((id: string) => {
-    setHighlightRules((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)),
-    );
-  }, []);
-
-  const handleRemoveHighlightRule = useCallback((id: string) => {
-    setHighlightRules((prev) => prev.filter((r) => r.id !== id));
-  }, []);
-
-  const handleJumpHighlightRule = useCallback(
-    async (rule: HighlightRule, backward: boolean) => {
-      if (!rule.pattern) return;
-      if (!rule.enabled) {
-        setHighlightRules((prev) =>
-          prev.map((r) => (r.id === rule.id ? { ...r, enabled: true } : r)),
-        );
-      }
-      const fromLine = focusedLine?.line_number ?? startLine;
-      if (findNextIdRef.current > 0) {
-        void engineClient.requestCancel(findNextIdRef.current);
-      }
-      const findNextId = nextEngineRequestId();
-      const action = progress.reserve();
-      findNextIdRef.current = findNextId;
-      const targetLine = await engineClient
-        .textFindNext(docId, rule.pattern, fromLine, backward, rule.caseSensitive, findNextId)
-        .catch(() => null);
-      if (findNextId !== findNextIdRef.current || progress.current() > action) return;
-      if (targetLine === null) return;
-      pendingRevealRef.current = { lineNumber: targetLine, slot: rule.slot };
-      clearFilterViewState();
-      setSearchMode('find');
-      setViewMode('source');
-      setFocusedLine({
-        line_number: targetLine,
-        byte_offset: 0,
-        text: rule.pattern,
-        truncated: false,
-        total_line_bytes: rule.pattern.length,
-      });
-      actionsRef.current.jumpToLine(targetLine, action);
-    },
-    [
-      actionsRef,
-      clearFilterViewState,
-      docId,
-      progress,
-      focusedLine?.line_number,
-      pendingRevealRef,
-      setFocusedLine,
-      setViewMode,
-      startLine,
-    ],
-  );
-
-  const handleCommitFilterChip = useCallback(
-    (kind: 'include' | 'exclude', rawTerm: string) => {
-      const clean = rawTerm.trim();
-      if (!clean) return;
-      cancelPendingSearchTimers();
-      if (searchMode === 'filter' && viewMode !== 'source') {
-        needsScrollSyncRef.current = true;
-        setViewMode('source');
-      }
-      if (kind === 'include') {
-        const nextInclude = upsertChipList(includeChips, [clean]);
-        setIncludeChips(nextInclude);
-        setSearchQuery('');
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: '',
-          exclude: excludeQuery,
-          includeTerms: nextInclude,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      } else {
-        const nextExclude = upsertChipList(excludeChips, [clean]);
-        setExcludeChips(nextExclude);
-        setExcludeQuery('');
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: '',
-          excludeTerms: nextExclude,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      }
-    },
-    [
-      cancelPendingSearchTimers,
-      caseSensitive,
-      excludeChips,
-      excludeQuery,
-      includeChips,
-      needsScrollSyncRef,
-      runSearchOrFilter,
-      searchMode,
-      searchQuery,
-      selectedLevels,
-      setViewMode,
-      upsertChipList,
-      useRegex,
-      viewMode,
-    ],
-  );
-
-  const handleToggleFilterChip = useCallback(
-    (kind: 'include' | 'exclude', chipId: string) => {
-      cancelPendingSearchTimers();
-      if (kind === 'include') {
-        const nextInclude = includeChips.map((c) =>
-          c.id === chipId ? { ...c, enabled: !c.enabled } : c,
-        );
-        setIncludeChips(nextInclude);
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: excludeQuery,
-          includeTerms: nextInclude,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      } else {
-        const nextExclude = excludeChips.map((c) =>
-          c.id === chipId ? { ...c, enabled: !c.enabled } : c,
-        );
-        setExcludeChips(nextExclude);
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: excludeQuery,
-          excludeTerms: nextExclude,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      }
-    },
-    [
-      cancelPendingSearchTimers,
-      caseSensitive,
-      excludeChips,
-      excludeQuery,
-      includeChips,
-      runSearchOrFilter,
-      searchMode,
-      searchQuery,
-      selectedLevels,
-      useRegex,
-    ],
-  );
-
-  const handleRemoveFilterChip = useCallback(
-    (kind: 'include' | 'exclude', chipId: string) => {
-      cancelPendingSearchTimers();
-      if (kind === 'include') {
-        const nextInclude = includeChips.filter((c) => c.id !== chipId);
-        setIncludeChips(nextInclude);
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: excludeQuery,
-          includeTerms: nextInclude,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      } else {
-        const nextExclude = excludeChips.filter((c) => c.id !== chipId);
-        setExcludeChips(nextExclude);
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: excludeQuery,
-          excludeTerms: nextExclude,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      }
-    },
-    [
-      cancelPendingSearchTimers,
-      caseSensitive,
-      excludeChips,
-      excludeQuery,
-      includeChips,
-      runSearchOrFilter,
-      searchMode,
-      searchQuery,
-      selectedLevels,
-      useRegex,
-    ],
-  );
-
-  const handleToggleIncludeMode = useCallback(() => {
-    cancelPendingSearchTimers();
-    const nextMode: FilterCombineMode = includeMode === 'all' ? 'any' : 'all';
-    setIncludeMode(nextMode);
-    void runSearchOrFilter({
-      mode: searchMode,
-      query: searchQuery,
-      exclude: excludeQuery,
-      combineMode: nextMode,
-      caseSens: caseSensitive,
-      regex: useRegex,
-      levels: selectedLevels,
-    });
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
-    excludeQuery,
-    includeMode,
-    runSearchOrFilter,
-    searchMode,
-    searchQuery,
-    selectedLevels,
-    useRegex,
-  ]);
-
-  const handleFilterAllHighlights = useCallback(() => {
-    cancelPendingSearchTimers();
-    const enabled = highlightRules.filter((r) => r.enabled && r.pattern.trim().length > 0);
-    if (enabled.length === 0) return;
-    const nextChips = upsertChipList(
-      [],
-      enabled.map((r) => r.pattern),
-    );
-    setSearchOpen(true);
-    setSearchMode('filter');
-    setUseRegex(false);
-    setIncludeMode('any');
-    setIncludeChips(nextChips);
-    setSearchQuery('');
-    if (viewMode !== 'source') {
-      needsScrollSyncRef.current = true;
-      setViewMode('source');
-    }
-    void runSearchOrFilter({
-      mode: 'filter',
-      query: '',
-      exclude: excludeQuery,
-      includeTerms: nextChips,
-      combineMode: 'any',
-      caseSens: caseSensitive,
-      regex: false,
-      levels: selectedLevels,
-    });
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
-    excludeQuery,
-    highlightRules,
-    needsScrollSyncRef,
-    runSearchOrFilter,
-    selectedLevels,
-    setViewMode,
-    upsertChipList,
-    viewMode,
-  ]);
-
-  const handleQuickFilter = useCallback(
-    (kind: 'include' | 'exclude', token: string, structured = false) => {
-      cancelPendingSearchTimers();
-      const clean = token.trim();
-      if (!clean) return;
-      setSearchOpen(true);
-      setSearchMode('filter');
-      const term = useRegex && !structured ? clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : clean;
-      const fields = structured ? [term] : [];
-      if (viewMode !== 'source') {
-        needsScrollSyncRef.current = true;
-        setViewMode('source');
-      }
-      if (kind === 'include') {
-        const seeds =
-          searchQuery.trim() ? [searchQuery, term] : [term];
-        const nextInclude = upsertChipList(includeChips, seeds, fields);
-        setIncludeChips(nextInclude);
-        setSearchQuery('');
-        void runSearchOrFilter({
-          mode: 'filter',
-          query: '',
-          exclude: excludeQuery,
-          includeTerms: nextInclude,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      } else {
-        const seeds =
-          excludeQuery.trim() ? [excludeQuery, term] : [term];
-        const nextExclude = upsertChipList(excludeChips, seeds, fields);
-        setExcludeChips(nextExclude);
-        setExcludeQuery('');
-        void runSearchOrFilter({
-          mode: 'filter',
-          query: searchQuery,
-          exclude: '',
-          excludeTerms: nextExclude,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      }
-    },
-    [
-      cancelPendingSearchTimers,
-      caseSensitive,
-      excludeChips,
-      excludeQuery,
-      includeChips,
-      needsScrollSyncRef,
-      runSearchOrFilter,
-      searchQuery,
-      selectedLevels,
-      setViewMode,
-      upsertChipList,
-      useRegex,
-      viewMode,
-    ],
-  );
-
-  const handleAltLAction = useCallback(() => {
-    const wasFilter = searchMode === 'filter' || isFilterActive;
-    if (wasFilter) {
-      cancelPendingSearchTimers();
-      clearFilterViewState();
-      setSearchMode('find');
-      setResultsDrawerOpen(true);
-      void runSearchOrFilter({
-        mode: 'find',
-        query: searchQuery,
-        exclude: excludeQuery,
-        caseSens: caseSensitive,
-        regex: useRegex,
-        levels: selectedLevels,
-        revealAnchorHit: true,
-      });
-    } else {
-      setResultsDrawerOpen((open) => !open);
-    }
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
-    clearFilterViewState,
-    excludeQuery,
-    isFilterActive,
-    runSearchOrFilter,
-    searchMode,
-    searchQuery,
-    selectedLevels,
-    useRegex,
-  ]);
-
-  const handleSelectFindMode = useCallback(() => {
-    cancelPendingSearchTimers();
-    // Capture the anchor before clearing the filter view: the first
-    // filtered row's source line is where the reader currently is.
-    const anchorLine = anchorNowRef.current();
-    clearFilterViewState();
-    setSearchMode('find');
-    needsScrollSyncRef.current = true;
-    void runSearchOrFilter({
-      mode: 'find',
-      query: searchQuery,
-      exclude: excludeQuery,
-      caseSens: caseSensitive,
-      regex: useRegex,
-      levels: selectedLevels,
-      anchorLine,
-      revealAnchorHit: true,
-    });
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
-    clearFilterViewState,
-    excludeQuery,
-    needsScrollSyncRef,
-    runSearchOrFilter,
-    searchQuery,
-    selectedLevels,
-    useRegex,
-  ]);
-
-  const handleSelectFilterMode = useCallback(() => {
-    cancelPendingSearchTimers();
-    setSearchMode('filter');
-    const saved = sourceReturnRef.current;
-    sourceReturnRef.current = null;
-    if (saved?.docId === docId && saved.request === activeFilterIdRef.current &&
-        saved.query === searchQuery && saved.exclude === excludeQuery && filterSummary?.active) {
-      needsScrollSyncRef.current = true;
-      // LOG-11: if the reader scrolled while inspecting the source, return
-      // to the filtered row nearest the new position, not the stale index.
-      if (startLine !== saved.lineNum) {
-        void jumpFilterToAnchor(startLine);
-      } else {
-        setFilterStartIndex((idx) => Math.min(idx, Math.max(0, filterSummary.matched_lines - 1)));
-        void loadFilteredViewport(
-          Math.min(filterStartIndex, Math.max(0, filterSummary.matched_lines - 1)),
-          0,
-        );
-      }
-      return;
-    }
-    if (viewMode !== 'source' && viewMode !== 'csv_table') {
-      needsScrollSyncRef.current = true;
-      setViewMode('source');
-    }
-    void runSearchOrFilter({
-      mode: 'filter',
-      query: searchQuery,
-      exclude: excludeQuery,
-      caseSens: caseSensitive,
-      regex: useRegex,
-      levels: selectedLevels,
-    });
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
-    excludeQuery,
-    needsScrollSyncRef,
-    runSearchOrFilter,
-    searchQuery,
-    selectedLevels,
-    setViewMode,
-    useRegex,
-    viewMode,
+  const {
+    handleAddHighlightRule,
+    handleToggleHighlightRule,
+    handleRemoveHighlightRule,
+    handleJumpHighlightRule,
+    handleCommitFilterChip,
+    handleToggleFilterChip,
+    handleRemoveFilterChip,
+    handleToggleIncludeMode,
+    handleFilterAllHighlights,
+    handleQuickFilter,
+    handleAltLAction,
+  } = useTextSearchHighlightAndChips({
+    progress,
     docId,
-    filterSummary,
-    filterStartIndex,
-    jumpFilterToAnchor,
-    loadFilteredViewport,
     startLine,
-  ]);
-
-  const handleSearchQueryChange = useCallback(
-    (q: string) => {
-      setSearchQuery(q);
-      setHistoryCycleIdx(-1);
-      if (!q) {
-        cancelPendingSearchTimers();
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: '',
-          exclude: excludeQuery,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      } else {
-        scheduleDebouncedSearch({
-          mode: searchMode,
-          query: q,
-          exclude: excludeQuery,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      }
-    },
-    [
-      cancelPendingSearchTimers,
-      caseSensitive,
-      excludeQuery,
-      runSearchOrFilter,
-      scheduleDebouncedSearch,
-      searchMode,
-      selectedLevels,
-      useRegex,
-    ],
-  );
-
-  const handleSearchInputKeyDown = useCallback(
-    (e: ReactKeyboardEvent<HTMLInputElement>) => {
-      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-        e.preventDefault();
-        handleCycleHistory(e.key === 'ArrowUp' ? 1 : -1);
-        return;
-      }
-      if (e.key === 'ArrowDown' && !searchQuery.trim()) {
-        e.preventDefault();
-        setHistoryOpen(true);
-        return;
-      }
-      if (e.key === 'Backspace' && !searchQuery && includeChips.length > 0) {
-        e.preventDefault();
-        const last = includeChips[includeChips.length - 1];
-        handleRemoveFilterChip('include', last.id);
-        return;
-      }
-      if (e.key === 'Enter') {
-        if (
-          searchQuery.trim().length > 0 &&
-          (searchMode === 'filter' || e.ctrlKey || e.metaKey)
-        ) {
-          e.preventDefault();
-          handleCommitFilterChip('include', searchQuery);
-          return;
-        }
-        if (searchDebounceRef.current !== null) {
-          cancelPendingSearchTimers();
-          void runSearchOrFilter({
-            mode: searchMode,
-            query: searchQuery,
-            exclude: excludeQuery,
-            caseSens: caseSensitive,
-            regex: useRegex,
-            levels: selectedLevels,
-            revealAnchorHit: searchMode === 'find',
-            commitHistoryMode: 'immediate',
-          });
-          if (
-            viewMode === 'markdown' &&
-            searchMode === 'find' &&
-            actionsRef.current.getMarkdownHitCount() > 0
-          ) {
-            stepSearchHit(e.shiftKey ? -1 : 1);
-          }
-          return;
-        }
-        commitHistoryEntry({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: excludeQuery,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-        if (searchMode === 'find') {
-          stepSearchHit(e.shiftKey ? -1 : 1);
-        } else {
-          void runSearchOrFilter({
-            mode: 'filter',
-            query: searchQuery,
-            exclude: excludeQuery,
-            caseSens: caseSensitive,
-            regex: useRegex,
-            levels: selectedLevels,
-            commitHistoryMode: 'immediate',
-          });
-        }
-      }
-    },
-    [
-      actionsRef,
-      cancelPendingSearchTimers,
-      caseSensitive,
-      commitHistoryEntry,
-      excludeQuery,
-      handleCommitFilterChip,
-      handleCycleHistory,
-      handleRemoveFilterChip,
-      includeChips,
-      runSearchOrFilter,
-      searchMode,
-      searchQuery,
-      selectedLevels,
-      stepSearchHit,
-      useRegex,
-      viewMode,
-    ],
-  );
-
-  const handleClearSearchQuery = useCallback(() => {
-    cancelPendingSearchTimers();
-    setSearchQuery('');
-    setHistoryCycleIdx(-1);
-    void runSearchOrFilter({
-      mode: searchMode,
-      query: '',
-      exclude: excludeQuery,
-      caseSens: caseSensitive,
-      regex: useRegex,
-      levels: selectedLevels,
-    });
-    searchInputRef.current?.focus();
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
-    excludeQuery,
-    runSearchOrFilter,
+    focusedLine,
+    setFocusedLine,
+    viewMode,
+    setViewMode,
     searchMode,
-    selectedLevels,
-    useRegex,
-  ]);
-
-  const handleToggleCaseSensitive = useCallback(() => {
-    cancelPendingSearchTimers();
-    const next = !caseSensitive;
-    setCaseSensitive(next);
-    void runSearchOrFilter({
-      mode: searchMode,
-      query: searchQuery,
-      exclude: excludeQuery,
-      caseSens: next,
-      regex: useRegex,
-      levels: selectedLevels,
-    });
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
-    excludeQuery,
-    runSearchOrFilter,
-    searchMode,
+    setSearchMode,
+    setSearchOpen,
     searchQuery,
-    selectedLevels,
-    useRegex,
-  ]);
-
-  const handleToggleUseRegex = useCallback(() => {
-    cancelPendingSearchTimers();
-    const next = !useRegex;
-    setUseRegex(next);
-    void runSearchOrFilter({
-      mode: searchMode,
-      query: searchQuery,
-      exclude: excludeQuery,
-      caseSens: caseSensitive,
-      regex: next,
-      levels: selectedLevels,
-    });
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
+    setSearchQuery,
     excludeQuery,
-    runSearchOrFilter,
-    searchMode,
-    searchQuery,
-    selectedLevels,
-    useRegex,
-  ]);
-
-  const handleExcludeQueryChange = useCallback(
-    (ex: string) => {
-      setExcludeQuery(ex);
-      if (!ex) {
-        cancelPendingSearchTimers();
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: '',
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      } else {
-        scheduleDebouncedSearch({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: ex,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-        });
-      }
-    },
-    [
-      cancelPendingSearchTimers,
-      caseSensitive,
-      runSearchOrFilter,
-      scheduleDebouncedSearch,
-      searchMode,
-      searchQuery,
-      selectedLevels,
-      useRegex,
-    ],
-  );
-
-  const handleExcludeInputKeyDown = useCallback(
-    (e: ReactKeyboardEvent<HTMLInputElement>) => {
-      if (e.key === 'Backspace' && !excludeQuery && excludeChips.length > 0) {
-        e.preventDefault();
-        const last = excludeChips[excludeChips.length - 1];
-        handleRemoveFilterChip('exclude', last.id);
-        return;
-      }
-      if (e.key === 'Enter') {
-        if (excludeQuery.trim().length > 0) {
-          e.preventDefault();
-          handleCommitFilterChip('exclude', excludeQuery);
-          return;
-        }
-        cancelPendingSearchTimers();
-        void runSearchOrFilter({
-          mode: searchMode,
-          query: searchQuery,
-          exclude: excludeQuery,
-          caseSens: caseSensitive,
-          regex: useRegex,
-          levels: selectedLevels,
-          commitHistoryMode: 'immediate',
-        });
-      }
-    },
-    [
-      cancelPendingSearchTimers,
-      caseSensitive,
-      excludeChips,
-      excludeQuery,
-      handleCommitFilterChip,
-      handleRemoveFilterChip,
-      runSearchOrFilter,
-      searchMode,
-      searchQuery,
-      selectedLevels,
-      useRegex,
-    ],
-  );
-
-  const handleClearExcludeQuery = useCallback(() => {
-    cancelPendingSearchTimers();
-    setExcludeQuery('');
-    void runSearchOrFilter({
-      mode: searchMode,
-      query: searchQuery,
-      exclude: '',
-      caseSens: caseSensitive,
-      regex: useRegex,
-      levels: selectedLevels,
-    });
-  }, [
-    cancelPendingSearchTimers,
-    caseSensitive,
-    runSearchOrFilter,
-    searchMode,
-    searchQuery,
-    selectedLevels,
-    useRegex,
-  ]);
-
-  const handleToggleHistoryPin = useCallback((id: string) => {
-    setSearchHistory((prev) => {
-      const next = togglePinHistoryItem(prev, id);
-      saveSearchHistory(next);
-      return next;
-    });
-  }, []);
-
-  const handleRemoveHistoryItem = useCallback((id: string) => {
-    setSearchHistory((prev) => {
-      const next = removeHistoryItem(prev, id);
-      saveSearchHistory(next);
-      return next;
-    });
-  }, []);
-
-  const handleSaveCurrentHistory = useCallback(() => {
-    commitHistoryEntry(
-      {
-        mode: searchMode,
-        query: searchQuery,
-        exclude: excludeQuery,
-        includeTerms: includeChips,
-        excludeTerms: excludeChips,
-        combineMode: includeMode,
-        caseSens: caseSensitive,
-        regex: useRegex,
-        levels: selectedLevels,
-      },
-      true,
-    );
-  }, [
-    caseSensitive,
-    commitHistoryEntry,
-    excludeChips,
-    excludeQuery,
+    setExcludeQuery,
     includeChips,
+    setIncludeChips,
+    excludeChips,
+    setExcludeChips,
     includeMode,
-    searchMode,
-    searchQuery,
-    selectedLevels,
+    setIncludeMode,
+    caseSensitive,
     useRegex,
-  ]);
+    setUseRegex,
+    selectedLevels,
+    highlightRules,
+    setHighlightRules,
+    isFilterActive,
+    setResultsDrawerOpen,
+    findNextIdRef,
+    pendingRevealRef,
+    needsScrollSyncRef,
+    actionsRef,
+    cancelPendingSearchTimers,
+    clearFilterViewState,
+    upsertChipList,
+    runSearchOrFilter,
+  });
 
-  const handleClearRecentHistory = useCallback(() => {
-    setSearchHistory((prev) => {
-      const next = clearUnpinnedHistory(prev);
-      saveSearchHistory(next);
-      return next;
-    });
-  }, []);
-
-  const handleStopSearchScan = useCallback(() => {
-    // LOG-12: rotate the id and drop unflushed batches. Previously the same
-    // id stayed active, so batches already in flight were still accepted
-    // after stopping and could flip scanning back on.
-    const stoppedId = activeSearchIdRef.current;
-    activeSearchIdRef.current = nextEngineRequestId();
-    pendingHitBatchRef.current = [];
-    flushedFirstBatchRef.current = false;
-    if (hitFlushTimerRef.current !== null) {
-      window.clearTimeout(hitFlushTimerRef.current);
-      hitFlushTimerRef.current = null;
-    }
-    revealAnchorHitRef.current = false;
-    setSearchScanning(false);
-    if (stoppedId > 0) {
-      void engineClient.requestCancel(stoppedId);
-    }
-  }, []);
-
-  const restoreSearchForDocSwitch = useCallback((params: RestoreSearchStateParams) => {
-    pendingFilterAnchorRef.current = null;
-    findRevealedRef.current = false;
-    revealAnchorHitRef.current = false;
-    searchHitsRef.current = [];
-    setTrace(null);
-    findContentRef.current = null;
-    windowRef.current = null;
-    sourceReturnRef.current = null;
-    // LOG-12: rotate both ids (previously only the filter id was cleared,
-    // to 0) and cancel the old jobs, so late batches/status from the
-    // previous document or round trip cannot refill the restored state.
-    if (activeSearchIdRef.current > 0) {
-      void engineClient.requestCancel(activeSearchIdRef.current);
-    }
-    if (activeFilterIdRef.current > 0) {
-      void engineClient.requestCancel(activeFilterIdRef.current);
-    }
-    activeSearchIdRef.current = nextEngineRequestId();
-    activeFilterIdRef.current = nextEngineRequestId();
-    filterReadyRef.current = true;
-    setFilterUpdating(false);
-    pendingHitBatchRef.current = [];
-    flushedFirstBatchRef.current = false;
-    filterChipSeqRef.current = Math.max(
-      filterChipSeqRef.current,
-      params.includeChips.length + params.excludeChips.length + 1,
-    );
-    setSearchOpen(params.searchOpen);
-    setSearchMode(params.searchMode);
-    setSearchQuery(params.searchQuery);
-    setExcludeQuery(params.excludeQuery);
-    setCaseSensitive(params.caseSensitive);
-    setUseRegex(params.useRegex);
-    setSelectedLevels(params.selectedLevels);
-    setIncludeStackTraces(params.includeStackTraces);
-    setSearchHits([]);
-    setActiveHitIdx(0);
-    setSearchScanning(false);
-    setSearchOutcome(null);
-    setResultsDrawerOpen(params.resultsDrawerOpen && params.searchMode === 'find');
-    setHistoryOpen(false);
-    setHistoryCycleIdx(-1);
-    pendingHitBatchRef.current = [];
-    if (hitFlushTimerRef.current !== null) {
-      window.clearTimeout(hitFlushTimerRef.current);
-      hitFlushTimerRef.current = null;
-    }
-    if (searchDebounceRef.current !== null) {
-      window.clearTimeout(searchDebounceRef.current);
-      searchDebounceRef.current = null;
-    }
-    if (historyCommitTimerRef.current !== null) {
-      window.clearTimeout(historyCommitTimerRef.current);
-      historyCommitTimerRef.current = null;
-    }
-    setFilterSummary(null);
-    setFilteredLines([]);
-    setFilteredViewportStart(-1);
-    setFilterStartIndex(params.filterStartIndex);
-    setIncludeChips(params.includeChips);
-    setExcludeChips(params.excludeChips);
-    setIncludeMode(params.includeMode);
-    invalidateContexts();
-    setSearchError(null);
-    setHighlightRules(params.highlightRules);
-    setNewHighlightInput('');
-  }, [invalidateContexts]);
-
-  const retriggerRestoredSearch = useCallback((
-    params: RestoreSearchStateParams,
-    anchorLine?: number,
-    restoredContexts?: ExpandedContexts,
-  ) => {
-    const hasActiveFilterCriteria = Boolean(
-      params.searchQuery.trim() ||
-        params.excludeQuery.trim() ||
-        params.includeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
-        params.excludeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
-        params.selectedLevels.length > 0 ||
-        params.timeRange !== null,
-    );
-    if (params.searchMode === 'filter' && hasActiveFilterCriteria) {
-      void runSearchOrFilterRef.current({
-        readingAction: 0,
-        mode: 'filter',
-        query: params.searchQuery,
-        exclude: params.excludeQuery,
-        includeTerms: params.includeChips,
-        excludeTerms: params.excludeChips,
-        combineMode: params.includeMode,
-        caseSens: params.caseSensitive,
-        regex: params.useRegex,
-        levels: params.selectedLevels,
-        keepStacks: params.includeStackTraces,
-        timeRange: params.timeRange,
-        ...(restoredContexts ? { restoredContexts } : {}),
-        ...(anchorLine !== undefined
-          ? { anchorLine }
-          : { initialFilterStartIndex: params.filterStartIndex }),
-        commitHistoryMode: 'none',
-      });
-    } else if (
-      params.searchMode === 'find' &&
-      params.searchOpen &&
-      (params.searchQuery.trim().length > 0 ||
-        params.includeChips.some((c) => c.enabled && c.term.trim().length > 0))
-    ) {
-      void runSearchOrFilterRef.current({
-        readingAction: 0,
-        mode: 'find',
-        query: params.searchQuery,
-        exclude: params.excludeQuery,
-        includeTerms: params.includeChips,
-        excludeTerms: params.excludeChips,
-        combineMode: params.includeMode,
-        caseSens: params.caseSensitive,
-        regex: params.useRegex,
-        levels: params.selectedLevels,
-        ...(anchorLine !== undefined ? { anchorLine, revealAnchorHit: true } : {}),
-        commitHistoryMode: 'none',
-      });
-    }
-  }, []);
-
-  // LOG-11 round trips (trace / log window): capture the full search state
-  // so returning restores the original filter/find instead of resetting it.
-  const captureSearchSnapshot = useCallback(
-    (timeRange: TextTimeRange | null): SearchRoundTripSnapshot => ({
-      params: {
-        searchOpen,
-        searchMode,
-        searchQuery,
-        excludeQuery,
-        includeChips: includeChips.map((c) => ({ ...c })),
-        excludeChips: excludeChips.map((c) => ({ ...c })),
-        includeMode,
-        selectedLevels: [...selectedLevels],
-        includeStackTraces,
-        caseSensitive,
-        useRegex,
-        resultsDrawerOpen,
-        filterStartIndex,
-        highlightRules,
-        timeRange,
-      },
-      trace,
-      logWindow: windowRef.current,
-      // LOG-21: copy, so later expand/collapse cannot mutate the snapshot.
-      expandedContexts: Object.fromEntries(
-        Object.entries(expandedContexts).map(([line, ctx]) => [
-          line,
-          { lines: [...ctx.lines], status: ctx.status === 'loading' ? (ctx.lines.length ? 'ready' : 'error') : ctx.status },
-        ]),
-      ),
-      focusedLine: focusedLine ? { ...focusedLine } : null,
-    }),
-    [
-      caseSensitive, excludeChips, excludeQuery, expandedContexts, filterStartIndex,
-      focusedLine, highlightRules, includeChips, includeMode, includeStackTraces,
-      resultsDrawerOpen, searchMode, searchOpen, searchQuery, selectedLevels, trace,
-      useRegex,
-    ],
-  );
-
-  const restoreSearchSnapshot = useCallback(
-    (snapshot: SearchRoundTripSnapshot, anchorLine: number) => {
-      cancelPendingSearchTimers();
-      const { params } = snapshot;
-      restoreSearchForDocSwitch(params);
-      // LOG-21: restore the scene (expanded contexts + focus) the trip
-      // started from. restoreSearchForDocSwitch just invalidated contexts,
-      // so set them now; the filter re-apply below also receives them as
-      // restoredContexts so its own invalidation re-applies, not clears.
-      restoreContexts(snapshot.expandedContexts);
-      setFocusedLine(snapshot.focusedLine);
-      if (snapshot.trace && !snapshot.logWindow) {
-        setSearchOpen(false);
-        setSearchMode('filter');
-        setViewMode('source');
-        void runSearchOrFilterRef.current({
-          trace: snapshot.trace, mode: 'filter', query: '', exclude: '',
-          caseSens: true, regex: false, levels: [], includeTerms: [],
-          excludeTerms: [], combineMode: 'all', timeRange: null,
-          keepStacks: params.includeStackTraces, anchorLine, commitHistoryMode: 'none',
-          restoredContexts: snapshot.expandedContexts,
-        });
-        return;
-      }
-      if (snapshot.logWindow) {
-        windowRef.current = snapshot.logWindow;
-        setSearchOpen(true);
-        setSearchMode('filter');
-        setViewMode('source');
-        void runSearchOrFilterRef.current({
-          ...(snapshot.trace ? { trace: snapshot.trace } : {}),
-          mode: 'filter', query: params.searchQuery, exclude: params.excludeQuery,
-          includeTerms: params.includeChips, excludeTerms: params.excludeChips,
-          combineMode: params.includeMode, caseSens: params.caseSensitive,
-          regex: params.useRegex, levels: params.selectedLevels,
-          keepStacks: params.includeStackTraces,
-          timeRange: params.timeRange,
-          initialFilterStartIndex: params.filterStartIndex,
-          commitHistoryMode: 'none',
-          restoredContexts: snapshot.expandedContexts,
-        });
-        return;
-      }
-      const hasCriteria = Boolean(
-        params.searchQuery.trim() || params.excludeQuery.trim() ||
-        params.includeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
-        params.excludeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
-        params.selectedLevels.length > 0 || params.timeRange !== null,
-      );
-      if (!hasCriteria) {
-        // Plain source view: make sure no backend filter survives the trip.
-        resetBackendFilterIfActive(Boolean(filterSummary?.active));
-        setFilterSummary(null);
-        setFilteredLines([]);
-        setFilteredViewportStart(-1);
-        needsScrollSyncRef.current = true;
-        return;
-      }
-      retriggerRestoredSearch(params, anchorLine, snapshot.expandedContexts);
-    },
-    [
-      cancelPendingSearchTimers, filterSummary?.active, needsScrollSyncRef,
-      resetBackendFilterIfActive, restoreSearchForDocSwitch, restoreContexts, retriggerRestoredSearch,
-      setFocusedLine, setViewMode,
-    ],
-  );
+  const {
+    handleSelectFindMode,
+    handleSelectFilterMode,
+    handleSearchQueryChange,
+    handleSearchInputKeyDown,
+    handleClearSearchQuery,
+    handleToggleCaseSensitive,
+    handleToggleUseRegex,
+    handleExcludeQueryChange,
+    handleExcludeInputKeyDown,
+    handleClearExcludeQuery,
+    handleStopSearchScan,
+    restoreSearchForDocSwitch,
+    retriggerRestoredSearch,
+    captureSearchSnapshot,
+    restoreSearchSnapshot,
+  } = useTextSearchLifecycle({
+    docId,
+    startLine,
+    viewMode,
+    setViewMode,
+    focusedLine,
+    setFocusedLine,
+    searchOpen,
+    setSearchOpen,
+    searchMode,
+    setSearchMode,
+    searchQuery,
+    setSearchQuery,
+    excludeQuery,
+    setExcludeQuery,
+    includeChips,
+    setIncludeChips,
+    excludeChips,
+    setExcludeChips,
+    includeMode,
+    setIncludeMode,
+    caseSensitive,
+    setCaseSensitive,
+    useRegex,
+    setUseRegex,
+    selectedLevels,
+    setSelectedLevels,
+    includeStackTraces,
+    setIncludeStackTraces,
+    resultsDrawerOpen,
+    setResultsDrawerOpen,
+    filterStartIndex,
+    setFilterStartIndex,
+    filterSummary,
+    setFilterSummary,
+    setFilteredLines,
+    setFilteredViewportStart,
+    highlightRules,
+    setHighlightRules,
+    setNewHighlightInput,
+    expandedContexts,
+    trace,
+    setTrace,
+    setSearchHits,
+    setActiveHitIdx,
+    setSearchScanning,
+    setSearchOutcome,
+    setSearchError,
+    setHistoryOpen,
+    setHistoryCycleIdx,
+    setFilterUpdating,
+    searchInputRef,
+    needsScrollSyncRef,
+    actionsRef,
+    anchorNowRef,
+    sourceReturnRef,
+    activeSearchIdRef,
+    activeFilterIdRef,
+    filterReadyRef,
+    pendingHitBatchRef,
+    flushedFirstBatchRef,
+    hitFlushTimerRef,
+    searchDebounceRef,
+    historyCommitTimerRef,
+    revealAnchorHitRef,
+    pendingFilterAnchorRef,
+    findRevealedRef,
+    searchHitsRef,
+    findContentRef,
+    windowRef,
+    filterChipSeqRef,
+    runSearchOrFilterRef,
+    runSearchOrFilter,
+    scheduleDebouncedSearch,
+    cancelPendingSearchTimers,
+    clearFilterViewState,
+    resetBackendFilterIfActive,
+    invalidateContexts,
+    restoreContexts,
+    loadFilteredViewport,
+    jumpFilterToAnchor,
+    stepSearchHit,
+    commitHistoryEntry,
+    handleCycleHistory,
+    handleCommitFilterChip,
+    handleRemoveFilterChip,
+  });
 
   const activeHit = useMemo<ActiveSearchHitTarget | null>(() => {
     if (findContentStale) return null;

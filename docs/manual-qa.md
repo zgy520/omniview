@@ -1589,6 +1589,18 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-spreadsheet-search-decomposition"></a>
+## P2-90 · 电子表格画布与文本搜索筛选超大模块拆分
+
+对应[自测记录](phase2-roadmap.md#phase2-spreadsheet-search-decomposition)（已完成定向自动化验证与 AI 隔离 Windows Release 真机模拟验收，未打标签、未发布）。
+
+- [x] **日志过滤、上下文抽屉与回跳源码**：打开含多级别的 `server-sample.log`，`Ctrl+F` 切换至过滤视图输入 `auth-token-retry`，仅显示匹配 2 行（`5%`）；点击 `±` 展开行内上下文抽屉（显示 `7–17` 行上下邻近记录）再点击行号跳回完整源码，全程零横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p290.qa`）
+- [x] **电子表格画布选列筛选、检索与还原**：打开双表 `workbook-sample.xlsx`，经名称框切换选中 `B1`（`Service`），输入列过滤 `auth` 后仅保留物理第 `2/4` 匹配行（显示 `3/6 行` 与「恢复原序」）；调起表内搜索 `billing` 检出跨筛选命中提示（`1/1 · 目标行已被筛选隐藏`），点「恢复原序」一步还原全表，零横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p290.qa`）
+- [x] **Markdown 查找高亮与排版稳定性**：打开 `notes-sample.md`，确认标题、列表与 GFM 表格正常渲染后 `Ctrl+F` 查找 `Risk Summary`，准确高亮并统计 `第 1 / 1 处`，`scrollWidth <= innerWidth + 1`。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p290.qa`）
+
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p290.qa`，WebView2 `Edg/159.0.4402.78`，3/3 通过，按用户明确授权签收）：
+- 冷启动可交互耗时 **271 ms**（`< 300 ms` 达标），3 张真机截图（`p290-log-filter-context.png`、`p290-spreadsheet-filter-search.png`、`p290-markdown-find.png`）视觉排版清晰且全流程 `scrollWidth <= innerWidth + 1`；NSIS 安装包 **10.34 MB**、组合 LZMA **10.03 MB**（`check_fitness.py` 通过）。
+
 <a id="phase2-explorer-deepening"></a>
 ## P2-89 · 资源管理器索引内存透明度、`Space` 解耦快速预览与临时集合批量协同
 

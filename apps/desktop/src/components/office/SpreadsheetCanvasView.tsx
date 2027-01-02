@@ -3,17 +3,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from 'react-i18next';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import {
-  blockedSourceReasonFromError,
-  subscribeResourceStatus,
-  subscribeSourceChangedBlocked,
-  type BlockedSourceReason,
-} from '../../services/externalChangeRegistry';
-import {
-  DISMISS_PRIORITY,
   isZoomInShortcut,
   isZoomOutShortcut,
   isZoomResetShortcut,
-  registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { registerPropertiesCapability } from '../../viewers/propertiesCapability';
@@ -28,10 +20,8 @@ import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
 } from '../../utils/commandRegistry';
-import { recordViewerFirstContentPaint } from '../../utils/perfTrace';
 import type {
   OfficeDocumentInfo,
-  SheetMergeRange,
   SheetRangeResponse,
 } from '../../types/engine';
 import { IconClose, IconCopy, IconSearch } from '../Icons';
@@ -43,8 +33,6 @@ import {
   findNextVisibleIndex,
   formatOfficeComplexNotice,
   parseA1Reference,
-  readCssVar,
-  wrapCanvasTextLines,
   type OfficeExcerpt,
   type OfficeExcerptRef,
 } from './officeHelpers';
@@ -65,6 +53,9 @@ import {
 } from './spreadsheetCache';
 import type { SortDirection } from './spreadsheetViewTransform';
 import { SheetPrintModal } from './SheetPrintModal';
+import { paintSpreadsheetGrid } from './paintSpreadsheetCanvas';
+import { useSpreadsheetDataCache, type SheetMetaSnapshot } from './useSpreadsheetDataCache';
+import { useSpreadsheetSearch } from './useSpreadsheetSearch';
 
 const DEFAULT_ROW_H = 26;
 const HEADER_H = 26;
@@ -76,21 +67,8 @@ const MAX_VIRTUAL_PX = 1_400_000;
 const MIN_SHEET_ZOOM = 0.5;
 const MAX_SHEET_ZOOM = 2.0;
 const SHEET_ZOOM_STEP = 0.1;
-const MAX_WORKBOOK_HITS = 500;
 const MAX_EXCERPT_ROWS = 50;
 const MAX_EXCERPT_COLS = 20;
-
-type SheetSearchScope = 'current' | 'all_visible';
-
-interface WorkbookSearchHit {
-  docId: number;
-  sheetIndex: number;
-  sheetName: string;
-  row: number;
-  col: number;
-  value: string;
-  address: string;
-}
 
 
 function clampSheetZoom(z: number): number {
@@ -190,26 +168,16 @@ export function SpreadsheetCanvasView({
   const initialScrollSyncedRef = useRef<boolean>(false);
   const restoreClampedRef = useRef<boolean>(false);
   const restoredScroll = useRef<{ top: number; left: number } | null>(null);
-  const [sheetMeta, setSheetMeta] = useState<{
-    totalRows: number;
-    totalCols: number;
-    freezeRows: number;
-    freezeCols: number;
-  } | null>(null);
+  const [sheetMeta, setSheetMeta] = useState<SheetMetaSnapshot | null>(null);
   const [copyNotice, setCopyNotice] = useState<'copied' | 'failed' | 'truncated' | null>(null);
   const [rangeError, setRangeError] = useState<boolean>(false);
   const [rangeRetryNonce, setRangeRetryNonce] = useState<number>(0);
-  const [searchError, setSearchError] = useState<boolean>(false);
   const rangeSeqRef = useRef<number>(0);
   const copySeqRef = useRef<number>(0);
   const copyNoticeTimerRef = useRef<number | null>(null);
   const inFlightRef = useRef<Map<string, Promise<SheetRangeResponse>>>(new Map());
   const sheetKeyRef = useRef<string>('');
   const unmountedRef = useRef<boolean>(false);
-  const searchSeqRef = useRef<number>(0);
-  const activeSearchReqIdRef = useRef<number | null>(null);
-  const searchedQueryRef = useRef<string>('');
-  const searchedScopeRef = useRef<SheetSearchScope>('current');
   const infoRefreshedSheetRef = useRef<number>(initialSheetIndex);
   const [paintTick, setPaintTick] = useState<number>(0);
 
@@ -218,30 +186,6 @@ export function SpreadsheetCanvasView({
   const [sortDir, setSortDir] = useState<SortDirection>('none');
   const [colFilterTexts, setColFilterTexts] = useState<Record<number, string>>({});
   const [sheetPrintOpen, setSheetPrintOpen] = useState<boolean>(false);
-
-  // Search state
-  const [searchOpen, setSearchOpen] = useState<boolean>(false);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [searchScope, setSearchScope] = useState<SheetSearchScope>('current');
-  const searchScopeRef = useRef<SheetSearchScope>('current');
-  searchScopeRef.current = searchScope;
-  const [searchHits, setSearchHits] = useState<WorkbookSearchHit[]>([]);
-  const [searchTotalHits, setSearchTotalHits] = useState<number>(0);
-  const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
-  const [searchSearching, setSearchSearching] = useState<boolean>(false);
-  const [searchProgress, setSearchProgress] = useState<{ done: number; total: number } | null>(
-    null,
-  );
-  const [searchFailedSheets, setSearchFailedSheets] = useState<string[]>([]);
-  const [searchStale, setSearchStale] = useState<boolean>(false);
-  const [searchStaleReason, setSearchStaleReason] = useState<BlockedSourceReason | null>(null);
-  const [searchTotalAtLeast, setSearchTotalAtLeast] = useState<boolean>(false);
-  const pendingSearchJumpRef = useRef<{
-    targetSheet: number;
-    origin: { sheetIndex: number; row: number; col: number; scrollRowStart: number; scrollColStart: number };
-  } | null>(null);
-  const [searchCompleted, setSearchCompleted] = useState<boolean>(false);
-  const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
 
   const dragResizeRef = useRef<{ col: number; startX: number; startW: number } | null>(null);
   const dragSelectRef = useRef<boolean>(false);
@@ -281,12 +225,6 @@ export function SpreadsheetCanvasView({
     return () => {
       unmountedRef.current = true;
       inFlightRef.current.clear();
-      searchSeqRef.current += 1;
-      const activeReq = activeSearchReqIdRef.current;
-      activeSearchReqIdRef.current = null;
-      if (activeReq !== null) {
-        void engineClient.requestCancel(activeReq).catch(() => {});
-      }
       if (copyNoticeTimerRef.current !== null) {
         window.clearTimeout(copyNoticeTimerRef.current);
         copyNoticeTimerRef.current = null;
@@ -499,195 +437,34 @@ export function SpreadsheetCanvasView({
   const onInfoChangeRef = useRef(onInfoChange);
   onInfoChangeRef.current = onInfoChange;
 
-  const ingestChunk = useCallback(
-    (cr: number, cc: number, res: SheetRangeResponse, expectedSheetKey: string) => {
-      chunkCacheRef.current.putChunk(cr, cc, res);
-      if (!restoreClampedRef.current) {
-        // External reload may shrink the sheet: clamp restored coordinates
-        // once totals are known instead of stranding selection/scroll past end.
-        restoreClampedRef.current = true;
-        const maxRow = Math.max(0, res.total_rows - 1);
-        const maxCol = Math.max(0, res.total_cols - 1);
-        setSelection((prev) => ({
-          startRow: Math.min(prev.startRow, maxRow),
-          startCol: Math.min(prev.startCol, maxCol),
-          endRow: Math.min(prev.endRow, maxRow),
-          endCol: Math.min(prev.endCol, maxCol),
-        }));
-        setRowStart((prev) => Math.min(prev, maxRow));
-        setColStart((prev) => Math.min(prev, maxCol));
-      }
-      setSheetMeta((prev) => {
-        if (
-          prev &&
-          prev.totalRows === res.total_rows &&
-          prev.totalCols === res.total_cols &&
-          prev.freezeRows === res.freeze_rows &&
-          prev.freezeCols === res.freeze_cols
-        ) {
-          return prev;
-        }
-        return {
-          totalRows: res.total_rows,
-          totalCols: res.total_cols,
-          freezeRows: res.freeze_rows,
-          freezeCols: res.freeze_cols,
-        };
-      });
-      if (res.col_widths && res.col_widths.length > 0) {
-        setNativeColWidths((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (let i = 0; i < res.col_widths.length; i += 1) {
-            const w = res.col_widths[i];
-            if (w > 0 && next[res.col_start + i] !== w) {
-              next[res.col_start + i] = w;
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
-      if (res.row_heights && res.row_heights.length > 0) {
-        setNativeRowHeights((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (let i = 0; i < res.row_heights.length; i += 1) {
-            const h = res.row_heights[i];
-            if (h > 0 && next[res.row_start + i] !== h) {
-              next[res.row_start + i] = h;
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
-      if (res.hidden_cols && res.hidden_cols.length > 0) {
-        setHiddenCols((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          for (const c of res.hidden_cols!) {
-            if (!next.has(c)) {
-              next.add(c);
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
-      if (res.hidden_rows && res.hidden_rows.length > 0) {
-        setHiddenRows((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          for (const r of res.hidden_rows!) {
-            if (!next.has(r)) {
-              next.add(r);
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
-      setPaintTick((t0) => t0 + 1);
-      // Non-first sheets can add complexity reasons (e.g. conditional
-      // formatting) once loaded; refresh info once per sheet switch.
-      if (onInfoChangeRef.current && infoRefreshedSheetRef.current !== sheetIndex) {
-        infoRefreshedSheetRef.current = sheetIndex;
-        void engineClient
-          .officeGetInfo(docId)
-          .then((nextInfo) => {
-            if (!unmountedRef.current && sheetKeyRef.current === expectedSheetKey) {
-              onInfoChangeRef.current?.(nextInfo);
-            }
-          })
-          .catch(() => {
-            if (sheetKeyRef.current === expectedSheetKey) {
-              infoRefreshedSheetRef.current = -1;
-            }
-          });
-      }
-    },
-    [docId, sheetIndex],
-  );
-
-  const fetchChunk = useCallback(
-    (cr: number, cc: number): Promise<SheetRangeResponse> => {
-      const cached = chunkCacheRef.current.getChunk(cr, cc);
-      if (cached) {
-        return Promise.resolve(cached);
-      }
-      const expectedSheetKey = sheetKey;
-      const k = `${expectedSheetKey}:${cr}:${cc}`;
-      const existing = inFlightRef.current.get(k);
-      if (existing) {
-        return existing;
-      }
-      const request = projectedRows
-        ? engineClient.officeProjectedRange(docId, {
-            window: { sheet_index: sheetIndex, row_start: cr * CHUNK_ROWS, row_count: CHUNK_ROWS,
-              col_start: cc * CHUNK_COLS, col_count: CHUNK_COLS, include_formulas: !deferredFormulas },
-            physical_rows: projectedRows.rowMap.slice(cr * CHUNK_ROWS, (cr + 1) * CHUNK_ROWS),
-          })
-        : engineClient.officeSheetRange(
-          docId,
-          sheetIndex,
-          cr * CHUNK_ROWS,
-          CHUNK_ROWS,
-          cc * CHUNK_COLS,
-          CHUNK_COLS,
-          deferredFormulas ? false : undefined,
-        );
-      const req = request
-        .then((res) => {
-          if (inFlightRef.current.get(k) === req) {
-            inFlightRef.current.delete(k);
-          }
-          if (!unmountedRef.current && sheetKeyRef.current === expectedSheetKey) {
-            ingestChunk(cr, cc, res, expectedSheetKey);
-          }
-          return res;
-        })
-        .catch((err) => {
-          if (inFlightRef.current.get(k) === req) {
-            inFlightRef.current.delete(k);
-          }
-          throw err;
-        });
-      inFlightRef.current.set(k, req);
-      return req;
-    },
-    [docId, sheetIndex, ingestChunk, deferredFormulas, projectedRows, sheetKey],
-  );
-
-  // Fetch missing fixed chunks covering the active viewport, frozen panes,
-  // and current selection. Sequence-guarded & deduplicated across identical chunks.
-  useEffect(() => {
-    const seq = ++rangeSeqRef.current;
-    const needed = requiredChunksRef.current;
-    const missing: ChunkCoord[] = [];
-    for (const coord of needed) {
-      if (!chunkCacheRef.current.getChunk(coord.cr, coord.cc)) {
-        missing.push(coord);
-      }
-    }
-    if (missing.length === 0) {
-      setRangeError(false);
-      return undefined;
-    }
-    void Promise.allSettled(missing.map(({ cr, cc }) => fetchChunk(cr, cc))).then((results) => {
-      if (rangeSeqRef.current !== seq || unmountedRef.current) return;
-      const anyRejected = results.some((r) => r.status === 'rejected');
-      setRangeError(anyRejected);
-    });
-    return () => {
-      rangeSeqRef.current += 1;
-    };
-  }, [docId, sheetIndex, requiredChunksKey, rangeRetryNonce, fetchChunk]);
-
-  const lookupCell = useCallback(
-    (r: number, c: number) => chunkCacheRef.current.lookupCell(r, c),
-    [],
-  );
+  const { fetchChunk, lookupCell } = useSpreadsheetDataCache({
+    docId,
+    sheetIndex,
+    sheetKey,
+    requiredChunksKey,
+    rangeRetryNonce,
+    deferredFormulas,
+    projectedRows,
+    chunkCacheRef,
+    restoreClampedRef,
+    rangeSeqRef,
+    inFlightRef,
+    sheetKeyRef,
+    unmountedRef,
+    infoRefreshedSheetRef,
+    requiredChunksRef,
+    onInfoChangeRef,
+    setSelection,
+    setRowStart,
+    setColStart,
+    setSheetMeta,
+    setNativeColWidths,
+    setNativeRowHeights,
+    setHiddenCols,
+    setHiddenRows,
+    setPaintTick,
+    setRangeError,
+  });
 
   const selectedCellInfo = useMemo(
     () => lookupCell(selectedRow, selectedCol),
@@ -942,101 +719,78 @@ export function SpreadsheetCanvasView({
     }
   }, [onZoomChange]);
 
-  const cancelActiveSearch = useCallback(() => {
-    searchSeqRef.current += 1;
-    const reqId = activeSearchReqIdRef.current;
-    activeSearchReqIdRef.current = null;
-    if (reqId !== null) {
-      void engineClient.requestCancel(reqId).catch(() => {});
-    }
-    setSearchSearching(false);
-    setSearchProgress(null);
-  }, []);
-
-  const clearSearchResults = useCallback(() => {
-    searchedQueryRef.current = '';
-    setSearchHits([]);
-    setSearchTotalHits(0);
-    setSearchTruncated(false);
-    setSearchError(false);
-    setSearchFailedSheets([]);
-    setSearchCompleted(false);
-    setSearchStale(false);
-    setSearchStaleReason(null);
-    setSearchTotalAtLeast(false);
-    setActiveHitIdx(0);
-  }, []);
-
-  const closeSearchBar = useCallback(() => {
-    cancelActiveSearch();
-    setSearchOpen(false);
-  }, [cancelActiveSearch]);
-
-  // Global Esc (focus outside the input) must cancel like the input Esc.
-  useEffect(() => {
-    if (!searchOpen) return;
-    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
-      closeSearchBar();
-      return true;
-    });
-  }, [searchOpen, closeSearchBar]);
-
-  // Invalidate cached hits when the underlying workbook source changes.
-  useEffect(() => {
-    const invalidate = (reason: BlockedSourceReason | null) => {
-      cancelActiveSearch();
-      setSearchHits([]);
-      setSearchTotalHits(0);
-      setSearchTruncated(false);
-      setSearchTotalAtLeast(false);
-      setSearchCompleted(false);
-      setSearchStale(true);
-      setSearchStaleReason(reason);
-    };
-    const offBlocked = subscribeSourceChangedBlocked((blockedDocId, reason) => {
-      if (blockedDocId === docId) invalidate(reason);
-    });
-    const offStatus = subscribeResourceStatus((status) => {
-      if (status.doc_id !== docId) return;
-      if (status.availability === 'missing' || status.read_access === 'missing') {
-        invalidate('missing');
-      } else if (
-        status.availability === 'access_denied' ||
-        status.read_access === 'access_denied'
-      ) {
-        invalidate('access_denied');
-      } else if (
-        status.availability === 'temporarily_unavailable' ||
-        status.read_access === 'temporarily_unavailable'
-      ) {
-        invalidate('sharing_violation');
-      } else if (
-        status.change === 'modified' ||
-        status.change === 'replaced' ||
-        status.change === 'indeterminate'
-      ) {
-        invalidate('source_changed');
-      }
-    });
-    return () => {
-      offBlocked();
-      offStatus();
-    };
-  }, [docId, cancelActiveSearch]);
-
-  // Cancel any in-flight search if docId switches.
-  useEffect(() => {
-    return () => {
-      cancelActiveSearch();
-    };
-  }, [docId, cancelActiveSearch]);
+  const {
+    searchOpen,
+    setSearchOpen,
+    searchOpenRef,
+    searchQuery,
+    setSearchQuery,
+    searchScope,
+    setSearchScope,
+    searchScopeRef,
+    searchHits,
+    searchTotalHits,
+    searchTruncated,
+    searchSearching,
+    searchProgress,
+    searchFailedSheets,
+    searchStale,
+    searchStaleReason,
+    searchTotalAtLeast,
+    searchCompleted,
+    searchError,
+    activeHitIdx,
+    searchedQueryRef,
+    searchedScopeRef,
+    cancelActiveSearch,
+    clearSearchResults,
+    clearPendingJump,
+    closeSearchBar,
+    applySheetSwitch,
+    runSearch,
+    jumpHit,
+  } = useSpreadsheetSearch({
+    docId,
+    info,
+    sheetIndex,
+    sheetMeta,
+    jump,
+    progress,
+    rangeError,
+    freezeRows,
+    freezeCols,
+    selectedRow,
+    selectedCol,
+    rowStart,
+    colStart,
+    hiddenCols,
+    hiddenRows,
+    searchInputRef,
+    scrollerRef,
+    restoreClampedRef,
+    initialScrollSyncedRef,
+    f3StepRef,
+    physicalRow,
+    viewRow,
+    setSheetMeta,
+    setRangeError,
+    setSheetIndex,
+    setFreezeOverride,
+    setRowStart,
+    setColStart,
+    setNativeColWidths,
+    setNativeRowHeights,
+    setHiddenCols,
+    setHiddenRows,
+    setSelection,
+    setHiddenHit,
+    onStateChange,
+  });
 
   // Register Find capability (CAP-01) & Zoom actions for the shell common menu bar
   const sheetViewId = useAppStore(
     (s) => s.viewBindings[docId]?.viewId ?? `document:${docId}`,
   );
-  const searchOpenRef = useRef(searchOpen);
-  searchOpenRef.current = searchOpen;
 
   useEffect(() => {
     notifyFindCapabilityChanged();
@@ -1282,360 +1036,6 @@ export function SpreadsheetCanvasView({
     hiddenCols,
   ]);
 
-  const applySheetSwitch = useCallback(
-    (
-      nextSheetIndex: number,
-      target: {
-        row: number;
-        col: number;
-        scrollRowStart: number;
-        scrollColStart: number;
-        action?: number;
-      },
-    ) => {
-      restoreClampedRef.current = false;
-      setSheetMeta(null);
-      setRangeError(false);
-      setSheetIndex(nextSheetIndex);
-      setFreezeOverride(null);
-      setRowStart(target.scrollRowStart);
-      setColStart(target.scrollColStart);
-      setNativeColWidths({});
-      setNativeRowHeights({});
-      setHiddenCols(new Set());
-      setHiddenRows(new Set());
-      setSelection({
-        startRow: target.row,
-        startCol: target.col,
-        endRow: target.row,
-        endCol: target.col,
-      });
-      if (target.scrollRowStart === 0 && target.scrollColStart === 0 && scrollerRef.current) {
-        scrollerRef.current.scrollTop = 0;
-        scrollerRef.current.scrollLeft = 0;
-      } else {
-        // Ensure scroll sync effect repositions the DOM scroller after the new sheet bounds load.
-        initialScrollSyncedRef.current = false;
-      }
-      const nextState = {
-        sheetIndex: nextSheetIndex,
-        selectedRow: target.row,
-        selectedCol: target.col,
-        scrollRowStart: target.scrollRowStart,
-        scrollColStart: target.scrollColStart,
-      };
-      if (target.action !== undefined) {
-        onStateChange(nextState, target.action);
-      } else {
-        onStateChange(nextState);
-      }
-    },
-    [onStateChange],
-  );
-
-  const showSearchHit = useCallback(
-    (hit: Pick<WorkbookSearchHit, 'docId' | 'sheetIndex' | 'row' | 'col'>, action?: number) => {
-      if (hit.docId !== docId) return;
-      if (action !== undefined && progress && progress.current() >= action) return;
-      const scrollRowStart = Math.max(0, hit.row - Math.max(2, freezeRows));
-      const scrollColStart = Math.max(0, hit.col - Math.max(1, freezeCols));
-      if (hit.sheetIndex !== sheetIndex) {
-        // Remember the origin so a failed target-sheet load can roll back
-        // instead of stranding the user on a broken sheet.
-        pendingSearchJumpRef.current = {
-          targetSheet: hit.sheetIndex,
-          origin: {
-            sheetIndex,
-            row: physicalRow(selectedRow),
-            col: selectedCol,
-            scrollRowStart: physicalRow(rowStart),
-            scrollColStart: colStart,
-          },
-        };
-        setHiddenHit(false);
-        applySheetSwitch(hit.sheetIndex, {
-          row: hit.row,
-          col: hit.col,
-          scrollRowStart,
-          scrollColStart,
-          action,
-        });
-        return;
-      }
-      const row = viewRow(hit.row);
-      const hidden = row < 0 || hiddenRows.has(hit.row) || hiddenCols.has(hit.col);
-      setHiddenHit(hidden);
-      if (hidden) return;
-      setSelection({ startRow: row, startCol: hit.col, endRow: row, endCol: hit.col });
-      setRowStart(Math.max(0, row - Math.max(2, freezeRows)));
-      setColStart(scrollColStart);
-      // Re-sync the DOM scrollbar to the jump target; otherwise the next
-      // native scroll recomputes from the old position and jumps back.
-      initialScrollSyncedRef.current = false;
-      onStateChange(
-        { selectedRow: hit.row, selectedCol: hit.col, scrollRowStart, scrollColStart },
-        action,
-      );
-    },
-    [
-      applySheetSwitch,
-      colStart,
-      docId,
-      freezeCols,
-      freezeRows,
-      hiddenCols,
-      hiddenRows,
-      onStateChange,
-      physicalRow,
-      progress,
-      rowStart,
-      selectedCol,
-      selectedRow,
-      sheetIndex,
-      viewRow,
-    ],
-  );
-
-  // A cell quoted on the canvas is shown like a search hit: other sheets, hidden and filtered
-  // rows included. The sheet can have shrunk since. One that is still loading clamps by itself.
-  const showJumpRef = useRef((_jump: SheetJump) => {});
-  showJumpRef.current = ({ sheetIndex: target, row, col }) => {
-    const size = target === sheetIndex ? sheetMeta : null;
-    showSearchHit({
-      docId,
-      sheetIndex: target,
-      row: size && size.totalRows > 0 ? Math.min(row, size.totalRows - 1) : row,
-      col: size && size.totalCols > 0 ? Math.min(col, size.totalCols - 1) : col,
-    });
-  };
-  useEffect(() => {
-    if (jump) showJumpRef.current(jump);
-  }, [jump]);
-
-  // Cross-sheet search jump rollback / completion.
-  useEffect(() => {
-    const pending = pendingSearchJumpRef.current;
-    if (!pending || pending.targetSheet !== sheetIndex) return;
-    if (rangeError) {
-      pendingSearchJumpRef.current = null;
-      setSearchError(true);
-      applySheetSwitch(pending.origin.sheetIndex, {
-        row: pending.origin.row,
-        col: pending.origin.col,
-        scrollRowStart: pending.origin.scrollRowStart,
-        scrollColStart: pending.origin.scrollColStart,
-      });
-    } else if (sheetMeta) {
-      pendingSearchJumpRef.current = null;
-      if (hiddenRows.has(selectedRow) || hiddenCols.has(selectedCol)) {
-        setHiddenHit(true);
-      }
-    }
-  }, [applySheetSwitch, hiddenCols, hiddenRows, rangeError, selectedCol, selectedRow, sheetIndex, sheetMeta]);
-
-  // Execute search via Rust engine (serial & progressive across visible sheets).
-  // Sequence- and requestId-guarded so stale replies never overwrite newer results.
-  const runSearch = useCallback(
-    async (queryText: string, scopeOverride?: SheetSearchScope) => {
-      const q = queryText.trim();
-      const scope = scopeOverride ?? searchScopeRef.current;
-      cancelActiveSearch();
-      const seq = searchSeqRef.current;
-      if (!q) {
-        clearSearchResults();
-        return;
-      }
-
-      setSearchError(false);
-      setSearchFailedSheets([]);
-      setSearchStale(false);
-      setSearchStaleReason(null);
-      setSearchTotalAtLeast(false);
-      setSearchCompleted(false);
-      setSearchTruncated(false);
-      setSearchHits([]);
-      setSearchTotalHits(0);
-      setActiveHitIdx(0);
-
-      const targets =
-        scope === 'all_visible'
-          ? info.sheets.filter((sh) => !sh.hidden)
-          : info.sheets.filter((sh) => sh.index === sheetIndex);
-
-      if (targets.length === 0) {
-        searchedQueryRef.current = q;
-        searchedScopeRef.current = scope;
-        setSearchCompleted(true);
-        setSearchError(true);
-        return;
-      }
-
-      setSearchSearching(true);
-      setSearchProgress({ done: 0, total: targets.length });
-      const action = progress?.reserve();
-      const collected: WorkbookSearchHit[] = [];
-      const failedSheets: string[] = [];
-      let totalHits = 0;
-      let truncated = false;
-      let autoJumped = false;
-
-      for (let i = 0; i < targets.length; i += 1) {
-        if (searchSeqRef.current !== seq) return;
-        const sh = targets[i];
-        const remaining = MAX_WORKBOOK_HITS - collected.length;
-        if (remaining <= 0) {
-          truncated = true;
-          setSearchTruncated(true);
-          // Unscanned sheets remain: the total is only a lower bound.
-          setSearchTotalAtLeast(true);
-          break;
-        }
-        const reqId = nextEngineRequestId();
-        activeSearchReqIdRef.current = reqId;
-        try {
-          const res = await engineClient.officeSearchSheet(
-            docId,
-            sh.index,
-            q,
-            false,
-            remaining,
-            reqId,
-          );
-          if (activeSearchReqIdRef.current === reqId) {
-            activeSearchReqIdRef.current = null;
-          }
-          if (searchSeqRef.current !== seq) return;
-          totalHits += res.total_hits;
-          if (res.truncated) truncated = true;
-          const mapped: WorkbookSearchHit[] = res.hits.map((hit) => ({
-            docId,
-            sheetIndex: sh.index,
-            sheetName: sh.name,
-            row: hit.row,
-            col: hit.col,
-            value: hit.value,
-            address: `${colIndexToLetters(hit.col)}${hit.row + 1}`,
-          }));
-          if (mapped.length > 0) {
-            collected.push(...mapped);
-            setSearchHits([...collected]);
-            if (!autoJumped) {
-              autoJumped = true;
-              setActiveHitIdx(0);
-              showSearchHit(collected[0], action);
-            }
-          }
-          setSearchTotalHits(totalHits);
-          setSearchTruncated(truncated);
-          setSearchProgress({ done: i + 1, total: targets.length });
-        } catch (err) {
-          if (activeSearchReqIdRef.current === reqId) {
-            activeSearchReqIdRef.current = null;
-          }
-          if (searchSeqRef.current !== seq) return;
-          const blockedReason = blockedSourceReasonFromError(err);
-          if (blockedReason) {
-            setSearchHits([]);
-            setSearchTotalHits(0);
-            setSearchTruncated(false);
-            setSearchTotalAtLeast(false);
-            setSearchSearching(false);
-            setSearchProgress(null);
-            setSearchStale(true);
-            setSearchStaleReason(blockedReason);
-            setSearchCompleted(false);
-            return;
-          }
-          failedSheets.push(sh.name);
-          setSearchFailedSheets([...failedSheets]);
-          setSearchProgress({ done: i + 1, total: targets.length });
-        }
-      }
-
-      if (searchSeqRef.current !== seq) return;
-      searchedQueryRef.current = q;
-      searchedScopeRef.current = scope;
-      setSearchSearching(false);
-      setSearchProgress(null);
-      setSearchCompleted(true);
-      if (failedSheets.length > 0 && collected.length === 0) {
-        setSearchError(true);
-      } else {
-        setSearchError(false);
-      }
-      if (failedSheets.length > 0) {
-        // Failed sheets may hold more hits: total is a lower bound.
-        setSearchTotalAtLeast(true);
-      }
-    },
-    [cancelActiveSearch, clearSearchResults, docId, info.sheets, progress, sheetIndex, showSearchHit],
-  );
-
-  const jumpHit = useCallback(
-    (nextIdx: number) => {
-      if (searchHits.length === 0 || searchStale) return;
-      const wrapped = ((nextIdx % searchHits.length) + searchHits.length) % searchHits.length;
-      setActiveHitIdx(wrapped);
-      showSearchHit(searchHits[wrapped]);
-    },
-    [searchHits, searchStale, showSearchHit],
-  );
-
-  f3StepRef.current = (delta) => {
-    if (searchQuery.trim()) {
-      if (!searchOpen) {
-        setSearchOpen(true);
-      }
-      if (
-        !searchStale &&
-        searchHits.length > 0 &&
-        searchedQueryRef.current === searchQuery.trim() &&
-        searchedScopeRef.current === searchScopeRef.current
-      ) {
-        jumpHit(activeHitIdx + delta);
-      } else {
-        void runSearch(searchQuery);
-      }
-      return;
-    }
-    setSearchOpen(true);
-    window.setTimeout(() => searchInputRef.current?.focus(), 0);
-  };
-
-  // Mouse column resize + drag-selection listeners
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      const drag = dragResizeRef.current;
-      if (drag) {
-        const deltaUnscaled = (e.clientX - drag.startX) / Math.max(MIN_SHEET_ZOOM, zoomRef.current);
-        const nextW = Math.max(MIN_COL_W, Math.min(MAX_COL_W, Math.round(drag.startW + deltaUnscaled)));
-        setColWidths((prev) => ({ ...prev, [drag.col]: nextW }));
-        return;
-      }
-      if (dragSelectRef.current && scrollerRef.current) {
-        const rect = scrollerRef.current.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
-        if (x > rowGutter && y > headerH) {
-          const hit = hitTestGrid(x, y);
-          if (hit) {
-            setSelection((prev) => ({ ...prev, endRow: hit.row, endCol: hit.col }));
-          }
-        }
-      }
-    };
-    const onUp = () => {
-      dragResizeRef.current = null;
-      dragSelectRef.current = false;
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  });
-
   const activeMergeList = useMemo(
     () => chunkCacheRef.current.collectMerges(),
     [docId, sheetIndex, paintTick],
@@ -1657,265 +1057,30 @@ export function SpreadsheetCanvasView({
       rafRef.current = null;
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-      const w = Math.max(300, viewportSize.w);
-      const h = Math.max(200, viewportSize.h);
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      const bg = readCssVar(containerRef.current, '--ov-bg', '#ffffff');
-      const surface = readCssVar(containerRef.current, '--ov-surface', '#f4f5f7');
-      const fg = readCssVar(containerRef.current, '--ov-fg', '#111827');
-      const muted = readCssVar(containerRef.current, '--ov-muted', '#6b7280');
-      const border = readCssVar(containerRef.current, '--ov-border', '#e5e7eb');
-      const accent = readCssVar(containerRef.current, '--ov-accent', '#2563eb');
-
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
-
-      // Column header strip
-      ctx.fillStyle = surface;
-      ctx.fillRect(0, 0, w, headerH);
-      const headerFontPx = Math.max(8, Math.round(12 * zoom));
-      ctx.font = `600 ${headerFontPx}px system-ui, -apple-system, "Segoe UI", sans-serif`;
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = muted;
-      ctx.textAlign = 'center';
-      for (const vc of visCols) {
-        ctx.fillText(colIndexToLetters(vc.col), vc.x + vc.w / 2, headerH / 2);
-      }
-
-      // Row number gutter
-      for (const vr of visRows) {
-        ctx.fillStyle = surface;
-        ctx.fillRect(0, vr.y, rowGutter, vr.h);
-        ctx.fillStyle = muted;
-        ctx.textAlign = 'center';
-        ctx.fillText(String(physicalRow(vr.row) + 1), rowGutter / 2, vr.y + vr.h / 2);
-      }
-
-      // Batched gridlines
-      ctx.strokeStyle = border;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, headerH);
-      ctx.lineTo(w, headerH);
-      ctx.moveTo(rowGutter, 0);
-      ctx.lineTo(rowGutter, h);
-      for (const vc of visCols) {
-        ctx.moveTo(vc.x + vc.w, 0);
-        ctx.lineTo(vc.x + vc.w, h);
-      }
-      for (const vr of visRows) {
-        ctx.moveTo(0, vr.y + vr.h);
-        ctx.lineTo(w, vr.y + vr.h);
-      }
-      ctx.stroke();
-
-      // Merge lookup bounded by visible cells, not merge count x cells.
-      const mergeStartByCell = new Map<string, SheetMergeRange>();
-      const mergeCoveredCells = new Set<string>();
-      const visRowSet = new Set(visRows.map((r) => r.row));
-      const visColSet = new Set(visCols.map((c) => c.col));
-      for (const m of activeMergeList) {
-        if (visRowSet.has(m.start_row) && visColSet.has(m.start_col)) {
-          mergeStartByCell.set(`${m.start_row}:${m.start_col}`, m);
-        }
-        for (const vr of visRows) {
-          if (vr.row < m.start_row || vr.row > m.end_row) continue;
-          for (const vc of visCols) {
-            if (vc.col < m.start_col || vc.col > m.end_col) continue;
-            if (vr.row !== m.start_row || vc.col !== m.start_col) {
-              mergeCoveredCells.add(`${vr.row}:${vc.col}`);
-            }
-          }
-        }
-      }
-
-      const measureText = (font: string, txt: string): number => {
-        const key = `${font}|${txt.length}|${txt.slice(0, 24)}`;
-        const cached = textWidthCacheRef.current.get(key);
-        if (cached !== undefined) return cached;
-        if (textWidthCacheRef.current.size > 4000) textWidthCacheRef.current.clear();
-        const width = ctx.measureText(txt).width;
-        textWidthCacheRef.current.set(key, width);
-        return width;
-      };
-
-      const activeHit = searchHits[activeHitIdx];
-
-      // Paint cells & merged spans
-      for (const vr of visRows) {
-        for (const vc of visCols) {
-          if (mergeCoveredCells.has(`${vr.row}:${vc.col}`)) {
-            continue;
-          }
-          const merge = mergeStartByCell.get(`${vr.row}:${vc.col}`);
-
-          let cellW = vc.w;
-          let cellH = vr.h;
-          if (merge) {
-            // Span accumulation stops at the viewport edge: a merge
-            // spanning to XFD must not iterate every column/row.
-            cellW = 0;
-            for (
-              let mc = merge.start_col;
-              mc <= merge.end_col && cellW <= viewportSize.w;
-              mc += 1
-            ) {
-              cellW += getColWidth(mc);
-            }
-            cellH = 0;
-            for (
-              let mr = merge.start_row;
-              mr <= merge.end_row && cellH <= viewportSize.h;
-              mr += 1
-            ) {
-              cellH += getRowHeight(mr);
-            }
-          }
-
-          const { text, cellType, style } = lookupCell(vr.row, vc.col);
-          const bgColor = style?.bg_color ?? (vr.frozen ? surface : null);
-          if (bgColor) {
-            ctx.fillStyle = bgColor;
-            ctx.fillRect(vc.x + 1, vr.y + 1, Math.max(0, cellW - 2), Math.max(0, cellH - 2));
-          } else if (merge) {
-            ctx.fillStyle = bg;
-            ctx.fillRect(vc.x + 1, vr.y + 1, Math.max(0, cellW - 2), Math.max(0, cellH - 2));
-          }
-
-          // Selection range highlight
-          const inSelection =
-            vr.row >= normSel.r0 &&
-            vr.row <= normSel.r1 &&
-            vc.col >= normSel.c0 &&
-            vc.col <= normSel.c1;
-          if (inSelection) {
-            ctx.fillStyle = 'rgba(37, 99, 235, 0.14)';
-            ctx.fillRect(vc.x, vr.y, cellW, cellH);
-          }
-          if (activeHit && activeHit.row === physicalRow(vr.row) && activeHit.col === vc.col) {
-            ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
-            ctx.fillRect(vc.x, vr.y, cellW, cellH);
-          }
-          if (vr.row === selectedRow && vc.col === selectedCol) {
-            ctx.strokeStyle = accent;
-            ctx.lineWidth = 2;
-            ctx.strokeRect(vc.x + 1, vr.y + 1, Math.max(0, cellW - 2), Math.max(0, cellH - 2));
-            ctx.lineWidth = 1;
-          }
-
-          // Cell explicit borders
-          if (style && style.border_mask > 0) {
-            ctx.strokeStyle = muted;
-            ctx.beginPath();
-            if (style.border_mask & 1) {
-              ctx.moveTo(vc.x, vr.y);
-              ctx.lineTo(vc.x + cellW, vr.y);
-            }
-            if (style.border_mask & 2) {
-              ctx.moveTo(vc.x + cellW, vr.y);
-              ctx.lineTo(vc.x + cellW, vr.y + cellH);
-            }
-            if (style.border_mask & 4) {
-              ctx.moveTo(vc.x, vr.y + cellH);
-              ctx.lineTo(vc.x + cellW, vr.y + cellH);
-            }
-            if (style.border_mask & 8) {
-              ctx.moveTo(vc.x, vr.y);
-              ctx.lineTo(vc.x, vr.y + cellH);
-            }
-            ctx.stroke();
-          }
-
-          if (text) {
-            const baseFontPx = style?.font_size ? Math.min(18, Math.max(10, style.font_size)) : 12;
-            const fontPx = Math.max(8, Math.round(baseFontPx * zoom));
-            const fontSpec = `${style?.italic ? 'italic ' : ''}${style?.bold ? '600 ' : ''}${fontPx}px system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif`;
-            ctx.font = fontSpec;
-            ctx.fillStyle = style?.color ?? fg;
-
-            const align =
-              style?.align ?? (cellType === 2 ? 'right' : cellType === 3 ? 'center' : 'left');
-            const padX = Math.max(4, Math.round(8 * zoom));
-            const availW = Math.max(0, cellW - padX * 2);
-            ctx.textAlign = align === 'right' ? 'right' : align === 'center' ? 'center' : 'left';
-            const textX =
-              align === 'right'
-                ? vc.x + cellW - padX
-                : align === 'center'
-                  ? vc.x + cellW / 2
-                  : vc.x + padX;
-
-            const shouldWrap = Boolean(style?.wrap) || text.includes('\n');
-            if (shouldWrap && availW > 8) {
-              const lineH = Math.max(10, Math.round(fontPx * 1.3));
-              const maxLines = Math.max(1, Math.floor(Math.max(lineH, cellH - 4) / lineH));
-              const wrappedLines = wrapCanvasTextLines(
-                text,
-                availW,
-                (seg) => measureText(fontSpec, seg),
-                maxLines,
-              );
-              ctx.save();
-              ctx.beginPath();
-              ctx.rect(vc.x + 3, vr.y + 1, Math.max(0, cellW - 6), Math.max(0, cellH - 2));
-              ctx.clip();
-              const blockH = wrappedLines.length * lineH;
-              const startY =
-                blockH < cellH - 4
-                  ? vr.y + (cellH - blockH) / 2 + lineH / 2
-                  : vr.y + 2 + lineH / 2;
-              for (let li = 0; li < wrappedLines.length; li += 1) {
-                ctx.fillText(wrappedLines[li], textX, startY + li * lineH);
-              }
-              ctx.restore();
-            } else {
-              const fits = measureText(fontSpec, text) <= availW;
-              if (!fits) {
-                ctx.save();
-                ctx.beginPath();
-                ctx.rect(vc.x + 4, vr.y, Math.max(0, cellW - 8), cellH);
-                ctx.clip();
-              }
-              ctx.fillText(text, textX, vr.y + cellH / 2);
-              if (!fits) {
-                ctx.restore();
-              }
-            }
-          }
-        }
-      }
-
-      // Frozen pane divider accent lines
-      if (freezeRows > 0) {
-        const divY = visRows.filter((r) => r.frozen).reduce((acc, r) => acc + r.h, headerH);
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(0, divY);
-        ctx.lineTo(w, divY);
-        ctx.stroke();
-      }
-      if (freezeCols > 0) {
-        const divX = visCols.filter((c) => c.frozen).reduce((acc, c) => acc + c.w, rowGutter);
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(divX, 0);
-        ctx.lineTo(divX, h);
-        ctx.stroke();
-      }
-      if (sheetMeta !== null) {
-        recordViewerFirstContentPaint(docId);
-      }
+      paintSpreadsheetGrid({
+        docId,
+        canvas,
+        container: containerRef.current,
+        viewportSize,
+        headerH,
+        rowGutter,
+        zoom,
+        visCols,
+        visRows,
+        activeMergeList,
+        normSel,
+        selectedRow,
+        selectedCol,
+        freezeRows,
+        freezeCols,
+        activeHit: searchHits[activeHitIdx],
+        sheetMetaPresent: sheetMeta !== null,
+        textWidthCache: textWidthCacheRef.current,
+        physicalRow,
+        getColWidth,
+        getRowHeight,
+        lookupCell,
+      });
     };
 
     if (typeof requestAnimationFrame !== 'undefined') {
@@ -1928,6 +1093,7 @@ export function SpreadsheetCanvasView({
     paint();
     return undefined;
   }, [
+    docId,
     viewportSize,
     visCols,
     visRows,
@@ -1946,6 +1112,8 @@ export function SpreadsheetCanvasView({
     searchHits,
     activeHitIdx,
     paintTick,
+    physicalRow,
+    sheetMeta,
   ]);
 
   const virtualHeight = Math.min(
@@ -2178,7 +1346,7 @@ export function SpreadsheetCanvasView({
 
   const switchSheet = useCallback(
     (nextSheetIndex: number) => {
-      pendingSearchJumpRef.current = null;
+      clearPendingJump();
       // Preserve workbook-scoped results across manual tab switches; clear only current-sheet results.
       if (searchScopeRef.current === 'current') {
         cancelActiveSearch();
@@ -2191,7 +1359,7 @@ export function SpreadsheetCanvasView({
         scrollColStart: 0,
       });
     },
-    [applySheetSwitch, cancelActiveSearch, clearSearchResults],
+    [applySheetSwitch, cancelActiveSearch, clearPendingJump, clearSearchResults],
   );
 
   const sheetCmdRef = useRef({
