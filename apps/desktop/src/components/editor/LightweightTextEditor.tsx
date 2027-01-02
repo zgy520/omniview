@@ -16,19 +16,12 @@ import {
   rectangularSelection,
 } from '@codemirror/view';
 import {
-  copyLineDown,
   defaultKeymap,
-  deleteLine,
   history,
   historyKeymap,
   indentWithTab,
-  moveLineDown,
-  moveLineUp,
-  redo,
   redoDepth,
-  selectAll,
   toggleComment,
-  undo,
   undoDepth,
 } from '@codemirror/commands';
 import {
@@ -48,28 +41,9 @@ import {
   searchPanelOpen,
   selectNextOccurrence,
 } from '@codemirror/search';
-import {
-  IconBraces,
-  IconCheck,
-  IconEye,
-  IconPrint,
-  IconQuote,
-  IconRedo,
-  IconSave,
-  IconSaveAs,
-  IconSearch,
-  IconSidebar,
-  IconSplitPreview,
-  IconUndo,
-  IconWrap,
-} from '../Icons';
-import { ContextMenu } from '../ContextMenu';
-import { ViewerStatusItems } from '../ShellSlots';
-import { ViewerMoreMenu } from '../ViewerMoreMenu';
 import { getEditorPrefs, usePhase2Prefs } from '../../services/phase2Prefs';
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
-import { contributeViewerCommands } from '../../utils/commandRegistry';
-import { DISMISS_PRIORITY, registerDismissible, registerDocumentKeyHandler } from '../../utils/shortcut';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { appErrorI18nKey, normalizeAppError } from '../../utils/appError';
 import { readClipboard } from '../../utils/clipboardText';
 import { focusedView, useAppStore } from '../../store/appStore';
@@ -109,7 +83,6 @@ import { autoPairs } from './autoPairs';
 import { diagnosticMarks, diagnosticPosition, setDiagnosticMarks } from './diagnosticMarks';
 import { useEditorDiskWatch } from './useEditorDiskWatch';
 import { useCtrlWheelZoom } from '../../hooks/useCtrlWheelZoom';
-import { EditorFormatBar } from './EditorFormatBar';
 import { editorBytes } from './editorBytes';
 import { createLiveFormatExtension, parseGfmTables, type LiveFormatLabels } from './liveFormatExtension';
 import {
@@ -118,48 +91,40 @@ import {
   type EditorSearchLabels,
 } from './editorSearchPanel';
 import {
-  ALL_EDITOR_LANGUAGES,
   type EditorLanguageId,
   loadLanguageExtension,
   omniHighlightStyle,
   resolveConfigKindForLanguage,
   resolveEditorLanguage,
-  resolveLanguageLabel,
 } from './languageLoader';
 import { MarkdownSplitPreview } from './MarkdownSplitPreview';
 import {
-  clearMarkdownFormatting,
   detectActiveMarkdownFormat,
   extractMarkdownHeadings,
-  findBalancedMarkdownLinks,
-  findMarkdownLinkAtSelection,
   handleFormattedEnter,
-  indentEditorLines,
-  insertMarkdownLinkWithValues,
-  insertMarkdownTableWithPos,
-  outdentEditorLines,
-  removeMarkdownLinkAt,
   runInTableCell,
-  setMarkdownBlockStyle,
-  tableCellState,
-  toggleMarkdownList,
   toggleMarkdownWrap,
   type ActiveMarkdownFormat,
   type EditTarget,
   type MarkdownHeadingItem,
 } from './markdownHelpers';
+import { EditorBanners } from './EditorBanners';
+import { EditorContextMenu } from './EditorContextMenu';
+import { EditorStatusBar } from './EditorStatusBar';
+import { EditorToolbar } from './EditorToolbar';
+import {
+  editorPhrases,
+  hasPhrases,
+  RE_HAS_RICH_MARKDOWN,
+  renderFormattedPrintLines,
+} from './editorPrintHelpers';
+import { useEditorCommands } from './useEditorCommands';
+import { useEditorSaveFlow } from './useEditorSaveFlow';
 import {
   computeSelectionStats,
-  convertCase,
-  convertIndentation,
-  deduplicateLines,
-  insertFormattedTimestamp,
   inspectSelectedCodePoint,
   joinLines,
-  removeEmptyLines,
   saveHygieneChanges,
-  sortLines,
-  trimTrailingWhitespace,
   type EditorSelectionStats,
   type InspectedCodePoint,
 } from './textTransforms';
@@ -338,180 +303,6 @@ const LINE_ENDINGS: { value: EditorLineEnding; label: string }[] = [
   { value: 'crlf', label: 'CRLF' },
   { value: 'cr', label: 'CR' },
 ];
-
-function editorPhrases(t: (key: string) => string): Record<string, string> {
-  return {
-    Find: t('editor.cm_find'),
-    Replace: t('editor.cm_replace'),
-    next: t('editor.cm_next'),
-    previous: t('editor.cm_previous'),
-    all: t('editor.cm_all'),
-    'match case': t('editor.cm_match_case'),
-    'by word': t('editor.cm_by_word'),
-    regexp: t('editor.cm_regexp'),
-    replace: t('editor.cm_replace'),
-    'replace all': t('editor.cm_replace_all'),
-    close: t('editor.cm_close'),
-    'current match': t('editor.cm_current_match'),
-    'on line': t('editor.cm_on_line'),
-    'replaced $ matches': t('editor.cm_replaced_matches'),
-    'replaced match on line $': t('editor.cm_replaced_on_line'),
-    'Go to line': t('editor.cm_goto_line'),
-    go: t('editor.cm_go'),
-  };
-}
-
-function hasPhrases(state: EditorState, wanted: Record<string, string>): boolean {
-  const current = state.facet(EditorState.phrases)[0];
-  return Boolean(current) && Object.keys(wanted).every((key) => current![key] === wanted[key]);
-}
-
-const RE_HAS_RICH_MARKDOWN =
-  /(?:^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+\[[ xX]\][ \t]+|[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]?|\|[^\n]+\|)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]]+\]\([^)\s]+\))/m;
-
-function renderPrintInline(text: string): React.ReactNode {
-  const links = findBalancedMarkdownLinks(text);
-  if (links.length > 0) {
-    const parts: React.ReactNode[] = [];
-    let cursor = 0;
-    links.forEach((link, idx) => {
-      if (link.start > cursor) {
-        parts.push(<span key={`t-${idx}`}>{renderPrintInline(text.slice(cursor, link.start))}</span>);
-      }
-      parts.push(
-        <span key={`l-${idx}`} className="underline">
-          {link.label}
-        </span>,
-      );
-      cursor = link.end;
-    });
-    if (cursor < text.length) {
-      parts.push(<span key="tail">{renderPrintInline(text.slice(cursor))}</span>);
-    }
-    return parts;
-  }
-  const re = /\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|(?<!\*)\*(?!\s)([^*\n]*?[^\s*])\*(?!\*)|`([^`\n]+)`/g;
-  const out: React.ReactNode[] = [];
-  let last = 0;
-  let m: RegExpExecArray | null;
-  let k = 0;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    if (m[1]) out.push(<strong key={k++}><em>{m[1]}</em></strong>);
-    else if (m[2]) out.push(<strong key={k++}>{m[2]}</strong>);
-    else if (m[3]) out.push(<del key={k++}>{m[3]}</del>);
-    else if (m[4]) out.push(<em key={k++}>{m[4]}</em>);
-    else if (m[5]) out.push(<code key={k++} className="rounded bg-black/5 px-1 font-mono">{m[5]}</code>);
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) out.push(text.slice(last));
-  return out.length === 1 ? out[0] : out;
-}
-
-function renderFormattedPrintLines(lines: string[]): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  const sepRe = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
-  const splitCells = (row: string) =>
-    row
-      .trim()
-      .replace(/^\|/, '')
-      .replace(/(?<!\\)\|$/, '')
-      .split(/(?<!\\)\|/)
-      .map((c) => c.trim().replace(/\\\|/g, '|'));
-
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    // GFM Table block
-    if (i + 1 < lines.length && line.includes('|') && sepRe.test(lines[i + 1]!)) {
-      const headers = splitCells(line);
-      const bodyRows: string[][] = [];
-      i += 2;
-      while (i < lines.length && lines[i]!.includes('|') && lines[i]!.trim() !== '') {
-        bodyRows.push(splitCells(lines[i]!));
-        i += 1;
-      }
-      nodes.push(
-        <table key={`tbl-${i}`} className="my-2 w-full border-collapse text-xs">
-          <thead>
-            <tr>
-              {headers.map((h, ci) => (
-                <th key={ci} className="border border-black/30 bg-black/5 px-2 py-1 text-start font-semibold">
-                  {renderPrintInline(h)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {bodyRows.map((row, ri) => (
-              <tr key={ri}>
-                {headers.map((_, ci) => (
-                  <td key={ci} className="border border-black/25 px-2 py-1">
-                    {renderPrintInline(row[ci] ?? '')}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>,
-      );
-      continue;
-    }
-
-    const hMatch = /^[ \t]*(#{1,6})[ \t]+(.*)$/.exec(line);
-    if (hMatch) {
-      const lvl = hMatch[1]!.length;
-      const cls =
-        lvl === 1
-          ? 'mt-3 mb-1 text-lg font-bold'
-          : lvl === 2
-            ? 'mt-2.5 mb-1 text-base font-bold'
-            : 'mt-2 mb-0.5 text-sm font-semibold';
-      nodes.push(<div key={`h-${i}`} className={cls}>{renderPrintInline(hMatch[2]!)}</div>);
-      i += 1;
-      continue;
-    }
-
-    const taskMatch = /^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/.exec(line);
-    if (taskMatch) {
-      const done = taskMatch[2]!.toLowerCase() === 'x';
-      nodes.push(
-        <div key={`t-${i}`} className={done ? 'line-through opacity-70' : ''}>
-          {done ? '☑ ' : '☐ '}
-          {renderPrintInline(taskMatch[3]!)}
-        </div>,
-      );
-      i += 1;
-      continue;
-    }
-
-    const bulletMatch = /^([ \t]*)[-*+][ \t]+(.*)$/.exec(line);
-    if (bulletMatch) {
-      nodes.push(<div key={`b-${i}`}>• {renderPrintInline(bulletMatch[2]!)}</div>);
-      i += 1;
-      continue;
-    }
-
-    const quoteMatch = /^[ \t]*>[ \t]?(.*)$/.exec(line);
-    if (quoteMatch) {
-      nodes.push(
-        <div key={`q-${i}`} className="border-s-2 border-black/40 ps-2 italic text-black/80">
-          {renderPrintInline(quoteMatch[1]!)}
-        </div>,
-      );
-      i += 1;
-      continue;
-    }
-
-    nodes.push(
-      <div key={`p-${i}`} className="min-h-[1.2em] whitespace-pre-wrap">
-        {renderPrintInline(line)}
-      </div>,
-    );
-    i += 1;
-  }
-  return nodes;
-}
 
 export function LightweightTextEditor({
   viewId,
@@ -1025,157 +816,36 @@ export function LightweightTextEditor({
     scheduleAutoSave();
   };
 
-  const persist = useCallback(
-    async (targetUri: string | null, forceOverwrite: boolean, automatic = false): Promise<boolean> => {
-      const entry = getEditorSessionCache(draftId);
-      if (!entry || entry.saving) return false;
-      const originalUri = entry.uri;
-      const originalMissing = entry.missing;
-      entry.saving = true;
-      setSaving(true);
-      setSaveError(null);
-      try {
-        const hygienePrefs = getEditorPrefs();
-        const view = cmRef.current;
-        if (
-          view &&
-          (hygienePrefs.trimTrailingWhitespaceOnSave || hygienePrefs.ensureFinalNewline)
-        ) {
-          const changes = saveHygieneChanges(
-            view.state.doc,
-            {
-              trimTrailingWhitespace: hygienePrefs.trimTrailingWhitespaceOnSave,
-              ensureFinalNewline: hygienePrefs.ensureFinalNewline,
-            },
-            automatic ? view.state.selection.ranges.map((range) => range.head) : [],
-          );
-          if (changes.length > 0) view.dispatch({ changes, userEvent: 'input.saveHygiene' });
-        }
-        const revision = entry.revision;
-        const savedDoc = cmRef.current?.state.doc ?? null;
-        const request = {
-          draftId,
-          content: currentContent(),
-          encoding: encodingRef.current,
-          lineEnding: lineEndingRef.current,
-          forceOverwrite,
-          normalizeLineEndings: normalizeLineEndingsRef.current || undefined,
-        };
-        if (entry.recoveryWrite) await entry.recoveryWrite;
-        const res = targetUri
-          ? await editorClient.saveAs({ ...request, targetUri })
-          : await editorClient.save(request);
-        if (entry !== getEditorSessionCache(draftId) || originalUri !== entry.uri ||
-            originalMissing !== entry.missing) return false;
-        if (res.status === 'conflict') {
-          setConflict({
-            targetUri: targetUri ? res.uri : null,
-            title: res.title,
-            rows: res.conflict_diff,
-            truncated: res.conflict_truncated,
-          });
-          return false;
-        }
-        // Acknowledging an older snapshot must not dismiss a newer dirty guard.
-        const clean = revision === entry.revision;
-        entry.diskBaseline = res.baseline;
-        if (originalUri && res.uri !== originalUri) entry.diskUnwatched = true;
-        clearDiskNotice();
-        if (clean) clearRecoveryTimer();
-        else scheduleDraftRecovery(draftId);
-        const stillMixed =
-          mixedLineEndingsRef.current &&
-          !normalizeLineEndingsRef.current &&
-          cleanBaselineRef.current?.lineEnding === request.lineEnding;
-        mixedLineEndingsRef.current = stillMixed;
-        setMixedLineEndings(stillMixed);
-        if (!stillMixed) {
-          normalizeLineEndingsRef.current = false;
-          setNormalizeLineEndings(false);
-        }
-        const nextBaseline = savedDoc
-          ? {
-              doc: savedDoc,
-              encoding: request.encoding,
-              lineEnding: request.lineEnding,
-              mixedLineEndings: stillMixed,
-            }
-          : null;
-        cleanBaselineRef.current = nextBaseline;
-        setConflict(null);
-        setUri(res.uri);
-        setTitle(res.title);
-        if (languageOverrideRef.current && resolveEditorLanguage(res.title) === languageOverrideRef.current) {
-          languageOverrideRef.current = null;
-          setLanguageOverride(null);
-        }
-        setMissing(false);
-        setDirty(!clean);
-        dirtyRef.current = !clean;
-        savedAnyRef.current = true;
-        updateEditorSessionCache(draftId, {
-          uri: res.uri,
-          title: res.title,
-          ...(clean ? { content: request.content } : {}),
-          missing: false,
-          mixedLineEndings: stillMixed,
-          normalizeLineEndings: normalizeLineEndingsRef.current,
-          dirty: !clean,
-          savedAny: true,
-          cleanBaseline: nextBaseline,
-          languageOverride: languageOverrideRef.current,
-        });
-        notifyDirtyGuardChanged();
-        entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
-        // The tab was left and reopened meanwhile: another instance shows this draft now.
-        if (view !== cmRef.current) entry.mountedSyncSaved?.();
-        return clean;
-      } catch (err) {
-        const norm = normalizeAppError(err);
-        setSaveError(norm.params.reason === 'file_too_large'
-          ? t('editor.save_too_large')
-          : t(appErrorI18nKey(norm), norm.params));
-        return false;
-      } finally {
-        entry.saving = false;
-        setSaving(false);
-      }
-    },
-    [clearDiskNotice, clearRecoveryTimer, currentContent, draftId, t],
-  );
-
-  const handleSaveAs = useCallback(
-    async (presetUri?: string, forceOverwrite = false): Promise<boolean> => {
-      const view = cmRef.current;
-      if (!view) return false;
-      try {
-        let suggestedName = titleRef.current;
-        if (!uriRef.current && languageOverrideRef.current) {
-          const ext = LANGUAGE_DEFAULT_EXT[languageOverrideRef.current];
-          if (ext) {
-            const dot = suggestedName.lastIndexOf('.');
-            const stem = dot > 0 ? suggestedName.slice(0, dot) : suggestedName;
-            suggestedName = `${stem}.${ext}`;
-          }
-        }
-        const targetUri = presetUri ?? (await editorClient.pickSaveUri(suggestedName));
-        // A detached editor can no longer supply the buffer or acknowledge the save.
-        if (!targetUri || view !== cmRef.current) return false;
-        return persist(targetUri, forceOverwrite);
-      } catch (err) {
-        const norm = normalizeAppError(err);
-        if (view === cmRef.current) setSaveError(t(appErrorI18nKey(norm), norm.params));
-        return false;
-      }
-    },
-    [persist, t],
-  );
-
-  const handleSave = useCallback(
-    (forceOverwrite = false, automatic = false): Promise<boolean> =>
-      !uriRef.current || missingRef.current ? handleSaveAs() : persist(null, forceOverwrite, automatic),
-    [handleSaveAs, persist],
-  );
+  const { handleSaveAs, handleSave } = useEditorSaveFlow({
+    draftId,
+    defaultExtensions: LANGUAGE_DEFAULT_EXT,
+    t,
+    cmRef,
+    uriRef,
+    titleRef,
+    encodingRef,
+    lineEndingRef,
+    mixedLineEndingsRef,
+    normalizeLineEndingsRef,
+    dirtyRef,
+    savedAnyRef,
+    missingRef,
+    languageOverrideRef,
+    cleanBaselineRef,
+    currentContent,
+    clearDiskNotice,
+    clearRecoveryTimer,
+    setSaving,
+    setSaveError,
+    setConflict,
+    setMixedLineEndings,
+    setNormalizeLineEndings,
+    setUri,
+    setTitle,
+    setLanguageOverride,
+    setMissing,
+    setDirty,
+  });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -2300,317 +1970,39 @@ export function LightweightTextEditor({
     });
   }, [moreMenuOpen]);
 
-  useEffect(() => {
-    if (docId === undefined) return;
-    const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
-      if (e.defaultPrevented || e.isComposing) return false;
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        setWordWrap((prev) => !prev);
-        return true;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const key = e.key.toLowerCase();
-        if (key === 's') {
-          e.preventDefault();
-          if (e.shiftKey) void handleSaveAs();
-          else void handleSave(false);
-          return true;
-        }
-        if (key === 'p' && !e.shiftKey) {
-          e.preventDefault();
-          handlePrint();
-          return true;
-        }
-        if (key === 'e' && !e.shiftKey && !ctx.isEditable && onExitToReadOnly) {
-          e.preventDefault();
-          const line = cmRef.current
-            ? cmRef.current.state.doc.lineAt(cmRef.current.state.selection.main.head).number
-            : cursor.line;
-          onExitToReadOnly(savedAnyRef.current, line);
-          return true;
-        }
-        if (key === '=' || key === '+') {
-          e.preventDefault();
-          setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1));
-          return true;
-        }
-        if (key === '-') {
-          e.preventDefault();
-          setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1));
-          return true;
-        }
-        if (key === '0') {
-          e.preventDefault();
-          setFontSize(getEditorPrefs().fontSize);
-          return true;
-        }
-      }
-      return false;
-    });
-    const unregCmd = contributeViewerCommands(docId, () => [
-      {
-        id: 'editor.save',
-        label: t('editor.save'),
-        shortcut: 'Ctrl+S',
-        group: t('shortcuts.group_editor'),
-        run: () => void handleSave(false),
-      },
-      {
-        id: 'editor.save_as',
-        label: t('editor.save_as'),
-        shortcut: 'Ctrl+Shift+S',
-        group: t('shortcuts.group_editor'),
-        run: () => void handleSaveAs(),
-      },
-      {
-        id: 'editor.print',
-        label: t('editor.print'),
-        shortcut: 'Ctrl+P',
-        group: t('shortcuts.group_editor'),
-        run: () => handlePrint(),
-      },
-      {
-        id: 'editor.insert_timestamp',
-        label: t('editor.insert_timestamp'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => insertFormattedTimestamp(v, i18n.language)),
-      },
-      {
-        id: 'editor.word_wrap',
-        label: t('editor.word_wrap'),
-        shortcut: 'Alt+Z',
-        group: t('shortcuts.group_editor'),
-        run: () => setWordWrap((prev) => !prev),
-      },
-      {
-        id: 'editor.find_replace',
-        label: t('editor.find_replace'),
-        shortcut: 'Ctrl+H',
-        group: t('shortcuts.group_editor'),
-        run: () => {
-          if (cmRef.current) openReplacePanel(cmRef.current);
-        },
-      },
-      {
-        id: 'editor.show_whitespace',
-        label: t('editor.show_whitespace'),
-        group: t('shortcuts.group_editor'),
-        run: () => setShowWhitespace((prev) => !prev),
-      },
-      {
-        id: 'editor.line_move_up',
-        label: t('editor.line_move_up'),
-        shortcut: 'Alt+↑',
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => moveLineUp(v)),
-      },
-      {
-        id: 'editor.line_move_down',
-        label: t('editor.line_move_down'),
-        shortcut: 'Alt+↓',
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => moveLineDown(v)),
-      },
-      {
-        id: 'editor.line_duplicate',
-        label: t('editor.line_duplicate'),
-        shortcut: 'Shift+Alt+↓',
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => copyLineDown(v)),
-      },
-      {
-        id: 'editor.line_delete',
-        label: t('editor.line_delete'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => deleteLine(v)),
-      },
-      {
-        id: 'editor.transform_join_lines',
-        label: t('editor.transform_join_lines'),
-        shortcut: 'Ctrl+J',
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => joinLines(v)),
-      },
-      {
-        id: 'editor.transform_sort_asc',
-        label: t('editor.transform_sort_asc'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => sortLines(v, 'asc', i18n.language)),
-      },
-      {
-        id: 'editor.transform_sort_desc',
-        label: t('editor.transform_sort_desc'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => sortLines(v, 'desc', i18n.language)),
-      },
-      {
-        id: 'editor.transform_sort_numeric',
-        label: t('editor.transform_sort_numeric'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => sortLines(v, 'numeric', i18n.language)),
-      },
-      {
-        id: 'editor.transform_dedupe',
-        label: t('editor.transform_dedupe'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => deduplicateLines(v)),
-      },
-      {
-        id: 'editor.transform_remove_empty',
-        label: t('editor.transform_remove_empty'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => removeEmptyLines(v)),
-      },
-      {
-        id: 'editor.transform_trim_ws',
-        label: t('editor.transform_trim_ws'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => trimTrailingWhitespace(v)),
-      },
-      {
-        id: 'editor.transform_upper',
-        label: t('editor.transform_upper'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => convertCase(v, 'upper', i18n.language)),
-      },
-      {
-        id: 'editor.transform_lower',
-        label: t('editor.transform_lower'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => convertCase(v, 'lower', i18n.language)),
-      },
-      {
-        id: 'editor.transform_title',
-        label: t('editor.transform_title'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => convertCase(v, 'title', i18n.language)),
-      },
-      {
-        id: 'editor.transform_indent_spaces',
-        label: t('editor.transform_indent_spaces'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => convertIndentation(v, 'spaces', tabSizeRef.current)),
-      },
-      {
-        id: 'editor.transform_indent_tabs',
-        label: t('editor.transform_indent_tabs'),
-        group: t('shortcuts.group_editor'),
-        run: () => runTransform((v) => convertIndentation(v, 'tabs', tabSizeRef.current)),
-      },
-      ...(supportsFormatBar
-        ? [
-            {
-              id: 'editor.fmt_bold',
-              label: t('editor.fmt_bold'),
-              shortcut: 'Ctrl+B',
-              group: t('shortcuts.group_editor'),
-              run: () => runInlineFormat((v) => toggleMarkdownWrap(v, '**')),
-            },
-            {
-              id: 'editor.fmt_italic',
-              label: t('editor.fmt_italic'),
-              shortcut: 'Ctrl+I',
-              group: t('shortcuts.group_editor'),
-              run: () => runInlineFormat((v) => toggleMarkdownWrap(v, '*')),
-            },
-            {
-              id: 'editor.fmt_strike',
-              label: t('editor.fmt_strike'),
-              shortcut: 'Ctrl+Shift+X',
-              group: t('shortcuts.group_editor'),
-              run: () => runInlineFormat((v) => toggleMarkdownWrap(v, '~~')),
-            },
-            {
-              id: 'editor.fmt_link',
-              label: t('editor.fmt_link'),
-              shortcut: 'Ctrl+K',
-              group: t('shortcuts.group_editor'),
-              run: () => setLinkOpenSeq((n) => n + 1),
-            },
-            {
-              id: 'editor.fmt_table',
-              label: t('editor.fmt_table'),
-              group: t('shortcuts.group_editor'),
-              run: () => {
-                const view = cmRef.current;
-                if (!view || tableCellRef.current) return;
-                const { tableFrom } = insertMarkdownTableWithPos(view, 3, 2);
-                pendingTableFocusPosRef.current = tableFrom;
-                setActiveFormat(detectActiveMarkdownFormat(view.state));
-              },
-            },
-            {
-              id: 'editor.toggle_live_format',
-              label: t('editor.live_format_view'),
-              group: t('shortcuts.group_editor'),
-              run: () => setLiveFormat((prev) => !prev),
-            },
-          ]
-        : []),
-      ...(language === 'markdown'
-        ? [
-            {
-              id: 'editor.md_preview',
-              label: t('editor.md_preview'),
-              group: t('shortcuts.group_editor'),
-              run: () => setMdPreviewOpen((prev) => !prev),
-            },
-            {
-              id: 'editor.md_outline',
-              label: t('editor.md_outline'),
-              group: t('shortcuts.group_editor'),
-              run: toggleMdOutline,
-            },
-          ]
-        : []),
-      ...(uri
-        ? [
-            {
-              id: 'editor.view_diff',
-              label: t('editor.view_diff'),
-              group: t('shortcuts.group_editor'),
-              run: () => void handleViewDiff(),
-            },
-            {
-              id: 'editor.excerpt_to_canvas',
-              label: t('editor.excerpt_to_canvas'),
-              group: t('shortcuts.group_editor'),
-              run: () => void handleExcerptToCanvas(),
-            },
-          ]
-        : []),
-      ...(configKind === 'json'
-        ? [
-            {
-              id: 'editor.json_format',
-              label: t('editor.json_format'),
-              group: t('shortcuts.group_editor'),
-              run: () => void handleFormatJson(false),
-            },
-          ]
-        : []),
-      ...(onExitToReadOnly
-        ? [
-            {
-              id: 'editor.exit_to_readonly',
-              label: t('editor.back_to_read'),
-              shortcut: 'Ctrl+E',
-              group: t('shortcuts.group_editor'),
-              run: () => {
-                const view = cmRef.current;
-                const line = view ? view.state.doc.lineAt(view.state.selection.main.head).number : 1;
-                onExitToReadOnly(savedAnyRef.current, line);
-              },
-            },
-          ]
-        : []),
-    ]);
-    return () => {
-      unregKey();
-      unregCmd();
-    };
-  }, [configKind, docId, draftId, handleExcerptToCanvas, handleFormatJson, handlePrint, handleSave, handleSaveAs, handleViewDiff, i18n.language, language, onExitToReadOnly, runInlineFormat, runTransform, supportsFormatBar, t, uri]);
+  useEditorCommands({
+    docId,
+    draftId,
+    language,
+    locale: i18n.language,
+    configKind,
+    supportsFormatBar,
+    uri,
+    cursorLine: cursor.line,
+    cmRef,
+    tableCellRef,
+    tabSizeRef,
+    savedAnyRef,
+    pendingTableFocusPosRef,
+    t,
+    setWordWrap,
+    setFontSize,
+    setShowWhitespace,
+    setLiveFormat,
+    setMdPreviewOpen,
+    setLinkOpenSeq,
+    setActiveFormat,
+    toggleMdOutline,
+    handleSave,
+    handleSaveAs,
+    handlePrint,
+    handleViewDiff,
+    handleExcerptToCanvas,
+    handleFormatJson,
+    runTransform,
+    runInlineFormat,
+    onExitToReadOnly,
+  });
 
   // Only the engine knows the precise byte layout of mixed line endings, BOMs and GB18030.
   const showStoredSize = uri !== null && !missing && !dirty && savedSizeBytes !== undefined;
@@ -2624,523 +2016,78 @@ export function LightweightTextEditor({
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)]"
     >
       {!zenMode && (
-      <div
-        role="toolbar"
-        aria-label={t('shortcuts.group_editor')}
-        className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-2 py-1 text-xs"
-      >
-        {/* A mouse click here must not take the keyboard focus away from the text. */}
-        <div
-          className="flex min-w-0 flex-wrap items-center gap-0.5"
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          <button
-            type="button"
-            data-testid="editor-save-btn"
-            aria-label={`${t('editor.save')} (Ctrl+S)`}
-            disabled={saving}
-            onClick={() => void handleSave(false)}
-            className={`ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 ${dirty ? 'ov-btn-ghost-active' : ''}`}
-          >
-            <IconSave size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="editor-undo-btn"
-            aria-label={`${t('editor.undo')} (Ctrl+Z)`}
-            disabled={historyDepth.undo === 0}
-            onClick={() => {
-              if (cmRef.current) undo(cmRef.current);
-            }}
-            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 disabled:opacity-40"
-          >
-            <IconUndo size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="editor-redo-btn"
-            aria-label={`${t('editor.redo')} (Ctrl+Y)`}
-            disabled={historyDepth.redo === 0}
-            onClick={() => {
-              if (cmRef.current) redo(cmRef.current);
-            }}
-            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 disabled:opacity-40"
-          >
-            <IconRedo size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="editor-find-btn"
-            aria-label={`${t('editor.find_replace')} (Ctrl+F)`}
-            onClick={() => {
-              if (cmRef.current) openSearchPanel(cmRef.current);
-            }}
-            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
-          >
-            <IconSearch size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="editor-wrap-toggle-btn"
-            aria-label={`${t('editor.word_wrap')} (Alt+Z)`}
-            aria-pressed={wordWrap}
-            onClick={() => setWordWrap((prev) => !prev)}
-            className={`ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 ${wordWrap ? 'ov-btn-ghost-active' : ''}`}
-          >
-            <IconWrap size={14} />
-          </button>
-          {supportsFormatBar && (
-            <>
-              <span className="ov-divider" aria-hidden="true" />
-              <EditorFormatBar
-                activeFormat={activeFormat}
-                inTableCell={inTableCell}
-                linkOpenRequest={linkOpenSeq}
-                getSelectedText={() => {
-                  const cell = tableCellRef.current;
-                  if (cell) return cell.value.slice(cell.selectionStart ?? 0, cell.selectionEnd ?? 0);
-                  const view = cmRef.current;
-                  if (!view) return '';
-                  const sel = view.state.selection.main;
-                  return sel.empty ? '' : view.state.doc.sliceString(sel.from, sel.to);
-                }}
-                getActiveLink={() => {
-                  const cell = tableCellRef.current;
-                  const state = cell ? tableCellState(cell) : cmRef.current?.state;
-                  return state ? findMarkdownLinkAtSelection(state) : null;
-                }}
-                onBlockStyle={(style) => runFormat((v) => setMarkdownBlockStyle(v, style))}
-                onList={(kind) => runFormat((v) => toggleMarkdownList(v, kind))}
-                onIndent={() => runFormat((v) => indentEditorLines(v))}
-                onOutdent={() => runFormat((v) => outdentEditorLines(v))}
-                onBold={() => runInlineFormat((v) => toggleMarkdownWrap(v, '**'))}
-                onItalic={() => runInlineFormat((v) => toggleMarkdownWrap(v, '*'))}
-                onStrike={() => runInlineFormat((v) => toggleMarkdownWrap(v, '~~'))}
-                onInsertLink={(linkText, linkUrl, existingRange) =>
-                  runInlineFormat((v) => insertMarkdownLinkWithValues(v, linkText, linkUrl, existingRange))
-                }
-                onRemoveLink={(range) => runInlineFormat((v) => removeMarkdownLinkAt(v, range))}
-                onInsertTable={(cols, rows) => {
-                  const view = cmRef.current;
-                  if (!view) return;
-                  // Predict table start before dispatch so EditableTableWidget.toDOM focuses the exact table synchronously.
-                  const main = view.state.selection.main;
-                  const beforeChar = main.from > 0 ? view.state.doc.sliceString(main.from - 1, main.from) : '';
-                  const beforeTwo = main.from > 1 ? view.state.doc.sliceString(main.from - 2, main.from) : '';
-                  const leadPadLen =
-                    main.from === 0 ? 0 : beforeTwo === '\n\n' ? 0 : beforeChar === '\n' ? 1 : 2;
-                  pendingTableFocusPosRef.current = main.from + leadPadLen;
-                  const { tableFrom } = insertMarkdownTableWithPos(view, cols, rows);
-                  setActiveFormat(detectActiveMarkdownFormat(view.state));
-                  // Fallback if the table DOM node was updated in-place rather than freshly mounted.
-                  queueMicrotask(() => {
-                    if (pendingTableFocusPosRef.current === tableFrom) {
-                      pendingTableFocusPosRef.current = null;
-                      for (const wrap of view.contentDOM.querySelectorAll<HTMLElement>(
-                        '[data-testid="editor-live-table"]',
-                      )) {
-                        if (view.posAtDOM(wrap) === tableFrom) {
-                          wrap
-                            .querySelector<HTMLInputElement>('[data-testid="editor-live-table-head-0"]')
-                            ?.focus();
-                        }
-                      }
-                    }
-                  });
-                }}
-                onClearFormatting={() => runInlineFormat((v) => clearMarkdownFormatting(v))}
-              />
-            </>
-          )}
-          {configKind === 'json' && (
-            <>
-              <span className="ov-divider" aria-hidden="true" />
-              <button
-                type="button"
-                data-testid="editor-json-format-btn"
-                aria-label={t('editor.json_format')}
-                onClick={() => void handleFormatJson(false)}
-                className="ov-btn-ghost ov-md-tool shrink-0"
-              >
-                <IconBraces size={14} />
-              </button>
-            </>
-          )}
-          {language === 'markdown' && (
-            <>
-              <span className="ov-divider" aria-hidden="true" />
-              <button
-                type="button"
-                data-testid="editor-md-outline-toggle"
-                aria-label={t('editor.md_outline')}
-                title={t('editor.md_outline')}
-                aria-pressed={mdOutlineOpen}
-                onClick={toggleMdOutline}
-                className={`ov-btn-ghost ov-md-tool shrink-0 ${mdOutlineOpen ? 'ov-btn-ghost-active' : ''}`}
-              >
-                <IconSidebar size={14} />
-              </button>
-              <button
-                type="button"
-                data-testid="editor-md-preview-toggle"
-                aria-label={t('editor.md_preview')}
-                aria-pressed={mdPreviewOpen}
-                onClick={() => setMdPreviewOpen((prev) => !prev)}
-                className={`ov-btn-ghost ov-md-tool shrink-0 ${mdPreviewOpen ? 'ov-btn-ghost-active' : ''}`}
-              >
-                <IconSplitPreview size={14} />
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-0.5">
-          {excerptNotice && (
-            <span role="status" className="px-1.5 text-[11px] text-[var(--ov-muted)]">
-              {t('editor.excerpt_sent')}
-            </span>
-          )}
-          <ViewerMoreMenu
-            wrapRef={moreMenuWrapRef}
-            open={moreMenuOpen}
-            indicator={autoSave}
-            label={t('editor.more_actions')}
-            onToggle={() => setMoreMenuOpen((prev) => !prev)}
-            buttonTestId="editor-more-menu-btn"
-            menuTestId="editor-more-menu"
-            menuClassName="w-60"
-          >
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="editor-save-as-btn"
-              disabled={saving}
-              onClick={() => {
-                setMoreMenuOpen(false);
-                void handleSaveAs();
-              }}
-              className="ov-menu-item justify-between gap-2"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <IconSaveAs size={14} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('editor.save_as')}</span>
-              </span>
-              <kbd className="ov-kbd shrink-0">Ctrl+Shift+S</kbd>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="editor-print-btn"
-              onClick={() => {
-                setMoreMenuOpen(false);
-                handlePrint();
-              }}
-              className="ov-menu-item justify-between gap-2"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <IconPrint size={14} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('editor.print')}</span>
-              </span>
-              <kbd className="ov-kbd shrink-0">Ctrl+P</kbd>
-            </button>
-            {configKind === 'json' && (
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="editor-json-minify-btn"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  void handleFormatJson(true);
-                }}
-                className="ov-menu-item gap-2"
-              >
-                <IconBraces size={14} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('editor.json_minify')}</span>
-              </button>
-            )}
-            {uri && (
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="editor-view-diff-btn"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  void handleViewDiff();
-                }}
-                className="ov-menu-item gap-2"
-              >
-                <IconSearch size={14} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('editor.view_diff')}</span>
-              </button>
-            )}
-            {uri && (
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="editor-excerpt-to-canvas-btn"
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  void handleExcerptToCanvas();
-                }}
-                className="ov-menu-item gap-2"
-              >
-                <IconQuote size={14} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('editor.excerpt_to_canvas')}</span>
-              </button>
-            )}
-            <div className="ov-menu-separator" />
-            {supportsFormatBar && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={liveFormat}
-                data-testid="editor-live-format-toggle"
-                onClick={() => {
-                  setLiveFormat((prev) => !prev);
-                  setMoreMenuOpen(false);
-                }}
-                className={`ov-menu-item justify-between gap-2 ${liveFormat ? 'ov-menu-item-active' : ''}`}
-              >
-                <span className="truncate">{t('editor.live_format_view')}</span>
-                {liveFormat && <IconCheck size={12} className="shrink-0" />}
-              </button>
-            )}
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={showWhitespace}
-              data-testid="editor-whitespace-toggle"
-              onClick={() => {
-                setShowWhitespace((prev) => !prev);
-                setMoreMenuOpen(false);
-              }}
-              className={`ov-menu-item justify-between gap-2 ${showWhitespace ? 'ov-menu-item-active' : ''}`}
-            >
-              <span className="truncate">{t('editor.show_whitespace')}</span>
-              {showWhitespace && <IconCheck size={12} className="shrink-0" />}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              aria-expanded={transformsOpen}
-              data-testid="editor-transforms-toggle"
-              onClick={() => setTransformsOpen((prev) => !prev)}
-              className="ov-menu-item justify-between gap-2"
-            >
-              <span className="truncate">{t('editor.transforms_group')}</span>
-              <span className="shrink-0 text-[10px] text-[var(--ov-muted)]" aria-hidden="true">
-                {transformsOpen ? '▾' : '▸'}
-              </span>
-            </button>
-            {transformsOpen && (
-              <div
-                data-testid="editor-transforms-list"
-                className="max-h-48 overflow-auto border-y border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]/40 py-0.5 ps-2"
-              >
-                {(
-                  [
-                    ['sort-asc', t('editor.transform_sort_asc'), (v: EditorView) => sortLines(v, 'asc', i18n.language)],
-                    ['sort-desc', t('editor.transform_sort_desc'), (v: EditorView) => sortLines(v, 'desc', i18n.language)],
-                    ['sort-numeric', t('editor.transform_sort_numeric'), (v: EditorView) => sortLines(v, 'numeric', i18n.language)],
-                    ['dedupe', t('editor.transform_dedupe'), (v: EditorView) => deduplicateLines(v)],
-                    ['remove-empty', t('editor.transform_remove_empty'), (v: EditorView) => removeEmptyLines(v)],
-                    ['trim-ws', t('editor.transform_trim_ws'), (v: EditorView) => trimTrailingWhitespace(v)],
-                    ['join-lines', t('editor.transform_join_lines'), (v: EditorView) => joinLines(v)],
-                    ['upper', t('editor.transform_upper'), (v: EditorView) => convertCase(v, 'upper', i18n.language)],
-                    ['lower', t('editor.transform_lower'), (v: EditorView) => convertCase(v, 'lower', i18n.language)],
-                    ['title', t('editor.transform_title'), (v: EditorView) => convertCase(v, 'title', i18n.language)],
-                    ['indent-spaces', t('editor.transform_indent_spaces'), (v: EditorView) => convertIndentation(v, 'spaces', tabSizeRef.current)],
-                    ['indent-tabs', t('editor.transform_indent_tabs'), (v: EditorView) => convertIndentation(v, 'tabs', tabSizeRef.current)],
-                    ['insert-timestamp', t('editor.insert_timestamp'), (v: EditorView) => insertFormattedTimestamp(v, i18n.language)],
-                  ] as const
-                ).map(([id, label, action]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="menuitem"
-                    data-testid={`editor-transform-${id}`}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setTransformsOpen(false);
-                      runTransform(action);
-                    }}
-                    className="ov-menu-item gap-2 text-[11px]"
-                  >
-                    <span className="truncate">{label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            {uri && !missing && onReloadedSession && (
-              <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-expanded={reopenEncodingOpen}
-                  data-testid="editor-reopen-encoding-toggle"
-                  onClick={() => setReopenEncodingOpen((prev) => !prev)}
-                  className="ov-menu-item justify-between gap-2"
-                >
-                  <span className="truncate">{t('editor.reopen_with_encoding')}</span>
-                  <span className="shrink-0 text-[10px] text-[var(--ov-muted)]" aria-hidden="true">
-                    {reopenEncodingOpen ? '▾' : '▸'}
-                  </span>
-                </button>
-                {reopenEncodingOpen && (
-                  <div
-                    data-testid="editor-reopen-encoding-list"
-                    className="border-y border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]/40 py-0.5 ps-2"
-                  >
-                    {ENCODINGS.map((enc) => (
-                      <button
-                        key={enc.value}
-                        type="button"
-                        role="menuitem"
-                        data-testid={`editor-reopen-enc-${enc.value}`}
-                        disabled={saving}
-                        onClick={() => void handleReopen(enc.value)}
-                        className={`ov-menu-item justify-between gap-2 text-[11px] ${
-                          encoding === enc.value ? 'ov-menu-item-active' : ''
-                        }`}
-                      >
-                        <span className="truncate">{enc.label}</span>
-                        {encoding === enc.value && <IconCheck size={12} className="shrink-0" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-            <div className="ov-menu-separator" />
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={autoSave}
-              data-testid="editor-autosave-toggle"
-              title={t('editor.auto_save_hint')}
-              onClick={() => {
-                setAutoSave((prev) => !prev);
-                setMoreMenuOpen(false);
-              }}
-              className={`ov-menu-item justify-between gap-2 ${autoSave ? 'ov-menu-item-active' : ''}`}
-            >
-              <span className="truncate">{t('editor.auto_save')}</span>
-              {autoSave && <IconCheck size={12} className="shrink-0" />}
-            </button>
-          </ViewerMoreMenu>
-
-          {onExitToReadOnly && (
-            <>
-              <span className="ov-divider" aria-hidden="true" />
-              <button
-                type="button"
-                data-testid="editor-back-readonly-btn"
-                aria-label={t('editor.back_to_read')}
-                title={`${t('editor.back_to_read')} (Ctrl+E)`}
-                onClick={() => {
-                  const line = cmRef.current
-                    ? cmRef.current.state.doc.lineAt(cmRef.current.state.selection.main.head).number
-                    : cursor.line;
-                  onExitToReadOnly(savedAnyRef.current, line);
-                }}
-                className="ov-btn-ghost h-6 shrink-0 gap-1 px-2"
-              >
-                <IconEye size={15} />
-                <span className="hidden sm:inline">{t('editor.back_to_read')}</span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
+        <EditorToolbar
+          saving={saving}
+          dirty={dirty}
+          historyDepth={historyDepth}
+          wordWrap={wordWrap}
+          supportsFormatBar={supportsFormatBar}
+          activeFormat={activeFormat}
+          inTableCell={inTableCell}
+          linkOpenSeq={linkOpenSeq}
+          configKind={configKind}
+          language={language}
+          locale={i18n.language}
+          mdOutlineOpen={mdOutlineOpen}
+          mdPreviewOpen={mdPreviewOpen}
+          excerptNotice={excerptNotice}
+          moreMenuWrapRef={moreMenuWrapRef}
+          moreMenuOpen={moreMenuOpen}
+          autoSave={autoSave}
+          uri={uri}
+          missing={missing}
+          liveFormat={liveFormat}
+          showWhitespace={showWhitespace}
+          transformsOpen={transformsOpen}
+          reopenEncodingOpen={reopenEncodingOpen}
+          encoding={encoding}
+          encodings={ENCODINGS}
+          cursorLine={cursor.line}
+          hasReloadedSession={Boolean(onReloadedSession)}
+          hasExitToReadOnly={Boolean(onExitToReadOnly)}
+          cmRef={cmRef}
+          tableCellRef={tableCellRef}
+          tabSizeRef={tabSizeRef}
+          savedAnyRef={savedAnyRef}
+          pendingTableFocusPosRef={pendingTableFocusPosRef}
+          setWordWrap={setWordWrap}
+          setActiveFormat={setActiveFormat}
+          setMdPreviewOpen={setMdPreviewOpen}
+          setMoreMenuOpen={setMoreMenuOpen}
+          setLiveFormat={setLiveFormat}
+          setShowWhitespace={setShowWhitespace}
+          setTransformsOpen={setTransformsOpen}
+          setReopenEncodingOpen={setReopenEncodingOpen}
+          setAutoSave={setAutoSave}
+          toggleMdOutline={toggleMdOutline}
+          runFormat={runFormat}
+          runInlineFormat={runInlineFormat}
+          runTransform={runTransform}
+          onSave={() => handleSave(false)}
+          onSaveAs={() => handleSaveAs()}
+          onPrint={handlePrint}
+          onFormatJson={handleFormatJson}
+          onViewDiff={handleViewDiff}
+          onExcerptToCanvas={handleExcerptToCanvas}
+          onReopen={handleReopen}
+          onExitToReadOnly={onExitToReadOnly}
+        />
       )}
 
-      {missing && (
-        <div
-          role="alert"
-          data-testid="editor-missing-banner"
-          className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
-        >
-          <span className="min-w-0 wrap-anywhere">{t('editor.missing_banner')}</span>
-          <button
-            type="button"
-            onClick={() => void handleSaveAs()}
-            className="ov-btn-ghost h-6 shrink-0 px-2"
-          >
-            {t('editor.save_as')}
-          </button>
-        </div>
-      )}
-
-      {diskNotice && !missing && !conflict && (
-        <div
-          role="status"
-          data-testid="editor-disk-notice"
-          data-change-kind={diskNotice}
-          className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
-        >
-          <span className="min-w-0 flex-1 wrap-anywhere">{t(`external_change.${diskNotice}`)}</span>
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {diskNotice === 'missing' ? (
-              <button
-                type="button"
-                data-testid="editor-disk-save-as"
-                disabled={saving}
-                onClick={() => void handleSaveAs()}
-                className="ov-btn-ghost h-6 min-w-0 px-2"
-              >
-                {t('editor.save_as')}
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  data-testid="editor-disk-compare"
-                  onClick={() => void handleViewDiff()}
-                  className="ov-btn-ghost h-6 min-w-0 px-2"
-                >
-                  {t('editor.diff_review_title')}
-                </button>
-                {onReloadedSession && (
-                  <button
-                    type="button"
-                    data-testid="editor-disk-reload"
-                    disabled={saving}
-                    onClick={() => void handleReopen(null)}
-                    className="ov-btn-ghost h-6 min-w-0 px-2"
-                  >
-                    {t('external_change.reload')}
-                  </button>
-                )}
-              </>
-            )}
-            <button
-              type="button"
-              data-testid="editor-disk-ignore"
-              onClick={ignoreDiskNotice}
-              className="ov-btn-ghost h-6 min-w-0 px-2"
-            >
-              {t('external_change.ignore')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {(clipboardError || saveError) && (
-        <div
-          role="alert"
-          data-testid="editor-save-error"
-          className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
-        >
-          <span className="min-w-0 wrap-anywhere">{clipboardError ? t(`editor.${clipboardError}`) : saveError}</span>
-          <button
-            type="button"
-            onClick={() => clipboardError ? setClipboardError(null) : setSaveError(null)}
-            className="ov-btn-ghost h-6 shrink-0 px-2"
-          >
-            {t('entitlement.close')}
-          </button>
-        </div>
-      )}
+      <EditorBanners
+        missing={missing}
+        diskNotice={diskNotice}
+        hasConflict={Boolean(conflict)}
+        saving={saving}
+        canReloadFromDisk={Boolean(onReloadedSession)}
+        clipboardError={clipboardError}
+        saveError={saveError}
+        onSaveAs={() => void handleSaveAs()}
+        onViewDiff={() => void handleViewDiff()}
+        onReloadFromDisk={() => void handleReopen(null)}
+        onIgnoreDiskNotice={ignoreDiskNotice}
+        onClearError={() => (clipboardError ? setClipboardError(null) : setSaveError(null))}
+      />
 
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {language === 'markdown' && mdOutlineOpen && !zenMode && (
@@ -3227,190 +2174,25 @@ export function LightweightTextEditor({
       </div>
 
       {editorCtxMenu && (
-        <ContextMenu
+        <EditorContextMenu
+          menu={editorCtxMenu}
           menuRef={editorCtxMenuRef}
-          x={editorCtxMenu.x}
-          y={editorCtxMenu.y}
-          testId="editor-context-menu"
+          cmRef={cmRef}
+          tableCellRef={tableCellRef}
+          historyDepth={historyDepth}
+          configKind={configKind}
+          uri={uri}
+          cursorLine={cursor.line}
+          hasExitToReadOnly={Boolean(onExitToReadOnly)}
+          savedAnyRef={savedAnyRef}
           onClose={() => setEditorCtxMenu(null)}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-undo"
-            disabled={historyDepth.undo === 0}
-            onClick={() => {
-              setEditorCtxMenu(null);
-              if (cmRef.current) undo(cmRef.current);
-            }}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.undo')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+Z</kbd>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-redo"
-            disabled={historyDepth.redo === 0}
-            onClick={() => {
-              setEditorCtxMenu(null);
-              if (cmRef.current) redo(cmRef.current);
-            }}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.redo')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+Y</kbd>
-          </button>
-          <div className="ov-menu-separator" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-cut"
-            disabled={!editorCtxMenu.hasSelection}
-            onClick={() => void handleClipboard('cut')}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.ctx_cut')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+X</kbd>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-copy"
-            disabled={!editorCtxMenu.hasSelection}
-            onClick={() => void handleClipboard('copy')}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.ctx_copy')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+C</kbd>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-paste"
-            onClick={() => void handleClipboard('paste')}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.ctx_paste')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+V</kbd>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-select-all"
-            onClick={() => {
-              setEditorCtxMenu(null);
-              if (tableCellRef.current) {
-                tableCellRef.current.select();
-              } else if (cmRef.current) {
-                selectAll(cmRef.current);
-                cmRef.current.focus();
-              }
-            }}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.ctx_select_all')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+A</kbd>
-          </button>
-          <div className="ov-menu-separator" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-find"
-            onClick={() => {
-              setEditorCtxMenu(null);
-              if (cmRef.current) openSearchPanel(cmRef.current);
-            }}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.find_replace')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+F</kbd>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-goto"
-            onClick={() => {
-              setEditorCtxMenu(null);
-              if (cmRef.current) gotoLine(cmRef.current);
-            }}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.goto_line')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+G</kbd>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-wrap"
-            onClick={() => {
-              setEditorCtxMenu(null);
-              setWordWrap((prev) => !prev);
-            }}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.word_wrap')}</span>
-            <kbd className="ov-kbd shrink-0">Alt+Z</kbd>
-          </button>
-          {configKind === 'json' && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="editor-ctx-format-json"
-              onClick={() => {
-                setEditorCtxMenu(null);
-                void handleFormatJson(false);
-              }}
-              className="ov-menu-item"
-            >
-              {t('editor.json_format')}
-            </button>
-          )}
-          {uri && editorCtxMenu.hasSelection && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="editor-ctx-excerpt"
-              onClick={() => {
-                setEditorCtxMenu(null);
-                void handleExcerptToCanvas();
-              }}
-              className="ov-menu-item"
-            >
-              {t('editor.excerpt_to_canvas')}
-            </button>
-          )}
-          <div className="ov-menu-separator" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="editor-ctx-save"
-            onClick={() => {
-              setEditorCtxMenu(null);
-              void handleSave(false);
-            }}
-            className="ov-menu-item justify-between gap-3"
-          >
-            <span>{t('editor.save')}</span>
-            <kbd className="ov-kbd shrink-0">Ctrl+S</kbd>
-          </button>
-          {onExitToReadOnly && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="editor-ctx-exit"
-              onClick={() => {
-                setEditorCtxMenu(null);
-                onExitToReadOnly(savedAnyRef.current, cursor.line);
-              }}
-              className="ov-menu-item justify-between gap-3"
-            >
-              <span>{t('editor.back_to_read')}</span>
-              <kbd className="ov-kbd shrink-0">Ctrl+E</kbd>
-            </button>
-          )}
-        </ContextMenu>
+          onClipboard={handleClipboard}
+          onToggleWrap={() => setWordWrap((prev) => !prev)}
+          onFormatJson={handleFormatJson}
+          onExcerptToCanvas={handleExcerptToCanvas}
+          onSave={() => handleSave(false)}
+          onExitToReadOnly={onExitToReadOnly}
+        />
       )}
 
       {configKind && diagnosticsOpen && diagnostics.length > 0 && (
@@ -3454,162 +2236,48 @@ export function LightweightTextEditor({
         </div>
       )}
 
-      <ViewerStatusItems>
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className="ov-num truncate"
-            data-testid="editor-cursor-info"
-            title={t(showStoredSize ? 'editor.file_size_hint' : 'editor.buffer_size_hint')}
-          >
-            {t('editor.cursor_pos', {
-              line: cursor.line,
-              col: cursor.col,
-              lines: cursor.lines,
-              bytes: showStoredSize ? savedSizeBytes : cursor.bytes,
-            })}
-          </span>
-          {(selectionStats.hasSelection || selectionStats.cursorCount > 1) && (
-            <span
-              data-testid="editor-selection-stats"
-              className="ov-num min-w-0 truncate text-[11px] text-[var(--ov-muted)]"
-            >
-              {selectionStats.hasSelection
-                ? selectionStats.words !== null
-                  ? t('editor.selection_stats', {
-                      chars: selectionStats.chars,
-                      words: selectionStats.words,
-                      lines: selectionStats.lines,
-                    })
-                  : t('editor.selection_stats_large', {
-                      chars: selectionStats.chars,
-                      lines: selectionStats.lines,
-                    })
-                : ''}
-              {selectionStats.hasSelection && selectionStats.cursorCount > 1 ? ' · ' : ''}
-              {selectionStats.cursorCount > 1
-                ? t('editor.multi_cursors', { count: selectionStats.cursorCount })
-                : ''}
-            </span>
-          )}
-          {inspectedChar && (
-            <span
-              data-testid="editor-char-inspector"
-              className="ov-num shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]"
-              title={`${inspectedChar.codePointHex} · UTF-8: ${inspectedChar.utf8Hex}`}
-            >
-              {inspectedChar.codePointHex} · UTF-8: {inspectedChar.utf8Hex}
-            </span>
-          )}
-          {configKind && (
-            <button
-              type="button"
-              data-testid="editor-diagnostics-pill"
-              disabled={diagnostics.length === 0}
-              onClick={() => setDiagnosticsOpen((prev) => !prev)}
-              className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] ${
-                diagnostics.length > 0
-                  ? 'cursor-pointer bg-[var(--ov-log-error-bg)] text-[var(--ov-danger)]'
-                  : 'cursor-default text-[var(--ov-muted)]'
-              }`}
-            >
-              {diagnostics.length > 0
-                ? t('editor.diag_issues', { count: diagnostics.length })
-                : t('editor.diag_ok')}
-            </button>
-          )}
-        </div>
-        <div className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1.5">
-          <select
-            aria-label={t('editor.encoding')}
-            title={t('editor.encoding_convert_hint')}
-            data-testid="editor-encoding-select"
-            value={encoding}
-            onChange={(e) => {
-              const nextEnc = e.target.value as EditorEncoding;
-              setEncoding(nextEnc);
-              markLayoutChanged({ encoding: nextEnc });
-            }}
-            className="h-5 shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
-          >
-            {ENCODINGS.map((enc) => (
-              <option key={enc.value} value={enc.value}>
-                {enc.label}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label={t('editor.line_ending')}
-            data-testid="editor-eol-select"
-            data-mixed-eol={mixedLineEndings ? 'true' : 'false'}
-            value={mixedLineEndings ? '__mixed__' : lineEnding}
-            onChange={(e) => {
-              const raw = e.target.value;
-              if (raw === '__mixed__') return;
-              const nextEol = raw as EditorLineEnding;
-              const wasMixed = mixedLineEndingsRef.current;
-              setLineEnding(nextEol);
-              setMixedLineEndings(false);
-              if (wasMixed) setNormalizeLineEndings(true);
-              markLayoutChanged({
-                lineEnding: nextEol,
-                mixedLineEndings: false,
-                normalizeLineEndings: wasMixed || normalizeLineEndingsRef.current,
-              });
-            }}
-            className={`h-5 shrink-0 rounded border px-1 text-[10px] ${
-              mixedLineEndings
-                ? 'border-[var(--ov-log-warn)] bg-[var(--ov-surface)] text-[var(--ov-log-warn)]'
-                : 'border-[var(--ov-border)] bg-[var(--ov-surface)] text-[var(--ov-fg)]'
-            }`}
-          >
-            {mixedLineEndings && (
-              <option value="__mixed__">
-                {t('editor.eol_mixed', {
-                  eol: LINE_ENDINGS.find((item) => item.value === lineEnding)?.label ?? 'LF',
-                })}
-              </option>
-            )}
-            {LINE_ENDINGS.map((eol) => (
-              <option key={eol.value} value={eol.value}>
-                {eol.label}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            data-testid="editor-indent-btn"
-            aria-label={t('editor.indent_toggle')}
-            onClick={cycleIndent}
-            className="ov-num hidden shrink-0 rounded px-1 py-0.5 text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] sm:inline-block"
-          >
-            {indentKind === 'tabs'
-              ? t('editor.indent_tabs_count', { count: tabSize })
-              : t('editor.indent_spaces_count', { count: tabSize })}
-          </button>
-          <select
-            aria-label={t('editor.language')}
-            title={highlightOff ? t('editor.highlight_off_hint') : undefined}
-            data-highlight={highlightOff ? 'off' : undefined}
-            data-testid="editor-language-badge"
-            value={language}
-            onChange={(e) => {
-              const nextLang = e.target.value as EditorLanguageId;
-              const override = nextLang === detectedLanguage ? null : nextLang;
-              languageOverrideRef.current = override;
-              setLanguageOverride(override);
-              updateEditorSessionCache(draftId, { languageOverride: override });
-            }}
-            className="h-5 shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
-          >
-            {ALL_EDITOR_LANGUAGES.map((langId) => (
-              <option key={langId} value={langId}>
-                {resolveLanguageLabel(langId, t('editor.lang_plain'))}
-              </option>
-            ))}
-          </select>
-          <span className="shrink-0">{dirty ? t('editor.unsaved') : t('editor.saved')}</span>
-        </div>
-      </ViewerStatusItems>
+      <EditorStatusBar
+        cursor={cursor}
+        showStoredSize={showStoredSize}
+        savedSizeBytes={savedSizeBytes}
+        selectionStats={selectionStats}
+        inspectedChar={inspectedChar}
+        configKind={configKind}
+        diagnostics={diagnostics}
+        encoding={encoding}
+        encodings={ENCODINGS}
+        lineEnding={lineEnding}
+        lineEndings={LINE_ENDINGS}
+        mixedLineEndings={mixedLineEndings}
+        indentKind={indentKind}
+        tabSize={tabSize}
+        language={language}
+        highlightOff={highlightOff}
+        dirty={dirty}
+        onToggleDiagnostics={() => setDiagnosticsOpen((prev) => !prev)}
+        onChangeEncoding={(nextEnc) => {
+          setEncoding(nextEnc);
+          markLayoutChanged({ encoding: nextEnc });
+        }}
+        onChangeEol={(nextEol) => {
+          const wasMixed = mixedLineEndingsRef.current;
+          setLineEnding(nextEol);
+          setMixedLineEndings(false);
+          if (wasMixed) setNormalizeLineEndings(true);
+          markLayoutChanged({
+            lineEnding: nextEol,
+            mixedLineEndings: false,
+            normalizeLineEndings: wasMixed || normalizeLineEndingsRef.current,
+          });
+        }}
+        onCycleIndent={cycleIndent}
+        onChangeLanguage={(nextLang) => {
+          const override = nextLang === detectedLanguage ? null : nextLang;
+          languageOverrideRef.current = override;
+          setLanguageOverride(override);
+          updateEditorSessionCache(draftId, { languageOverride: override });
+        }}
+      />
 
       {reviewDiff && !conflict && (
         <EditorConflictModal

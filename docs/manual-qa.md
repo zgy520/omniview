@@ -1589,6 +1589,31 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在已有文件和 Ctrl+N 草稿中分别另存到已存在的 `副本 #1.txt`。首次冲突与外部再次改写后的确认框均应显示完整目标文件名和最新差异。取消时保留草稿和磁盘内容，确认后只覆盖目标文件。
 - [ ] 分别编辑 `plan #1.md`、`bad#1.json`、`foo#1.ts`、`foo.md#1.txt`。应依次识别为 Markdown、JSON、TypeScript、纯文本。验证首个文件的系统截图粘贴、落盘和分屏预览，第二个文件的非法 JSON 诊断，以及最后一个文件不出现 Markdown 工具。
 
+<a id="phase2-large-file-decomposition"></a>
+## P2-81 · 大文件模块化拆分（零行为变更）
+
+对应[自测记录](phase2-roadmap.md#phase2-large-file-decomposition)（未打标签、未发布，待用户签收）。
+
+- [ ] **轻量编辑器拆分后回归**：打开 Markdown 与代码文件进入编辑，依次验证编辑、`Ctrl+S` 保存、撤销/重做、工具栏格式化、`Ctrl+F`/`Ctrl+H`/`Ctrl+G`、右键菜单、状态栏指标与返回只读均与拆分前一致，无横向溢出。
+- [ ] **无限画布拆分后回归**：打开画布页面验证点阵/横线/方格/纯白背景绘制、双击或工具栏添加文本块并自动保存、拖拽移动/缩放/框选、连线、右键菜单、更多/导出菜单与撤销/重做均与拆分前一致，无横向溢出。
+
+**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p281.qa`，WebView2 `Edg/159.0.4402.78`，不代替以上勾选）：
+- `p281-editor-smoke` 通过（304 ms）：`text-edit-btn` 进入编辑、写入并 `Ctrl+S` 落盘、`Ctrl+F` 查找框、`Ctrl+G` 跳转框与右键菜单均正常。
+- `p281-canvas-smoke` 通过（281 ms）：点阵背景、页面标题栏、浮动工具栏、右键菜单、更多/导出菜单与自动保存状态 `"已自动保存"` 均正常。
+- 安装包体积与懒加载：`OmniView_0.5.0_x64-setup.exe` **10.32 MB**，组合 LZMA **10.01 MB**（`check_fitness.py` 通过）；`NotesCanvasWorkspace-Bv9WvF5e.js`（311.0 KB）与 `LightweightTextEditor-D7xnhsiu.js`（150.4 KB）保持独立懒加载分块。
+
+<a id="phase2-find-capability-pilot"></a>
+## P2-80 · CAP-01 跨格式查找能力样板（PDF + EPUB）
+
+对应[自测记录](phase2-roadmap.md#phase2-find-capability-pilot)（已提交 `cb9eefb1`，未打标签、未发布，待用户签收）。
+
+- [ ] **PDF 查找统一入口**：从文档栏放大镜按钮、`Ctrl+F`、右键菜单与命令面板 `Ctrl+K` 分别唤起 PDF 查找，验证 `F3` / `Shift+F3` 步进、快速切换查询词结果收敛、同文件双开独立会话及 `Escape` 关闭。
+- [ ] **EPUB 跨章查找统一入口**：从文档栏放大镜按钮、`Ctrl+F` 与命令面板 `Ctrl+K` 分别唤起 EPUB 查找，验证跨章节检索、`F3` / `Shift+F3` 步进、快速切换查询词结果收敛及 `Escape` 关闭。
+
+**AI Windows Release 真机复验 · 2027-01-02**（隔离标识 `com.omniview.p281.qa`，WebView2 `Edg/159.0.4402.78`，不代替以上勾选）：
+- `p280-pdf-find` 通过（273 ms）：`docbar-find-btn` → `"第 1 / 5 处"` → `F3` `"第 2 / 5 处"` → `Shift+F3` `"第 1 / 5 处"` → 快速改词 `"第 1 / 1 处"` → `Escape` 关闭 → `Ctrl+K` 命令面板重开。
+- `p280-epub-find` 通过（277 ms）：`Ctrl+F` 跨章查询 `章` → `"1 / 2"` → `F3` `"2 / 2"` → `Shift+F3` `"1 / 2"` → 快速改词 `包內` → `外部` 收敛 `"1 / 2"` → `Escape` 关闭 → `docbar-find-btn` 与 `Ctrl+K` 命令面板重开。
+
 <a id="phase2-editor-canvas-perf-052"></a>
 ## P2-79 · 轻量编辑器与无限画布体验及性能深化
 

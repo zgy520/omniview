@@ -15,6 +15,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import type { DocOpenResponse } from '../types/engine';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
+import { findCapability } from '../viewers/findCapability';
 import { frameScreen } from './support/frames';
 import { mockImageSiblings } from './support/imageSiblings';
 
@@ -509,7 +510,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
     expect(within(epubStatus).getByTestId('epub-next-page-btn')).toBeInTheDocument();
     const epubCtrl = getViewportFitController(903);
     expect(epubCtrl?.zoomIn).toBeTypeOf('function');
-    expect(epubCtrl?.toggleFind).toBeTypeOf('function');
+    expect(findCapability('document:903')?.toggle).toBeTypeOf('function');
     expect(epubCtrl?.print).toBeTypeOf('function');
     expect(epubCtrl?.openProperties).toBeTypeOf('function');
     assertSingleSourceTooltips(epubSpecific);
