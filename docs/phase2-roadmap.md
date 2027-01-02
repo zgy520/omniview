@@ -18,7 +18,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 标签页错误隔离：[修复休眠/刷新失败横幅跨标签残留](#phase2-shell-error-tab-scoping)已实施并自测，待 Windows 人工 QA。
 - 画布第二轮细节收口：[图形预览、线条端点、插入空间、卡片焦点与小地图](#phase2-canvas-round2-polish)已实施并自测，待 Windows 人工 QA。
 - [v0.5.0 发布准备](#phase2-release-050)已完成并获用户授权发布，人工 QA 仍待签收。
-- [资源管理器与文本查看器模块化拆分](#phase2-explorer-text-decomposition)（`P2-84`）已实施、自测并通过 AI 隔离 Windows Release 真机 WebView2 复验（零行为变更，未打标签、未发布，待用户签收）。
+- [资源管理器与文本查看器模块化拆分](#phase2-explorer-text-decomposition)（`P2-84`）已提交（`422f3e47`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，3/3 通过，未打标签、未发布）。
 - [CAP-02 跨格式打印能力独立化](#phase2-print-capability)（`P2-83`）已提交（`98257376`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（5/5 通过，未打标签、未发布）。
 - [CAP-01 全格式查找收口与 2 处真机体验修复](#phase2-find-cap-closeout)（`P2-82`）已提交（`4ef551ef`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（未打标签、未发布）。
 - [大文件模块化拆分](#phase2-large-file-decomposition)（`P2-81`）已提交（`3620de45`）、自测并通过用户授权的 AI 隔离 Windows Release 真机人工模拟验收（零行为变更，未打标签、未发布）。
@@ -28,7 +28,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 轻量编辑器操作评审：[包 A 内容与位置](#phase2-editor-content-position)、[包 B 性能](#phase2-editor-performance)、[包 C 手感](#phase2-editor-handling)均已实施并自测。15 项人工清单已由 [AI 在 Windows 真机执行](#phase2-editor-native-qa)，待用户签收。
 
 <a id="phase2-explorer-text-decomposition"></a>
-### P2-84 · 资源管理器与文本查看器模块化拆分（零行为变更）（2027-01-02，自测与 AI 真机复验通过，待用户签收）
+### P2-84 · 资源管理器与文本查看器模块化拆分（零行为变更）（2027-01-02，已提交 `422f3e47`，AI 授权模拟人工验收通过）
 
 承接 `P2-81` 大文件模块化拆分策略，将剩余体积最大的两个前端视图组件 `ExplorerView.tsx` 与 `TextViewer.tsx` 拆分为内聚同目录 Hook 与展示子组件（**零行为变更、不打标签、不发布**）。零新增 Rust/npm 依赖、零 SQLite 迁移、零 IPC/DTO 变更、零新增词条，完整保留原有导出、`data-testid`、快捷键、`useLayoutEffect` 能力注册及 Vite 懒加载分块，[人工复验](manual-qa.md#phase2-explorer-text-decomposition)。
 
@@ -45,7 +45,7 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - **AI Windows Release 真机 WebView2 复验**（隔离目录 `target/review-p284`、标识 `com.omniview.p284.qa`，WebView2 `Edg/159.0.4402.78`，未触碰正式 `%LOCALAPPDATA%\com.omniview.desktop` 或 `com.omniview.p237.qa`）：
   - **体积与分块**：`check_fitness.py` 通过——Release EXE `22.74 MB`（LZMA `7.11 MB`）、PDFium `7.50 MB`（LZMA `2.91 MB`）、组合 LZMA **`10.02 MB`**、NSIS `OmniView_0.5.0_x64-setup.exe` **`10.32 MB`**。
   - **清理**：确认无 `review-p284` 进程后，仅删除 `target/review-p284/release/{build,incremental,omniview_desktop.pdb}`，保留 `omniview-desktop.exe`、`resources/pdfium.dll`、`locales/` 与 `bundle/nsis/OmniView_0.5.0_x64-setup.exe`。
-  - **真机用例**（3/3 通过）：`p284-explorer-full`（277 ms，目录树切换、文档预览、网格/列表切换、筛选与 `Esc` 清除、新建文件夹落盘、临时集合开关）、`p284-text-source-full`（266 ms，虚滚动日志行、`Ctrl+F`/`F3`/`Esc`、`Ctrl+G` 跳转第 80 行、`Ctrl+P` 打印弹窗、`Alt+Enter` 属性弹窗、行右键菜单、进入与退出轻量编辑）、`p284-text-rich-full`（250 ms，Markdown 阅读 ↔ 源码切换、JSON 树视图 ↔ 源码切换）。4 张截图核对正常且无外层横向溢出。
+  - **授权模拟人工验收**（`manual-qa.md` 2 项已勾选 `[x]`，3/3 通过）：`p284-explorer-full`（269 ms，目录树切换、文档预览、网格/列表切换、筛选与 `Esc` 清除、新建文件夹落盘、行右键菜单与 `Esc` 关闭、临时集合开关）、`p284-text-source-full`（272 ms，虚滚动日志行、`Ctrl+F`/`F3`/`Esc`、`Ctrl+G` 跳转第 80 行、`Ctrl+P` 打印弹窗、`Alt+Enter` 属性弹窗、行右键菜单、进入与退出轻量编辑）、`p284-text-rich-full`（287 ms，Markdown 阅读 ↔ 源码切换、JSON 树视图 ↔ 源码切换）。4 张截图核对正常且无外层横向溢出。
 
 <a id="phase2-print-capability"></a>
 ### P2-83 · CAP-02 跨格式打印能力独立化（按 `viewId` 路由）（2027-01-02，已提交 `98257376`，AI 授权模拟人工验收通过）
