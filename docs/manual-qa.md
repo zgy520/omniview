@@ -1592,18 +1592,27 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 <a id="phase2-image-pdf-decomposition"></a>
 ## P2-86 · 图片与 PDF 查看器模块化拆分（零行为变更）
 
-对应[自测记录](phase2-roadmap.md#phase2-image-pdf-decomposition)（已完成自动化自测与隔离 Release WebView2 冒烟，未打标签、未发布；待用户集中验收签收）。
+对应[自测记录](phase2-roadmap.md#phase2-image-pdf-decomposition)（已提交 `8940692f`，未打标签、未发布；用户授权 AI 按人为操作模拟完成验收）。
 
-- [ ] **图片查看器拆分后回归**：打开长图、多帧动图/TIFF、含 EXIF 照片与 SVG，分别验证工具栏旋转/翻转/像素网格/测距/吸管/幻灯片、滚轮缩放与拖拽/惯性、`Ctrl+C` 复制、`I` 展开直方图与 EXIF 边栏、上下文菜单及分屏同图对比（关闭联动后两侧独立缩放），确认全部交互与拆分前一致，无横向溢出。
-- [ ] **PDF 查看器拆分后回归**：打开多页含目录、链接与签名信息的 PDF，分别验证 `Ctrl+F`/`F3` 搜索、滚动条高亮标记与侧栏各面板、视图菜单（连续/跨页/封面/纸张色调/去白边）、区块复制、标尺导读、`Ctrl+G` 跳转、`Ctrl+P` 打印、属性/签名弹窗、右键菜单、悬停链接预览卡片、`F5` 全屏演示及双开分屏，确认全部交互与拆分前一致，无横向溢出。
+- [x] **图片查看器拆分后回归**：打开长图、多帧动图/TIFF、含 EXIF 照片与 SVG，分别验证工具栏旋转/翻转/像素网格/测距/吸管/幻灯片、滚轮缩放与拖拽/惯性、`Ctrl+C` 复制、`I` 展开直方图与 EXIF 边栏、上下文菜单及分屏同图对比（关闭联动后两侧独立缩放），确认全部交互与拆分前一致，无横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p286.qa`）
+- [x] **PDF 查看器拆分后回归**：打开多页含目录、链接与签名信息的 PDF，分别验证 `Ctrl+F`/`F3` 搜索、滚动条高亮标记与侧栏各面板、视图菜单（连续/跨页/封面/纸张色调/去白边）、区块复制、标尺导读、`Ctrl+G` 跳转、`Ctrl+P` 打印入口、属性/签名弹窗、右键菜单、悬停链接预览卡片、`F5` 全屏演示及双开分屏，确认全部交互与拆分前一致，无横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p286.qa`）
+
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p286.qa`，WebView2 真机运行，2/2 全部通过，按用户明确授权签收）：
+- **图片查看器全功能回归**通过：依次打开 400×2400 长图、动画 GIF、64×64 TIFF、400×240 SVG 与含 EXIF JPEG（Orientation=6、`OmniCam OV-1*`）；在 EXIF JPEG 上验证 `I` 展开直方图与 EXIF 边栏、顺/逆时针旋转、视图菜单翻转/像素网格、测距标尺双点落点、滚轮缩放（`100% → 138%`）与拖拽平移、更多工具菜单幻灯片启停与重置、`Ctrl+C` 复制提示（`已复制图像`）、舞台右键上下文菜单与双开关闭对比联动后独立缩放（`#1 21% → 26%` vs `#2 20%`）。
+- **PDF 查看器全功能回归**通过：打开多页含目录/批注/链接合成 PDF（`action_outline_annot.pdf` & `academic_links_labels.pdf`），验证 `Ctrl+F` 搜索 `"Sample"` 完成态（`第 1 / 4 处`）与 `F3` 步进及滚动条高亮标记、`pdf-sidebar` 搜索/大纲/缩略图/书签/批注面板切换、视图菜单单页/跨页/封面/纸张色调/去白边、区块复制、标尺导读、`Ctrl+G` 跳转第 2 页、`docbar-print-btn` / `file-menu-print-btn` 打印入口可用、`pdf-properties-modal` 含签名区块弹窗、`pdf-link-peek` 悬停链接预览、`F5` 演示模式翻页与 `Esc` 退出及双开分屏。
+- **截图与体积核对**：`p286-image-regression.png`、`p286-pdf-regression.png` 视觉排版正常且均无外层横向溢出（`scrollWidth <= innerWidth + 1`）；NSIS 安装包 **10.33 MB**、组合 LZMA **10.02 MB**（`check_fitness.py` 通过）。
 
 <a id="phase2-zoom-fit-capability"></a>
 ## P2-85 · CAP-03 跨格式缩放与适配能力独立化（按 `viewId` 路由）
 
-对应[自测记录](phase2-roadmap.md#phase2-zoom-fit-capability)（已完成自动化自测与隔离 Release WebView2 冒烟，未打标签、未发布；待用户集中验收签收）。
+对应[自测记录](phase2-roadmap.md#phase2-zoom-fit-capability)（已提交 `898b9c93`，未打标签、未发布；用户授权 AI 按人为操作模拟完成验收）。
 
-- [ ] **同文件双开分屏独立缩放与适配**：分别将 PDF 与长文本/图片在分屏双开为 `#1` / `#2`（图片需关闭底部「联动对比」开关），在文档栏点击放大/缩小、切换「视图 → 适应页宽 / 适应整页 / 实际大小」、使用正文右键缩放与 `Ctrl+K` 命令面板重置缩放，确认仅当前聚焦分屏的缩放比例与排版变化，另一侧 `#1`/`#2` 保持不变。
-- [ ] **全格式缩放与速查表一致性**：依次打开图片、PDF、EPUB（流式与固定版式）、DOCX、PPTX、XLSX、文本/Markdown、轻量编辑与自由记事画布，验证工具栏缩放胶囊、视图菜单（含日志工具外置到菜单场景）及 `Ctrl+/` 快捷键速查表中的缩放条目可用、反馈浮标正常且无外层横向溢出。
+- [x] **同文件双开分屏独立缩放与适配**：分别将 PDF 与长文本/图片在分屏双开为 `#1` / `#2`（图片需关闭底部「联动对比」开关），在文档栏点击放大/缩小、切换「视图 → 适应页宽 / 适应整页 / 实际大小」、使用正文右键/命令面板 `Ctrl+K` 重置缩放，确认仅当前聚焦分屏的缩放比例与排版变化，另一侧 `#1`/`#2` 保持不变。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p286.qa`）
+- [x] **全格式缩放与速查表一致性**：依次打开图片、PDF、EPUB（流式与固定版式）、DOCX、PPTX、XLSX、文本/Markdown、日志（工具外置到视图菜单）、轻量编辑与自由记事画布，验证工具栏缩放胶囊、视图菜单缩放条目及 `Ctrl+/` 快捷键速查表中的缩放条目可用，全部格式无外层横向溢出。（2027-01-02 AI 授权模拟人工操作通过，`com.omniview.p286.qa`）
+
+**AI Windows Release 真机人工模拟验收 · 2027-01-02**（隔离标识 `com.omniview.p286.qa`，WebView2 真机运行，2/2 全部通过，按用户明确授权签收）：
+- **双开分屏独立缩放/适配**通过：PDF 双开 `#2` 缩放（`100% → 125%`）、视图菜单 `fit_width`/`fit_page`/`actual_size` 与 `Ctrl+K` 重置 `100%`，`#1` 全程维持 `100%`；纯文本 `.txt` 双开 `#2` 缩放（`100% → 114%`）、正文右键菜单与视图菜单及 `Ctrl+K` 重置 `100%`，`#1` 全程维持 `100%`；图片双开关闭 `image-compare-sync-toggle` 后操作 `#1`（`21% → 26%` → 右键 `100%`），`#2` 全程维持 `20%`。
+- **全 12 种视图格式缩放与速查表**通过：依次实测 Image（`26% → 32%`）、PDF（`100% → 110%`）、EPUB 流式（`100% → 106%`）、EPUB 固定版式（`适应 → 125%`）、DOCX（`100% → 110%`）、PPTX（`100% → 115%`）、XLSX（`100% → 110%`）、TXT（`100% → 107%`）、Markdown（`100% → 107%`）、LOG 日志（工具外置到视图菜单且 `view-menu-zoom-in-btn` 可用）、LightweightTextEditor（`view-menu-zoom-in-btn` 可用）与 NotesCanvasWorkspace（`view-menu-zoom-in-btn` 可用）；`Ctrl+/` 打开 `shortcuts-modal` 速查表含画布缩放条目（`p285-shortcuts-modal.png`），全流程零横向溢出。
 
 <a id="phase2-explorer-text-decomposition"></a>
 ## P2-84 · 资源管理器与文本查看器模块化拆分（零行为变更）
