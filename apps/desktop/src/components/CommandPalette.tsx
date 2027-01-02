@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { IconSearch } from './Icons';
 import { useModalFocusTrap } from '../utils/focusTrap';
 import { defaultManifest } from '../i18n';
-import type { ThemePreference } from '../store/appStore';
+import { useAppStore, type ThemePreference } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
 import type { NotesSearchHit, NotesTreeSnapshot } from '../generated/core';
 import { notesClient } from '../services/notesClient';
@@ -24,6 +24,7 @@ import {
   getViewportFitController,
   type ViewportFitAction,
 } from '../utils/viewportFitRegistry';
+import { findCapability } from '../viewers/findCapability';
 
 /** One character would match nearly every card. */
 const MIN_NOTES_QUERY_CHARS = 2;
@@ -401,14 +402,18 @@ function CommandPaletteDialog({
     if (activeDocId !== null) {
       const viewerGroup = t('palette.group_viewer');
       const ctrl = getViewportFitController(activeDocId);
-      if (ctrl?.toggleFind) {
+      const activeViewId =
+        useAppStore.getState().viewBindings[activeDocId]?.viewId ?? `document:${activeDocId}`;
+      const findCap = findCapability(activeViewId);
+      const onFind = findCap ? () => findCap.toggle() : ctrl?.toggleFind;
+      if (onFind) {
         out.push({
           id: 'viewer-find',
           group: viewerGroup,
           label: t('menu.find'),
           shortcut: 'Ctrl+F',
           keywords: 'search find',
-          run: ctrl.toggleFind,
+          run: onFind,
         });
       }
       if (ctrl?.zoomIn) {

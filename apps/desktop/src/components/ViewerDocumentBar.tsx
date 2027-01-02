@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/appStore';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
@@ -7,6 +7,10 @@ import {
   subscribeViewportFitRegistry,
   type ViewportFitAction,
 } from '../utils/viewportFitRegistry';
+import {
+  findCapability,
+  subscribeFindCapability,
+} from '../viewers/findCapability';
 import { IconInfo, IconPrint, IconSearch } from './Icons';
 import { ViewerZoomCapsule, type ZoomFitOption } from './ViewerZoomCapsule';
 
@@ -41,14 +45,24 @@ export function ViewerDocumentBar({
 }: ViewerDocumentBarProps) {
   const { t } = useTranslation('common');
   const zenMode = useAppStore((s) => s.zenMode);
+  const viewId = useAppStore((s) =>
+    docId !== undefined ? (s.viewBindings[docId]?.viewId ?? `document:${docId}`) : null,
+  );
   const [registryVersion, setRegistryVersion] = useState(0);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [zoomTick, setZoomTick] = useState(0);
   const zoomWrapRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (docId === undefined) return;
-    return subscribeViewportFitRegistry(() => setRegistryVersion((v) => v + 1));
+    const bump = () => setRegistryVersion((v) => v + 1);
+    const unsubFit = subscribeViewportFitRegistry(bump);
+    const unsubFind = subscribeFindCapability(bump);
+    bump();
+    return () => {
+      unsubFit();
+      unsubFind();
+    };
   }, [docId]);
 
   useEffect(() => {
@@ -72,8 +86,10 @@ export function ViewerDocumentBar({
   void registryVersion;
   void zoomTick;
   const ctrl = docId !== undefined ? getViewportFitController(docId) : null;
+  const findCap = findCapability(viewId);
+  const onFind = findCap ? () => findCap.toggle() : ctrl?.toggleFind;
 
-  const hasFind = Boolean(ctrl?.toggleFind);
+  const hasFind = Boolean(onFind);
   // Capability remains registered even when this viewer prefers the app menus.
   const inMenu = Boolean(ctrl?.documentActionsInMenu);
   const hasZoom = !inMenu && Boolean(ctrl?.zoomIn && ctrl?.zoomOut);
@@ -153,7 +169,7 @@ export function ViewerDocumentBar({
             type="button"
             data-testid="docbar-find-btn"
             aria-label={t('menu.find')}
-            onClick={() => ctrl?.toggleFind?.()}
+            onClick={() => onFind?.()}
             className="ov-btn-ghost ov-md-tool shrink-0"
           >
             <IconSearch size={13} />

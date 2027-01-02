@@ -1164,9 +1164,13 @@ export function PdfViewer({
     return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
   }, [canShowAnchor, tab.doc_id, tab.uri]);
 
+  const pdfViewId = useAppStore(
+    (s) => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`,
+  );
   const search = usePdfSearch({
     progress,
     docId: tab.doc_id,
+    viewId: pdfViewId,
     isDocReady,
     initialSearchOpen: savedView?.searchOpen ?? false,
     initialSearchQuery: savedView?.searchQuery ?? '',
@@ -2343,7 +2347,6 @@ export function PdfViewer({
       zoomOut: () => fitHandlersRef.current.zoomOut(),
       resetZoom: () => fitHandlersRef.current.resetZoom(),
       getZoomLabel: () => `${Math.round(latestRef.current.zoom * 100)}%`,
-      toggleFind: () => fitHandlersRef.current.toggleSearch(),
       print: () => fitHandlersRef.current.printPdf(),
       isPrinting: () => fitHandlersRef.current.printing,
       openProperties: () => fitHandlersRef.current.openProperties(),

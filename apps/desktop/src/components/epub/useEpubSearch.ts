@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useDocumentFind } from '../../features/find/useDocumentFind';
+import type { FindCapability } from '../../viewers/findCapability';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import type {
   DocOpenResponse,
@@ -233,6 +235,10 @@ interface EpubSearchSyncOptions {
   frameEpoch: number;
   /** Total spine items, for progressive chunked search (EPUB-07). */
   spineCount: number;
+  /** Stable view ID for CAP-01 `FindCapability` registration. */
+  viewId?: string | null;
+  /** Optional `FindCapability` handlers exposed for shell entry points. */
+  capability?: FindCapability | null;
 }
 
 /** Runs searches in the core (debounced, cancellable) and highlights hits in the chapter. */
@@ -257,10 +263,17 @@ export function useEpubSearchSync({
   pushNavLocation,
   frameEpoch,
   spineCount,
+  viewId,
+  capability,
 }: EpubSearchSyncOptions) {
   // Read when a note pop-up opens; a style change alone must not re-run the highlighting.
   const noteCssRef = useRef(processedCss);
   noteCssRef.current = processedCss;
+  const { session: findSession } = useDocumentFind<EpubSearchHit>({
+    docId: tab.doc_id,
+    viewId,
+    capability,
+  });
   const {
     searchReqIdRef,
     pendingSearchTargetRef,
@@ -287,25 +300,19 @@ export function useEpubSearchSync({
     recordSearchQuery,
   } = search;
 
-  useEffect(() => {
-    return () => {
-      if (searchReqIdRef.current > 0) {
-        void engineClient.requestCancel(searchReqIdRef.current);
-      }
-    };
-  }, [searchReqIdRef]);
-
   const effectiveSearchSpine = searchScope === 'chapter' ? spineIndex : null;
 
-  // Execute full-book (or chapter-scoped) search via Rust engine
-  // (debounced + cancellable). Book scope scans progressively in spine
-  // chunks (EPUB-07): first results land after the first chunk instead of
-  // the whole book, progress reports chapters scanned, and the exact
-  // total/truncated semantics are preserved once the scan completes.
+  // Execute full-book (or chapter-scoped) search via the shared FindSession
+  // (debounced + cancellable + stale-response suppressed). Book scope scans
+  // progressively in spine chunks (EPUB-07).
   useEffect(() => {
-    if (!searchOpen) return;
+    if (!searchOpen) {
+      findSession.cancel();
+      return undefined;
+    }
     const trimmed = searchQuery.trim();
     if (!trimmed) {
+      findSession.reset();
       setSearchHits([]);
       setSearchTruncated(false);
       setSearchTotalHits(0);
@@ -313,14 +320,13 @@ export function useEpubSearchSync({
       setActiveSearchHitIndex(0);
       setSearching(false);
       setSearchProgress(null);
-      return;
+      return undefined;
     }
 
-    let cancelled = false;
     const action = progress.reserve();
     setSearching(true);
-    const timer = window.setTimeout(() => {
-      void (async () => {
+    findSession.run(
+      async (ctx) => {
         const CHUNK_CHAPTERS = 16;
         const totalChapters =
           effectiveSearchSpine !== null ? 1 : Math.max(1, spineCount || 1);
@@ -341,12 +347,18 @@ export function useEpubSearchSync({
         let jumpedToFirst = false;
         try {
           for (const chunk of chunks) {
-            if (cancelled) return;
+            if (!ctx.isCurrent()) return;
             if (searchReqIdRef.current > 0) {
               void engineClient.requestCancel(searchReqIdRef.current);
             }
             const reqId = nextEngineRequestId();
             searchReqIdRef.current = reqId;
+            ctx.onCancel(() => {
+              if (searchReqIdRef.current === reqId) {
+                searchReqIdRef.current = 0;
+              }
+              void engineClient.requestCancel(reqId);
+            });
             // Keep counting past the cap: request at least 1 hit so the
             // chunk total stays exact, keep only what fits.
             const remaining = Math.max(1, searchMaxHits - accumulated.length);
@@ -362,8 +374,9 @@ export function useEpubSearchSync({
               chunk.start,
               chunk.end,
             );
-            if (cancelled || res.cancelled) return;
+            if (!ctx.isCurrent() || res.cancelled) return;
             if (res.regex_invalid) {
+              ctx.finish();
               setSearchRegexInvalid(true);
               setSearchHits([]);
               setSearchTruncated(false);
@@ -375,19 +388,24 @@ export function useEpubSearchSync({
             totalHits += res.total_hits ?? res.hits.length;
             scanned += res.scanned_chapters;
             engineTruncated = engineTruncated || res.truncated;
-            accumulated = accumulated.concat(
+            const added =
               chunks.length > 1
                 ? res.hits.slice(0, Math.max(0, searchMaxHits - accumulated.length))
-                : res.hits,
-            );
+                : res.hits;
+            accumulated = accumulated.concat(added);
+            const truncatedNow = engineTruncated || totalHits > accumulated.length;
+            ctx.appendHits(added, { truncated: truncatedNow, totalHits });
             setSearchHits(accumulated);
             setSearchTotalHits(totalHits);
-            setSearchTruncated(engineTruncated || totalHits > accumulated.length);
+            setSearchTruncated(truncatedNow);
             if (chunks.length > 1) {
-              setSearchProgress({ scanned: Math.min(scanned, totalChapters), total: totalChapters });
+              const prog = { scanned: Math.min(scanned, totalChapters), total: totalChapters };
+              ctx.setProgress(prog);
+              setSearchProgress(prog);
             }
             if (!jumpedToFirst && accumulated.length > 0) {
               jumpedToFirst = true;
+              findSession.select(0, false);
               setActiveSearchHitIndex(0);
               if (progress.current() < action) {
                 const first = accumulated[0];
@@ -414,7 +432,9 @@ export function useEpubSearchSync({
               }
             }
           }
-          if (!cancelled) {
+          if (ctx.isCurrent()) {
+            const truncatedFinal = engineTruncated || totalHits > accumulated.length;
+            ctx.finish({ truncated: truncatedFinal, totalHits });
             setActiveSearchHitIndex((prev) =>
               accumulated.length === 0 ? 0 : Math.min(prev, accumulated.length - 1),
             );
@@ -422,18 +442,19 @@ export function useEpubSearchSync({
           }
         } catch {
           // Search failures keep the previous results; cancellation is silent.
+          if (ctx.isCurrent()) ctx.finish({ error: true });
         } finally {
-          if (!cancelled) {
+          if (!ctx.signal.aborted) {
             setSearching(false);
             setSearchProgress(null);
           }
         }
-      })();
-    }, 180);
+      },
+      { debounceMs: 180 },
+    );
 
     return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
+      findSession.cancel();
       if (searchReqIdRef.current > 0) {
         void engineClient.requestCancel(searchReqIdRef.current);
         searchReqIdRef.current = 0;
@@ -441,6 +462,7 @@ export function useEpubSearchSync({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    findSession,
     tab.doc_id,
     searchOpen,
     searchQuery,

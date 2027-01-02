@@ -4,12 +4,13 @@ import {
   computeTabCloseAvailability,
   FileContextMenuActions,
 } from '../FileContextMenuActions';
-import type { DirectoryTab, ViewRef } from '../../store/appStore';
+import { useAppStore, type DirectoryTab, type ViewRef } from '../../store/appStore';
 import type { DocOpenResponse } from '../../types/engine';
 import type { ContextMenuContribution } from '../../utils/contextMenuContributions';
 import { ContextMenu, MenuGroup } from '../ContextMenu';
 import { collectViewerCommands } from '../../utils/commandRegistry';
 import { getViewportFitController } from '../../utils/viewportFitRegistry';
+import { findCapability } from '../../viewers/findCapability';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { isNonFileViewUri, resolveViewCapabilities } from '../../viewers/viewRegistry';
@@ -85,6 +86,12 @@ export function ShellFileContextMenu({
   if (targetDocId !== null && (!targetTab || targetTab.uri !== menu.uri)) return null;
   if (menu.origin === 'file' && isNonFile && !menu.viewerItems.length) return null;
   const ctrl = body ? getViewportFitController(targetDocId) : null;
+  const targetViewId =
+    body && targetDocId !== null
+      ? (useAppStore.getState().viewBindings[targetDocId]?.viewId ?? `document:${targetDocId}`)
+      : null;
+  const findCap = body ? findCapability(targetViewId) : undefined;
+  const onFind = findCap ? () => findCap.toggle() : ctrl?.toggleFind;
   const focusedObject = menu.viewerItems.some(action => action.objectOnly);
   const commands = body && !focusedObject ? collectViewerCommands(targetDocId) : [];
   const zoom = [
@@ -121,7 +128,7 @@ export function ShellFileContextMenu({
       ))}
       {body && !focusedObject && <>
         {separator}
-        {item('ctx-find', t('menu.find'), ctrl?.toggleFind, 'Ctrl+F')}
+        {item('ctx-find', t('menu.find'), onFind, 'Ctrl+F')}
         {commands.filter(c => c.id === 'bookmark.add' || c.id === 'bookmark.toggle' || c.inContextMenu)
           .map(c => item('ctx-' + c.id, c.label, c.run, c.shortcut))}
         {zoom.some(([, run]) => run) && <MenuGroup id="ctx-zoom" label={t('menu.zoom')}>

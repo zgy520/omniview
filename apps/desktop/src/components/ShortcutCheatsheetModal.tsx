@@ -5,6 +5,7 @@ import { FILE_SHORTCUTS, getEffectiveShortcut, type ShortcutOverrides } from '..
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import type { ViewportFitController } from '../utils/viewportFitRegistry';
 import { bookmarkCapability, commandsForBookmarkCapability } from '../viewers/bookmarkCapability';
+import { commandsForFindCapability, findCapability } from '../viewers/findCapability';
 
 interface ShortcutEntry {
   keys: string;
@@ -111,10 +112,17 @@ export function ShortcutCheatsheetModal({
         if (keys) entries.push({ keys, labelKey });
       }
     }
-    if (controller?.toggleFind && !isEditorKind && !isCanvasKind) entries.push(
-      { keys: 'Ctrl+F', labelKey: 'menu.find' },
-      { keys: 'F3 / Shift+F3', labelKey: 'shortcuts.action_find_step' },
-    );
+    const findCap = viewId ? findCapability(viewId) : undefined;
+    if (findCap) {
+      for (const cmd of commandsForFindCapability(findCap)) {
+        entries.push({ keys: cmd.shortcut, labelKey: cmd.label });
+      }
+    } else if (controller?.toggleFind && !isEditorKind && !isCanvasKind) {
+      entries.push(
+        { keys: 'Ctrl+F', labelKey: 'menu.find' },
+        { keys: 'F3 / Shift+F3', labelKey: 'shortcuts.action_find_step' },
+      );
+    }
     if (controller?.zoomIn && controller.zoomOut && !isCanvasKind) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
     if (controller?.resetZoom && !isCanvasKind) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
     if (controller?.print && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });

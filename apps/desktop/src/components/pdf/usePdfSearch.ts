@@ -9,11 +9,15 @@ import {
 import type { PdfSurfaceHighlightRect } from './PdfPageSurface';
 import { transformRectForRotation, type PdfRotation } from './pdfGeometry';
 import { engineClient } from '../../services/engineClient';
+import { useDocumentFind } from '../../features/find/useDocumentFind';
+import type { FindRunContext } from '../../features/find/findSession';
+import type { FindCapability } from '../../viewers/findCapability';
 import type { PdfSearchMatch, PdfSearchProgress } from '../../types/pdf';
 
 export interface UsePdfSearchParams {
   progress: import('../../utils/readingProgress').ReadingProgress;
   docId: number;
+  viewId?: string | null;
   isDocReady: boolean;
   initialSearchOpen: boolean;
   initialSearchQuery: string;
@@ -32,6 +36,7 @@ export interface UsePdfSearchParams {
 export function usePdfSearch({
   progress,
   docId,
+  viewId,
   isDocReady,
   initialSearchOpen,
   initialSearchQuery,
@@ -43,70 +48,81 @@ export function usePdfSearch({
   const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery);
   const [searchCaseSensitive, setSearchCaseSensitive] = useState<boolean>(false);
   const [searchWholeWord, setSearchWholeWord] = useState<boolean>(false);
-  const [searching, setSearching] = useState<boolean>(false);
-  const [searchProgress, setSearchProgress] = useState<{ scanned: number; total: number } | null>(
-    null,
-  );
   const [highlightsMuted, setHighlightsMuted] = useState<boolean>(false);
-  const [searchMatches, setSearchMatches] = useState<PdfSearchMatch[]>([]);
-  const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
   const [searchScannedNoText, setSearchScannedNoText] = useState<boolean>(false);
-  const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const activeSearchIdRef = useRef<number>(0);
-  const settledSearchIdRef = useRef<number>(0);
-  const searchDebounceRef = useRef<number | null>(null);
+  const lastSearchIdRef = useRef<number>(0);
+  const activeRunCtxRef = useRef<FindRunContext<PdfSearchMatch> | null>(null);
   const lastExecutedSearchRef = useRef<{
     query: string;
     caseSensitive: boolean;
     wholeWord: boolean;
   } | null>(null);
   const restoredSearchTriggeredRef = useRef<boolean>(false);
-  const userSelectedMatchRef = useRef<boolean>(false);
-  const activeMatchIdxRef = useRef<number>(0);
   const lastNonEmptyQueryRef = useRef<string>('');
+  const capabilityRef = useRef<FindCapability>({
+    open: () => {},
+    toggle: () => {},
+    close: () => {},
+    step: () => {},
+    isOpen: () => false,
+  });
+
+  const stableCapability = useMemo<FindCapability>(
+    () => ({
+      open: () => capabilityRef.current.open(),
+      toggle: () => capabilityRef.current.toggle(),
+      close: () => capabilityRef.current.close(),
+      step: (delta) => capabilityRef.current.step?.(delta),
+      isOpen: () => capabilityRef.current.isOpen?.() ?? false,
+    }),
+    [],
+  );
+
+  const { session: findSession, snapshot: findSnap } = useDocumentFind<PdfSearchMatch>({
+    docId,
+    viewId,
+    capability: viewId ? stableCapability : null,
+  });
+
+  const searching = findSnap.status === 'scanning';
+  const searchProgress = findSnap.progress;
+  const searchMatches = findSnap.hits;
+  const searchTruncated = findSnap.truncated;
+  const activeMatchIdx = findSnap.activeIndex;
+  const activeMatchIdxRef = useRef<number>(activeMatchIdx);
   activeMatchIdxRef.current = activeMatchIdx;
   if (searchQuery.trim()) {
     lastNonEmptyQueryRef.current = searchQuery.trim();
   }
 
   useEffect(() => {
-    return () => {
-      if (searchDebounceRef.current !== null) {
-        window.clearTimeout(searchDebounceRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    const prevId = activeSearchIdRef.current;
-    if (prevId > 0) {
-      activeSearchIdRef.current = nextReqId();
-      void engineClient.requestCancel(prevId);
-    }
-    setSearching(false);
-    setSearchMatches([]);
-    setSearchTruncated(false);
+    activeSearchIdRef.current = 0;
+    lastSearchIdRef.current = 0;
+    activeRunCtxRef.current = null;
     setSearchScannedNoText(false);
-    setSearchProgress(null);
     setHighlightsMuted(false);
-    setActiveMatchIdx(0);
-    userSelectedMatchRef.current = false;
     lastExecutedSearchRef.current = null;
     lastNonEmptyQueryRef.current = '';
     restoredSearchTriggeredRef.current = false;
-  }, [docId, nextReqId]);
+  }, [docId]);
 
   const handleSearchProgressEvent = useCallback(
-    (evtDocId: number, requestId: number, progress: PdfSearchProgress) => {
-      if (evtDocId !== docId || requestId !== activeSearchIdRef.current || requestId === settledSearchIdRef.current) return;
-      setSearchProgress({ scanned: progress.scanned_pages, total: progress.total_pages });
-      if (progress.matches.length > 0) {
-        setSearchMatches((prev) => [...prev, ...progress.matches]);
+    (evtDocId: number, requestId: number, prog: PdfSearchProgress) => {
+      const runCtx = activeRunCtxRef.current;
+      if (
+        evtDocId !== docId ||
+        requestId !== activeSearchIdRef.current ||
+        !runCtx ||
+        !runCtx.isCurrent()
+      ) {
+        return;
       }
-      if (progress.truncated) {
-        setSearchTruncated(true);
+      runCtx.setProgress({ scanned: prog.scanned_pages, total: prog.total_pages });
+      if (prog.matches.length > 0 || prog.truncated) {
+        runCtx.appendHits(prog.matches, { truncated: prog.truncated ? true : undefined });
       }
     },
     [docId],
@@ -116,93 +132,106 @@ export function usePdfSearch({
     (matches: PdfSearchMatch[], idx: number, fromUser = true, action?: number) => {
       const target = matches[idx];
       if (!target) return;
-      if (fromUser) {
-        userSelectedMatchRef.current = true;
-      }
+      findSession.select(idx, fromUser);
       setHighlightsMuted(false);
-      setActiveMatchIdx(idx);
       const firstRect = target.rects[0];
       const transformed = firstRect
         ? transformRectForRotation(firstRect, rotationRef.current)
         : null;
       navigateWithHistory(target.page_index, transformed?.y, false, transformed?.x, true, action);
     },
-    [rotationRef, navigateWithHistory],
+    [findSession, rotationRef, navigateWithHistory],
   );
 
   const closeSearchAndReset = useCallback(() => {
-    const prevId = activeSearchIdRef.current;
-    activeSearchIdRef.current = nextReqId();
+    const prevId = activeSearchIdRef.current || lastSearchIdRef.current;
+    activeSearchIdRef.current = 0;
+    lastSearchIdRef.current = 0;
+    activeRunCtxRef.current = null;
+    findSession.reset();
     if (prevId > 0) {
       void engineClient.requestCancel(prevId);
     }
     setSearchOpen(false);
     setSearchQuery('');
-    setSearchMatches([]);
-    setSearchTruncated(false);
     setSearchScannedNoText(false);
-    setSearchProgress(null);
     setHighlightsMuted(false);
-    setSearching(false);
-    setActiveMatchIdx(0);
     lastExecutedSearchRef.current = null;
-  }, [nextReqId]);
+  }, [findSession]);
 
   const executeDetailedSearch = useCallback(
-    async (q: string, caseSensitive: boolean, wholeWord: boolean, autoJump = true, action = progress.reserve()) => {
-      if (activeSearchIdRef.current > 0) {
-        await engineClient.requestCancel(activeSearchIdRef.current);
-      }
-      const nextId = nextReqId();
-      activeSearchIdRef.current = nextId;
+    (
+      q: string,
+      caseSensitive: boolean,
+      wholeWord: boolean,
+      autoJump = true,
+      action = progress.reserve(),
+      debounceMs = 0,
+    ) => {
       const trimmed = q.trim();
-      userSelectedMatchRef.current = false;
-      setSearchMatches([]);
-      setSearchTruncated(false);
       setSearchScannedNoText(false);
-      setSearchProgress(null);
       setHighlightsMuted(false);
-      setActiveMatchIdx(0);
       if (!trimmed) {
+        activeSearchIdRef.current = 0;
+        activeRunCtxRef.current = null;
         lastExecutedSearchRef.current = null;
-        setSearching(false);
+        findSession.reset();
         return;
       }
-      setSearching(true);
-      try {
-        const res = await engineClient.pdfSearchDetailed(
-          docId,
-          trimmed,
-          caseSensitive,
-          wholeWord,
-          nextId,
-        );
-        if (activeSearchIdRef.current !== nextId) return;
-        lastExecutedSearchRef.current = { query: trimmed, caseSensitive, wholeWord };
-        setSearchMatches(res.matches);
-        setSearchTruncated(res.truncated);
-        setSearchScannedNoText(Boolean(res.scanned_no_text));
-        const shouldAutoSelectFirst =
-          !userSelectedMatchRef.current || activeMatchIdxRef.current >= res.matches.length;
-        if (shouldAutoSelectFirst) {
-          setActiveMatchIdx(0);
-          if (autoJump && res.matches.length > 0 && progress.current() < action) {
-            focusSearchMatch(res.matches, 0, false, action);
+      findSession.run(
+        async (ctx) => {
+          const nextId = nextReqId();
+          activeSearchIdRef.current = nextId;
+          lastSearchIdRef.current = nextId;
+          activeRunCtxRef.current = ctx;
+          ctx.onCancel(() => {
+            if (activeSearchIdRef.current === nextId) {
+              activeSearchIdRef.current = 0;
+              activeRunCtxRef.current = null;
+            }
+            void engineClient.requestCancel(nextId);
+          });
+          try {
+            const res = await engineClient.pdfSearchDetailed(
+              docId,
+              trimmed,
+              caseSensitive,
+              wholeWord,
+              nextId,
+            );
+            if (!ctx.isCurrent()) return;
+            lastExecutedSearchRef.current = { query: trimmed, caseSensitive, wholeWord };
+            setSearchScannedNoText(Boolean(res.scanned_no_text));
+            const prevSnap = findSession.getSnapshot();
+            ctx.setHits(res.matches, { truncated: res.truncated, totalHits: res.matches.length });
+            // Finish before jumping so late progress events can never append duplicate hits.
+            ctx.finish({ truncated: res.truncated, totalHits: res.matches.length });
+            if (activeSearchIdRef.current === nextId) {
+              activeSearchIdRef.current = 0;
+              activeRunCtxRef.current = null;
+            }
+            const shouldAutoSelectFirst =
+              !prevSnap.userSelected || prevSnap.activeIndex >= res.matches.length;
+            if (shouldAutoSelectFirst) {
+              if (autoJump && res.matches.length > 0 && progress.current() < action) {
+                focusSearchMatch(res.matches, 0, false, action);
+              }
+            }
+          } catch {
+            // Cancelled or failed search settles cleanly without surfacing transient aborts.
+            if (ctx.isCurrent()) {
+              ctx.finish({ error: true });
+            }
+            if (activeSearchIdRef.current === nextId) {
+              activeSearchIdRef.current = 0;
+              activeRunCtxRef.current = null;
+            }
           }
-        }
-      } catch {
-        // Cancelled or failed search ignored cleanly
-      } finally {
-        if (activeSearchIdRef.current === nextId) {
-          // The final response contains every hit. Progress can arrive on the event
-          // channel after the response and would otherwise append those hits twice.
-          settledSearchIdRef.current = nextId;
-          setSearching(false);
-          setSearchProgress(null);
-        }
-      }
+        },
+        { debounceMs },
+      );
     },
-    [docId, nextReqId, focusSearchMatch, progress],
+    [docId, findSession, nextReqId, focusSearchMatch, progress],
   );
 
   // Re-run persisted search query once when restoring a tab with an active query
@@ -210,47 +239,43 @@ export function usePdfSearch({
     if (!isDocReady || restoredSearchTriggeredRef.current) return;
     restoredSearchTriggeredRef.current = true;
     if (searchOpen && searchQuery.trim()) {
-      void executeDetailedSearch(searchQuery, searchCaseSensitive, searchWholeWord, false, 0);
+      executeDetailedSearch(searchQuery, searchCaseSensitive, searchWholeWord, false, 0, 0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDocReady]);
 
   const scheduleSearch = useCallback(
     (q: string, caseSensitive: boolean, wholeWord: boolean, immediate = false) => {
-      if (searchDebounceRef.current !== null) {
-        window.clearTimeout(searchDebounceRef.current);
-        searchDebounceRef.current = null;
-      }
       if (immediate || !q.trim()) {
-        void executeDetailedSearch(q, caseSensitive, wholeWord);
+        executeDetailedSearch(q, caseSensitive, wholeWord, true, progress.reserve(), 0);
         return;
       }
-      const action = progress.reserve();
-      searchDebounceRef.current = window.setTimeout(() => {
-        searchDebounceRef.current = null;
-        void executeDetailedSearch(q, caseSensitive, wholeWord, true, action);
-      }, 180);
+      executeDetailedSearch(q, caseSensitive, wholeWord, true, progress.reserve(), 180);
     },
     [executeDetailedSearch, progress],
   );
 
   const stopSearch = useCallback(() => {
-    const prevId = activeSearchIdRef.current;
-    activeSearchIdRef.current = nextReqId();
-    if (prevId > 0) {
-      void engineClient.requestCancel(prevId);
-    }
-    setSearching(false);
-    setSearchProgress(null);
-  }, [nextReqId]);
+    activeSearchIdRef.current = 0;
+    activeRunCtxRef.current = null;
+    findSession.cancel();
+  }, [findSession]);
 
   const stepSearchHit = useCallback(
     (delta: number) => {
-      if (searchMatches.length === 0) return;
-      const nextIdx = (activeMatchIdx + delta + searchMatches.length) % searchMatches.length;
-      focusSearchMatch(searchMatches, nextIdx);
+      const normalizedDelta: -1 | 1 = delta < 0 ? -1 : 1;
+      if (findSession.getSnapshot().hits.length === 0) return;
+      if (Math.abs(delta) === 1) {
+        const stepped = findSession.step(normalizedDelta);
+        if (!stepped) return;
+        focusSearchMatch(findSession.getSnapshot().hits, stepped.index);
+        return;
+      }
+      const len = findSession.getSnapshot().hits.length;
+      const nextIdx = (activeMatchIdx + delta + len) % len;
+      focusSearchMatch(findSession.getSnapshot().hits, nextIdx);
     },
-    [searchMatches, activeMatchIdx, focusSearchMatch],
+    [findSession, activeMatchIdx, focusSearchMatch],
   );
 
   const openSearchAndFocus = useCallback(() => {
@@ -363,6 +388,14 @@ export function usePdfSearch({
   const toggleMuteHighlights = useCallback(() => {
     setHighlightsMuted((m) => !m);
   }, []);
+
+  capabilityRef.current = {
+    open: openSearchAndFocus,
+    toggle: toggleSearch,
+    close: closeSearchAndReset,
+    step: handleF3Step,
+    isOpen: () => searchOpen,
+  };
 
   const highlightsByPage = useMemo(() => {
     const map = new Map<number, PdfSurfaceHighlightRect[]>();

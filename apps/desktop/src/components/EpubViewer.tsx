@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import { addBookmarkCommand } from '../viewers/bookmarkCapability';
+import type { FindCapability } from '../viewers/findCapability';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import {
@@ -187,6 +188,27 @@ export function EpubViewer({
   const scrubPointerActiveRef = useRef(false);
   const scrubCancelledRef = useRef(false);
 
+  const epubViewId = useAppStore(
+    (s) => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`,
+  );
+  const findCapRef = useRef<FindCapability>({
+    open: () => {},
+    toggle: () => {},
+    close: () => {},
+    step: () => {},
+    isOpen: () => false,
+  });
+  const stableFindCap = useMemo<FindCapability>(
+    () => ({
+      open: () => findCapRef.current.open(),
+      toggle: () => findCapRef.current.toggle(),
+      close: () => findCapRef.current.close(),
+      step: (delta) => findCapRef.current.step?.(delta),
+      isOpen: () => findCapRef.current.isOpen?.() ?? false,
+    }),
+    [],
+  );
+
   const searchApi = useEpubSearchSync({
     progress: view.progress,
     tab,
@@ -208,6 +230,8 @@ export function EpubViewer({
     pushNavLocation: nav.pushCurrentNavLocation,
     frameEpoch,
     spineCount: book?.spine_count ?? book?.spine.length ?? 0,
+    viewId: epubViewId,
+    capability: stableFindCap,
   });
 
   useEpubPersistence({
@@ -368,6 +392,21 @@ export function EpubViewer({
   const hasBook = Boolean(book);
   const hasChapter = Boolean(chapter);
 
+  const openFind = useCallback(() => {
+    setSearchOpen(true);
+    window.setTimeout(() => {
+      search.searchInputRef.current?.focus();
+    }, 0);
+  }, [setSearchOpen, search.searchInputRef]);
+
+  findCapRef.current = {
+    open: openFind,
+    toggle: () => shellCtrlRef.current.toggleFind(),
+    close: closeSearch,
+    step: (delta) => navActionsRef.current.onFindStep?.(delta),
+    isOpen: () => searchOpen,
+  };
+
   useEffect(() => {
     const fitFixedPage = () => view.applyFxlZoom('fit');
     return registerViewportFitController(tab.doc_id, {
@@ -414,7 +453,6 @@ export function EpubViewer({
                 Math.round((view.fontSizeRef.current / DEFAULT_EPUB_FONT_SIZE) * 100),
               ),
           }),
-      toggleFind: () => shellCtrlRef.current.toggleFind(),
       ...(hasChapter ? { print: () => shellCtrlRef.current.print() } : {}),
       ...(hasBook
         ? {
